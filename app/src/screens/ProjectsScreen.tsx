@@ -85,12 +85,12 @@ function CreateProject({ projects, onCancel, onCreated }: { projects: Json[]; on
   return (
     <form className="card form" onSubmit={submit} data-testid="create-project">
       <div className="form-grid">
-        <label className="form-field"><span className="label">1 · Name</span>
+        <label className="form-field"><Step n={1} title="Name" hint="What the project is called. Its id is derived from this name." />
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} required data-testid="project-name" /></label>
-        <label className="form-field"><span className="label">Description</span>
+        <label className="form-field"><Step title="Description" hint="One or two sentences on what it is, shown in the project list." />
           <input className="input" value={description} onChange={(e) => setDescription(e.target.value)} /></label>
       </div>
-      <div className="form-field"><span className="label">2 · Sharing</span>
+      <div className="form-field"><Step n={2} title="Sharing" hint="Who can see and work on it: only you, an organization you belong to, or people you name." />
         <div className="seg">
           {(["private", "org", "users"] as const).map((s) => (
             <button type="button" key={s} className={sharing === s ? "on" : ""} onClick={() => setSharing(s)}>
@@ -108,13 +108,13 @@ function CreateProject({ projects, onCancel, onCreated }: { projects: Json[]; on
           ))}</div>
         )}
       </div>
-      <div className="form-field"><span className="label">3 · Philosophy document — the vision and strategic goals; the tiebreaker for every agent</span>
+      <div className="form-field"><Step n={3} title="Philosophy document" hint="The vision and strategic goals. Agents use it to break ties when requirements conflict or leave gaps. Type it, or speak it." />
         <textarea className="textarea" rows={4} value={transcript ?? philosophy} onChange={(e) => { setTranscript(null); setPhilosophy(e.target.value); }}
           placeholder="What is this product for, and what matters most when trade-offs appear?" data-testid="project-philosophy" />
         <Recorder onText={(t) => setTranscript(t)} />
         {transcript && <span className="faint">Transcribed — an architect agent will clean it up without losing meaning.</span>}
       </div>
-      <div className="form-field"><span className="label">4 · Starting contexts</span>
+      <div className="form-field"><Step n={4} title="Starting contexts" hint="The broad business areas the system covers (the top level of the map). Requirements and code are organized under them; you can add more later." />
         <div className="chips">
           {common.map((c) => (
             <label key={c.name} className="chip" title={c.description}>
@@ -124,7 +124,7 @@ function CreateProject({ projects, onCancel, onCreated }: { projects: Json[]; on
         </div>
         <input className="input" placeholder="Your own contexts, comma-separated (e.g. Capital Markets)" value={custom} onChange={(e) => setCustom(e.target.value)} />
       </div>
-      <label className="form-field"><span className="label">5 · Template</span>
+      <label className="form-field"><Step n={5} title="Template" hint="Optional head start: copy contexts and requirements from Kodehub's best-practice template or from one of your projects. No code is copied." />
         <select className="input" value={template} onChange={(e) => setTemplate(e.target.value)} data-testid="project-template">
           <option value="">Start from scratch</option>
           <option value="master">Kodehub master template (best-practice contexts and requirements)</option>
@@ -137,5 +137,15 @@ function CreateProject({ projects, onCancel, onCreated }: { projects: Json[]; on
         <button className="btn primary" disabled={busy || !name.trim()} data-testid="create-project-submit">Create project</button>
       </div>
     </form>
+  );
+}
+
+/** A section heading in the new-project form: a numbered title and a one-line explanation. */
+function Step({ n, title, hint }: { n?: number; title: string; hint: string }) {
+  return (
+    <span className="step-head">
+      <span className="step-title">{n !== undefined && `${n} · `}{title}</span>
+      <span className="step-hint">{hint}</span>
+    </span>
   );
 }

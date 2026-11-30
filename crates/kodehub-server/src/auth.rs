@@ -40,6 +40,8 @@ const UNSCOPED: &[&str] = &[
     "/api/credentials",
     "/api/audit",
     "/api/users",
+    // speech-to-text runs before a project exists (the new-project form)
+    "/api/transcribe",
 ];
 
 /// The only writes a remote agent may make (D-061): add work items, edit requirements and use

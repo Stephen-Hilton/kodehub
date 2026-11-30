@@ -297,5 +297,31 @@ async fn remote_mcp_with_oauth_and_transcription() {
         .unwrap();
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["text"], "Checkout never loses an order.", "{v}");
+
+    // a new account with no project yet can speak the philosophy in the new-project form
+    let (_, reg) = t
+        .req_as(
+            None,
+            "POST",
+            "/api/auth/register",
+            Some(json!({"username": "newcomer", "password": "password123"})),
+        )
+        .await;
+    let newcomer = reg["token"].as_str().unwrap().to_string();
+    let (_, list) = t
+        .req_as(Some(&newcomer), "GET", "/api/projects", None)
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+    let r = reqwest::Client::new()
+        .post(format!("{}/api/transcribe", t.url))
+        .bearer_auth(&newcomer)
+        .header("content-type", "audio/wav")
+        .body(vec![1u8; 2048])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["text"], "Checkout never loses an order.", "{v}");
     t.stop().await;
 }

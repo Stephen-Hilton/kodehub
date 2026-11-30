@@ -498,9 +498,12 @@ pub async fn restore(
 /// Speech to text for the philosophy document and requirements (spec §14.1): the audio goes to
 /// storage, a transcription container runs a local Whisper model, the text comes back. No
 /// browser speech service is used, so Chrome and Tauri's WebKit behave the same.
+///
+/// Not project-scoped: the philosophy is spoken in the new-project form, before the project
+/// exists, so the audio and job files are kept under the speaking user.
 pub async fn transcribe(
     State(s): State<AppState>,
-    Extension(p): Extension<ProjectCtx>,
+    Extension(who): Extension<Principal>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<Value> {
@@ -523,9 +526,24 @@ pub async fn transcribe(
     };
     let storage = kodehub_storage::StorageClient::from_env_or_local(&s.runner.home);
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let audio_key = format!("projects/{}/audio/{id}.{ext}", p.id);
-    let in_key = format!("projects/{}/jobs/transcribe-{id}/input.json", p.id);
-    let out_key = format!("projects/{}/jobs/transcribe-{id}/output.json", p.id);
+    let user: String = who
+        .user
+        .rsplit('/')
+        .next()
+        .unwrap_or("unknown")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = format!("users/{user}/transcribe/{id}");
+    let audio_key = format!("{base}/audio.{ext}");
+    let in_key = format!("{base}/input.json");
+    let out_key = format!("{base}/output.json");
     let err = |e: anyhow::Error| ApiError::internal(e.to_string());
     storage
         .put(kodehub_storage::BUCKET, &audio_key, body)
