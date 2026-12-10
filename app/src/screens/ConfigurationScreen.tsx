@@ -1,0 +1,750 @@
+// Configuration (UI review §2): how we are building — a labeled property graph instead of a
+// long page of settings. The project is a node; attached to it are the agent types (each with
+// its concurrency cap), the test schedule with its schedules and test containers, backups, the
+// Git bridge, credentials, external agents, and the releases (project versions) with the
+// environments they run in. Every node is edited in an overlay next to it. Values are layered:
+// each shows where it comes from (app default, user / org, project).
+import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Help } from "../components/Help";
+import { Popover } from "../components/NodeOverlays";
+import { useToast } from "../components/Toasts";
+import { api, pvKey, type Json, type ProjectVersion } from "../lib/api";
+import { relTime } from "../lib/health";
+import { cadenceRows, cadenceValue, capError, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
+
+/** Tab label (UI review 2.1 / 2.6: names kept in one place). */
+export const CONFIGURATION_LABEL = "Configuration";
+
+type Kind = "project" | "agent" | "schedules" | "schedule" | "containers" | "container" | "backup" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
+interface CNode { id: string; kind: Kind; label: string; sub?: string; ref?: Json }
+interface CEdge { source: string; target: string; label?: string; kind?: string }
+
+const COLOR: Record<Kind, string> = {
+  project: "#8b9bff", agent: "#a78bfa", schedules: "#5eead4", schedule: "#5eead4", containers: "#38bdf8", container: "#38bdf8",
+  backup: "#fbbf24", git: "#fb923c", credentials: "#f472b6", mcp: "#c084fc", releases: "#34d399", release: "#34d399", env: "#94a3b8",
+};
+
+const hours = (secs: number) => { const h = secs / 3600; return h >= 24 && h % 24 === 0 ? `${h / 24} d` : h < 1 ? `${Math.round(h * 60)} min` : `${Math.round(h * 10) / 10} h`; };
+
+function style(): StylesheetJson {
+  return [
+    {
+      selector: "node",
+      style: {
+        shape: "round-rectangle", "corner-radius": "10px", "background-color": "#121a29", "border-width": 1.6,
+        "border-color": "data(color)", label: "data(text)", color: "#e7eaf3", "font-size": 11.5, "text-wrap": "wrap",
+        "text-valign": "center", "text-halign": "center", "text-max-width": "170px", "line-height": 1.35,
+        width: "data(w)", height: "data(h)", "font-family": "-apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, sans-serif",
+      },
+    },
+    { selector: "node.k-project", style: { "font-size": 14, "font-weight": 700, "border-width": 2.4, "background-color": "#161d33" } },
+    { selector: "node.k-releases, node.k-schedules, node.k-containers", style: { "font-weight": 650 } },
+    { selector: "node.k-release.frozen", style: { "border-style": "double", "border-width": 3 } },
+    { selector: "node.k-release.current", style: { "underlay-color": "#34d399", "underlay-opacity": 0.18, "underlay-padding": 6, "underlay-shape": "round-rectangle" } as never },
+    { selector: "node.k-env.live", style: { "border-color": "#2fbf8a" } },
+    { selector: "node.sel", style: { "underlay-color": "#8b9bff", "underlay-opacity": 0.35, "underlay-padding": 8, "underlay-shape": "round-rectangle" } as never },
+    {
+      selector: "edge",
+      style: {
+        width: 1.2, "curve-style": "bezier", "line-color": "rgba(148,163,184,0.4)", "target-arrow-color": "rgba(148,163,184,0.6)",
+        "target-arrow-shape": "triangle", "arrow-scale": 0.7, label: "data(label)", "font-size": 9.5, color: "#8a93a8",
+        "text-background-color": "#0b0f19", "text-background-opacity": 0.85, "text-background-padding": "2px", "text-rotation": "autorotate",
+      },
+    },
+    { selector: "edge.e-runs_in", style: { "line-style": "dashed", "line-color": "rgba(52,211,153,0.55)", "target-arrow-color": "rgba(52,211,153,0.8)" } },
+    { selector: "edge.e-next", style: { "line-color": "rgba(148,163,184,0.25)" } },
+  ];
+}
+
+export function ConfigurationScreen({ project, me, versions, environments, onReleasesChanged }: {
+  project: string; me: Json; versions: ProjectVersion[]; environments: Json[]; onReleasesChanged?: () => void;
+}) {
+  const toast = useToast();
+  const scope = `project:${project}`;
+  const [s, setS] = useState<Json>(null);
+  const [agents, setAgents] = useState<Json[]>([]);
+  const [catalogue, setCatalogue] = useState<{ name: string; description: string }[]>([]);
+  const [schedules, setSchedules] = useState<Json[]>([]);
+  const [containers, setContainers] = useState<Json[]>([]);
+  const [creds, setCreds] = useState<number>(0);
+  const [mcp, setMcp] = useState<number>(0);
+  const [open, setOpen] = useState<{ id: string; x: number; y: number } | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const cy = useRef<Core | null>(null);
+
+  const loadSettings = useCallback(() => api.scopeSettings(scope).then(setS).catch((e) => toast("error", e.message)), [scope, toast]);
+  const loadAgents = useCallback(() => api.agentTypes().then((r) => { setAgents(r.agents); setCatalogue(r.permissions); }).catch(() => {}), []);
+  const loadSchedules = useCallback(() => api.schedules().then(setSchedules).catch(() => {}), []);
+  const loadCounts = useCallback(() => {
+    const user = me?.user?.key;
+    Promise.all([api.credentials(scope).catch(() => []), user ? api.credentials(`user:${user}`).catch(() => []) : Promise.resolve([])])
+      .then(([a, b]) => setCreds(a.length + b.length));
+    api.agentUsers().then((a) => setMcp(a.length)).catch(() => {});
+  }, [scope, me]);
+  useEffect(() => {
+    loadSettings(); loadAgents(); loadSchedules(); loadCounts();
+    api.testContainerTypes().then(setContainers).catch(() => {});
+  }, [loadSettings, loadAgents, loadSchedules, loadCounts]);
+
+  const caps: Record<string, number> = s?.resolved?.agent_caps?.value ?? {};
+  const backupH = s?.resolved?.db_backup_hours?.value;
+  const envs = useMemo(() => [...environments].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), [environments]);
+
+  // the graph
+  const { nodes, edges } = useMemo(() => {
+    const nodes: CNode[] = [];
+    const edges: CEdge[] = [];
+    const add = (n: CNode, from?: string, label?: string, kind?: string) => { nodes.push(n); if (from) edges.push({ source: from, target: n.id, label, kind }); };
+    add({ id: "project", kind: "project", label: "Project", sub: s ? `${PROJECT_SETTINGS.length} settings` : "" });
+    for (const a of agents) {
+      const cap = caps[a.name] ?? (a.name.startsWith("custom:") ? 1 : undefined);
+      add({ id: `agent:${a.name}`, kind: "agent", label: a.name.replace(/^custom:/, ""), sub: `${a.builtin ? "" : "custom · "}cap ${cap ?? 1}`, ref: a }, "project", "agent type");
+    }
+    add({ id: "schedules", kind: "schedules", label: "Test schedule", sub: `${schedules.filter((x) => x.enabled).length} active` }, "project", "tests on");
+    for (const x of schedules) {
+      add({ id: `sched:${x._key}`, kind: "schedule", label: x.action && x.action !== "test_run" ? x.action : String(x.target).split("/").pop()!.replace(/^[^.]*\./, ""),
+        sub: `${x.enabled ? "every" : "paused ·"} ${hours(x.interval_secs)}`, ref: x }, "schedules");
+    }
+    if (containers.length > 0 && containers.length <= 4) {
+      for (const c of containers) add({ id: `ctr:${c.name}`, kind: "container", label: c.name, sub: "test container", ref: c }, "schedules", "runs in");
+    } else if (containers.length > 4) {
+      add({ id: "containers", kind: "containers", label: "Test containers", sub: `${containers.length} types` }, "schedules", "runs in");
+    }
+    add({ id: "backup", kind: "backup", label: "Backups", sub: backupH ? `every ${backupH} h` : "on demand" }, "project");
+    add({ id: "git", kind: "git", label: "Git bridge", sub: "import · mirror" }, "project");
+    add({ id: "credentials", kind: "credentials", label: "Credentials", sub: `${creds} stored` }, "project");
+    add({ id: "mcp", kind: "mcp", label: "External agents", sub: `${mcp} (MCP)` }, "project");
+    add({ id: "releases", kind: "releases", label: "Releases", sub: `${versions.length} version${versions.length === 1 ? "" : "s"}` }, "project");
+    const vids = new Set(versions.map((v) => v._id));
+    for (const v of [...versions].reverse()) {
+      const parent = v.hotfix_of && vids.has(v.hotfix_of) ? v.hotfix_of : v.based_on && vids.has(v.based_on) ? v.based_on : null;
+      add({ id: v._id, kind: "release", label: v.name, sub: `${v.state}${v.current ? " · current" : ""}`, ref: v },
+        parent ?? "releases", parent ? (v.hotfix_of ? "hotfix" : "next") : undefined);
+    }
+    envs.forEach((e, i) => {
+      add({ id: `env:${e.name}`, kind: "env", label: e.name.toUpperCase(), sub: e.requires_human_approval ? "needs sign-off" : "environment", ref: e },
+        i === 0 ? "releases" : `env:${envs[i - 1].name}`, i === 0 ? "deploys to" : undefined, "next");
+    });
+    for (const v of versions) for (const env of v.running_in ?? []) edges.push({ source: v._id, target: `env:${env}`, label: "runs in", kind: "runs_in" });
+    return { nodes, edges };
+  }, [s, agents, caps, schedules, containers, backupH, creds, mcp, versions, envs]);
+
+  // create once; rebuild elements when the graph changes
+  useEffect(() => {
+    if (!ref.current) return;
+    const c = cytoscape({ container: ref.current, style: style(), wheelSensitivity: 0.25, minZoom: 0.2, maxZoom: 2.5, boxSelectionEnabled: false });
+    cy.current = c;
+    (window as unknown as { __kodehubConfigCy: Core }).__kodehubConfigCy = c;
+    const ro = new ResizeObserver(() => c.resize());
+    ro.observe(ref.current);
+    return () => { ro.disconnect(); c.destroy(); };
+  }, []);
+  const shape = useMemo(() => nodes.map((n) => n.id).join("|") + "#" + edges.map((e) => `${e.source}>${e.target}`).join("|"), [nodes, edges]);
+  const lastShape = useRef("");
+  useEffect(() => {
+    const c = cy.current;
+    if (!c) return;
+    const els = [
+      ...nodes.map((n) => {
+        const text = n.sub ? `${n.label}\n${n.sub}` : n.label;
+        const w = Math.max(110, Math.min(190, Math.max(n.label.length, (n.sub ?? "").length) * 7 + 34));
+        const v = n.ref as ProjectVersion | undefined;
+        const classes = [`k-${n.kind}`, n.kind === "release" && v?.state === "frozen" ? "frozen" : "", n.kind === "release" && v?.current ? "current" : "",
+          n.kind === "env" && versions.some((x) => x.running_in?.includes(n.ref?.name)) ? "live" : "", open?.id === n.id ? "sel" : ""].filter(Boolean).join(" ");
+        return { group: "nodes" as const, data: { id: n.id, text, color: COLOR[n.kind], w, h: n.kind === "project" ? 54 : 46, kind: n.kind }, classes };
+      }),
+      ...edges.map((e, i) => ({ group: "edges" as const, data: { id: `e${i}:${e.source}>${e.target}`, source: e.source, target: e.target, label: e.label ?? "" }, classes: e.kind ? `e-${e.kind}` : "" })),
+    ];
+    if (lastShape.current === shape) {
+      c.batch(() => { for (const e of els) { const el = c.getElementById(e.data.id); if (el.nonempty()) { el.data(e.data); el.classes(e.classes); } } });
+      return;
+    }
+    lastShape.current = shape;
+    c.elements().remove();
+    c.add(els as never);
+    c.layout({ name: "breadthfirst", roots: ["project"], directed: true, spacingFactor: 1.05, padding: 30, animate: false,
+      // runs-in and next-environment edges do not shape the tree
+      edges: undefined } as never).run();
+    c.fit(undefined, 30);
+  }, [nodes, edges, shape, open, versions]);
+
+  useEffect(() => {
+    const c = cy.current;
+    if (!c) return;
+    const tap = (e: cytoscape.EventObject) => {
+      const n = e.target as cytoscape.NodeSingular;
+      const bb = n.renderedBoundingBox({});
+      const box = (c.container() as HTMLElement).getBoundingClientRect();
+      setOpen({ id: n.id(), x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0) });
+    };
+    const bg = (e: cytoscape.EventObject) => { if (e.target === c) setOpen(null); };
+    c.on("tap", "node", tap);
+    c.on("tap", bg);
+    return () => { c.off("tap", "node", tap); c.off("tap", bg); };
+  }, []);
+
+  const node = open ? nodes.find((n) => n.id === open.id) : null;
+  const set = (key: string, value: Json) =>
+    api.setSetting(scope, key, value).then((v) => { setS(v); toast("success", "Saved"); }).catch((e) => toast("error", e.message));
+  const clear = (key: string) => api.clearSetting(scope, key).then(setS).catch((e) => toast("error", e.message));
+  const editable = !!s?.can_edit;
+  const close = () => setOpen(null);
+
+  return (
+    <div className="screen config-screen" data-testid="configuration-screen">
+      <div className="screen-head">
+        <h2>{CONFIGURATION_LABEL}</h2>
+        <span className="faint">how this project is built · click a node to change it · values fall back to the owner, then the app default</span>
+      </div>
+      <div className="config-graph glass" data-testid="config-graph">
+        <div className="config-canvas" ref={ref} />
+        {editable && <AddAgentType onAdded={loadAgents} />}
+        <div className="config-legend">
+          {(["agent", "schedules", "release", "env", "credentials"] as Kind[]).map((k) => (
+            <span key={k}><i className="dot" style={{ background: COLOR[k] }} />{{ agent: "agent type", schedules: "tests", release: "release", env: "environment", credentials: "access" }[k as string]}</span>
+          ))}
+        </div>
+      </div>
+      {/* testids for the node list (graph nodes are canvas-drawn) */}
+      <div className="config-index" aria-label="Configuration nodes">
+        {nodes.map((n) => (
+          <button key={n.id} className="chip" data-testid={`cfg-${n.id}`} onClick={() => {
+            const c = cy.current; const el = c?.getElementById(n.id);
+            if (!c || !el?.nonempty()) return;
+            const bb = el.renderedBoundingBox({}); const box = (c.container() as HTMLElement).getBoundingClientRect();
+            setOpen({ id: n.id, x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0) });
+          }}>{n.label}</button>
+        ))}
+      </div>
+      {open && node && (
+        <Popover x={open.x} y={open.y} width={node.kind === "agent" || node.kind === "project" || node.kind === "schedules" ? 480 : 400} onClose={close} testid={`cfg-overlay-${node.kind}`}>
+          {node.kind === "project" && (
+            <>
+              <div className="pop-head"><b>Project settings</b><span className="faint">{project}</span></div>
+              <div className="pop-body">
+                {s && PROJECT_SETTINGS.filter((d) => d.key !== "test_budget_pct").map((d) => (
+                  <SettingRow key={d.key} d={d} v={s.resolved?.[d.key]} editable={editable} onSave={(v) => set(d.key, v)} onClear={() => clear(d.key)} />
+                ))}
+              </div>
+            </>
+          )}
+          {node.kind === "agent" && (
+            <AgentBody a={node.ref} catalogue={catalogue} editable={editable} cap={caps[node.ref.name]} caps={caps}
+              onCap={(n) => set("agent_caps", { ...caps, [node.ref.name]: n })} onSaved={loadAgents} />
+          )}
+          {node.kind === "schedules" && s && (
+            <SchedulesBody s={s} editable={editable} onSave={set} onClear={clear} onReplan={() => api.replanSchedules().then(loadSchedules)} />
+          )}
+          {node.kind === "schedule" && <ScheduleBody x={node.ref} onChange={loadSchedules} />}
+          {(node.kind === "container" || node.kind === "containers") && (
+            <>
+              <div className="pop-head"><b>{node.kind === "container" ? node.label : "Test containers"}</b></div>
+              <div className="pop-body">
+                <p className="faint" style={{ marginTop: 0 }}>Tests run in these deterministic containers: no model is called while a test runs. The test author agent adds a type when a test needs one.</p>
+                {(node.kind === "container" ? [node.ref] : containers).map((c: Json) => (
+                  <div key={c.name} className="pop-row-main static"><b className="mono">{c.name}</b><span className="faint">{(c.layers ?? []).join(" + ")}</span></div>
+                ))}
+              </div>
+            </>
+          )}
+          {node.kind === "backup" && s && <BackupBody v={s.resolved?.db_backup_hours} editable={editable} onSave={(v) => set("db_backup_hours", v)} />}
+          {node.kind === "git" && <GitBody />}
+          {node.kind === "credentials" && <Credentials project={project} me={me} onChange={loadCounts} />}
+          {node.kind === "mcp" && <AgentUsers project={project} onChange={loadCounts} />}
+          {node.kind === "releases" && <ReleasesBody versions={versions} onChanged={onReleasesChanged} />}
+          {node.kind === "release" && <ReleaseBody v={node.ref} versions={versions} envs={envs} onChanged={onReleasesChanged} />}
+          {node.kind === "env" && <EnvBody env={node.ref} envs={envs} versions={versions} onChanged={onReleasesChanged} />}
+        </Popover>
+      )}
+    </div>
+  );
+}
+
+/** Further nodes a person adds: a custom agent type (UI review 2.1). New releases are added
+ *  from the Releases node. */
+function AddAgentType({ onAdded }: { onAdded: () => void }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const add = () => api.putAgentType(`custom:${name.trim()}`, { prompt: `You are the ${name.trim()} agent.`, permissions: ["create_work_items"] })
+    .then(() => { toast("success", `Added the ${name.trim()} agent type`); setName(""); setOpen(false); onAdded(); }).catch((e) => toast("error", e.message));
+  return (
+    <div className="config-toolbar glass">
+      {!open ? <button className="btn sm" onClick={() => setOpen(true)} data-testid="add-agent-type">+ Agent type</button> : (
+        <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim()) add(); }} autoComplete="off">
+          <input className="input" autoFocus placeholder="e.g. policy" value={name} onChange={(e) => setName(e.target.value)} name="kh-agent-type" data-testid="agent-type-name" />
+          <button className="btn sm primary" disabled={!name.trim()}>Add</button>
+          <button type="button" className="btn sm ghost-btn" onClick={() => setOpen(false)}>Cancel</button>
+          <Help><span className="help-p">A custom agent type with its own start-up prompt and permissions (it starts with permission to create work items only; open it to change that). Its concurrency cap starts at 1.</span></Help>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function SettingRow({ d, v, editable, onSave, onClear }: { d: SettingMeta; v: Json; editable: boolean; onSave: (v: Json) => void; onClear: () => void }) {
+  const value = v?.value;
+  const [draft, setDraft] = useState<string>(String(value ?? ""));
+  useEffect(() => { setDraft(String(value ?? "")); }, [value]);
+  const bad = d.kind === "number" && draft.trim() !== "" && !(Number(draft) >= 0);
+  return (
+    <div className="setting-row" data-testid={`setting-${d.key}`}>
+      <div>
+        <div className="setting-label">{d.label} <Help testid={`help-${d.key}`}>{d.help.map((p, i) => <span key={i} className="help-p">{p}</span>)}</Help></div>
+        <div className="faint" style={{ fontSize: 11 }}>from {v?.source ?? "default"}</div>
+      </div>
+      <div className="row">
+        {d.kind === "select" && (
+          <select className="input" value={String(value)} disabled={!editable} onChange={(e) => onSave(e.target.value)} name={`kh-${d.key}`} autoComplete="off">
+            {d.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        )}
+        {d.kind === "bool" && <input type="checkbox" checked={value === true} disabled={!editable} onChange={(e) => onSave(e.target.checked)} name={`kh-${d.key}`} />}
+        {d.kind === "number" && (
+          <>
+            <input className={`input ${bad ? "invalid" : ""}`} inputMode="decimal" value={draft} disabled={!editable} onChange={(e) => setDraft(e.target.value)}
+              style={{ width: 90 }} name={`kh-${d.key}`} autoComplete="off" />
+            <button className="btn sm" disabled={!editable || bad || draft === String(value ?? "")} onClick={() => onSave(draft.trim() === "" ? null : Number(draft))}>Save</button>
+          </>
+        )}
+        {String(v?.source ?? "").startsWith("project:") && <button className="btn sm ghost-btn" onClick={onClear} title="Use the inherited value">Reset</button>}
+      </div>
+    </div>
+  );
+}
+
+/** An agent type (D-062) with its start-up prompt, its permissions and its concurrency cap. */
+function AgentBody({ a, catalogue, editable, cap, onCap, onSaved }: {
+  a: Json; catalogue: { name: string; description: string }[]; editable: boolean; cap: number | undefined; caps: Record<string, number>;
+  onCap: (n: number) => void; onSaved: () => void;
+}) {
+  const toast = useToast();
+  const [draft, setDraft] = useState<{ prompt: string; permissions: string[] }>({ prompt: a.prompt ?? "", permissions: [...(a.permissions ?? [])] });
+  const [capDraft, setCapDraft] = useState(String(cap ?? 1));
+  const savedJson = JSON.stringify({ prompt: a.prompt ?? "", permissions: a.permissions ?? [] });
+  useEffect(() => { setDraft(JSON.parse(savedJson)); }, [savedJson]);
+  useEffect(() => { setCapDraft(String(cap ?? 1)); }, [cap]);
+  const err = capError(capDraft);
+  return (
+    <>
+      <div className="pop-head"><b>Agent type · {a.name.replace(/^custom:/, "")}</b>{!a.builtin && <span className="chip">custom</span>}</div>
+      <div className="pop-body" data-testid={`agent-type-${a.name}`}>
+        {a.description && <p className="faint" style={{ marginTop: 0 }}>{a.description}</p>}
+        <div className="setting-row" data-testid="agent-cap">
+          <div className="setting-label">At most this many at once <Help testid="help-agent-cap">
+            <span className="help-p">How many agents of this type may work on this project at the same time. Work beyond the cap waits in the queue. Default: {a.name === "coding" ? 3 : a.name === "test_author" || a.name === "review" || a.name === "planning" ? 2 : 1}.</span>
+            <span className="help-p">Raise it to finish more work in parallel (more spend at once, more merge negotiation); lower it to slow spending. 0 stops this type. The sysadmin agent may tune caps; a person's hard limit always wins.</span>
+          </Help></div>
+          <div className="row">
+            <input className={`input ${err ? "invalid" : ""}`} inputMode="numeric" style={{ width: 70 }} value={capDraft} disabled={!editable}
+              onChange={(e) => setCapDraft(e.target.value)} data-testid="agent-cap-input" name="kh-agent-cap" autoComplete="off" />
+            <button className="btn sm" disabled={!editable || !!err || Number(capDraft) === cap} onClick={() => onCap(Number(capDraft))} data-testid="agent-cap-save">Save</button>
+          </div>
+        </div>
+        {err && <div className="field-error">{err}</div>}
+        <label className="label">Start-up prompt{a.builtin ? " (added to the built-in role prompt)" : ""}</label>
+        <textarea className="textarea" value={draft.prompt} disabled={!editable} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
+        <label className="label">Permissions <Help><span className="help-p">What this agent type may do in this project. Whatever is allowed here, an agent never reviews its own work, and review and test writing stay with their own agents.</span></Help></label>
+        <div className="perm-grid">
+          {catalogue.map((p) => (
+            <label key={p.name} className="row" style={{ fontSize: 12, gap: 6 }} title={p.description}>
+              <input type="checkbox" disabled={!editable} checked={draft.permissions.includes(p.name)}
+                onChange={(e) => setDraft({ ...draft, permissions: e.target.checked ? [...draft.permissions, p.name] : draft.permissions.filter((x) => x !== p.name) })} />
+              <span className="mono">{p.name}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+      {editable && (
+        <div className="pop-foot"><span className="spacer" />
+          <button className="btn sm primary" data-testid={`save-agent-${a.name}`} onClick={() => api.putAgentType(a.name, draft)
+            .then(() => { toast("success", `${a.name} saved`); onSaved(); }).catch((e) => toast("error", e.message))}>Save prompt and permissions</button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The test cadence as rows (level + interval + unit) instead of a JSON string (UI review 1.6). */
+function SchedulesBody({ s, editable, onSave, onClear, onReplan }: {
+  s: Json; editable: boolean; onSave: (k: string, v: Json) => Promise<void>; onClear: (k: string) => void; onReplan: () => void;
+}) {
+  const stored = s.resolved?.test_cadence;
+  const [rows, setRows] = useState<CadenceRow[]>(() => cadenceRows(stored?.value));
+  // reset the rows only when the stored cadence really changes (any settings reload hands over
+  // a new object, and must not throw away an edit in progress)
+  const storedJson = JSON.stringify(stored?.value ?? null);
+  useEffect(() => { setRows(cadenceRows(JSON.parse(storedJson))); }, [storedJson]);
+  const { error } = cadenceValue(rows);
+  const unused = CADENCE_LEVELS.filter((l) => !rows.some((r) => r.level === l));
+  const upd = (i: number, p: Partial<CadenceRow>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const budget = PROJECT_SETTINGS.find((d) => d.key === "test_budget_pct")!;
+  return (
+    <>
+      <div className="pop-head"><b>Test schedule</b><span className="faint">from {stored?.source ?? "default"}</span></div>
+      <div className="pop-body">
+        <div className="setting-label" style={{ marginBottom: 6 }}>Test cadence <Help testid="help-test_cadence">
+          <span className="help-p">How often the formal tests of each level run again on their own. Only nodes that are ready for test or live are scheduled. Code can run "when it lands" (as each change is accepted).</span>
+          <span className="help-p">Defaults: code when it lands, components every 2 h, containers every 4 h, contexts every 12 h, the full project every 24 h. Removing a row returns that level to its default; the daily full-project run is always kept.</span>
+          <span className="help-p">Shorter intervals catch regressions sooner but use more of the cluster (see the share below).</span>
+        </Help></div>
+        <div className="rows-editor" data-testid="cadence-rows">
+          {rows.map((r, i) => (
+            <div key={r.level} className="row" data-testid={`cadence-${r.level}`}>
+              <select className="input" value={r.level} disabled={!editable} onChange={(e) => upd(i, { level: e.target.value as CadenceRow["level"], onLanding: false })} name={`kh-cad-level-${i}`}>
+                {[r.level, ...unused].map((l) => <option key={l} value={l}>{l}</option>)}
+              </select>
+              {r.level === "code" && (
+                <label className="row" style={{ gap: 4, fontSize: 12 }}><input type="checkbox" checked={!!r.onLanding} disabled={!editable} onChange={(e) => upd(i, { onLanding: e.target.checked })} /> when it lands</label>
+              )}
+              {!(r.level === "code" && r.onLanding) && (
+                <>
+                  <span className="faint">every</span>
+                  <input className="input" inputMode="decimal" style={{ width: 70 }} value={r.every} disabled={!editable} onChange={(e) => upd(i, { every: e.target.value })} data-testid={`cadence-${r.level}-every`} name={`kh-cad-every-${i}`} autoComplete="off" />
+                  <select className="input" value={r.unit} disabled={!editable} onChange={(e) => upd(i, { unit: e.target.value })} data-testid={`cadence-${r.level}-unit`} name={`kh-cad-unit-${i}`}>
+                    {UNITS.map((u) => <option key={u.value} value={u.value}>{u.value}</option>)}
+                  </select>
+                </>
+              )}
+              <span className="spacer" />
+              <button className="btn sm ghost-btn" disabled={!editable} onClick={() => setRows(rows.filter((_, j) => j !== i))} aria-label={`Remove ${r.level}`} data-testid={`cadence-${r.level}-remove`}>Remove</button>
+            </div>
+          ))}
+          {error && <div className="field-error" data-testid="cadence-error">{error}</div>}
+          <div className="row">
+            {unused.length > 0 && <button className="btn sm" disabled={!editable} data-testid="cadence-add"
+              onClick={() => setRows([...rows, { level: unused[0], every: "1", unit: "hours", onLanding: unused[0] === "code" }])}>+ Add a level</button>}
+            <span className="spacer" />
+            {String(stored?.source ?? "").startsWith("project:") && <button className="btn sm ghost-btn" onClick={() => onClear("test_cadence")}>Reset</button>}
+            <button className="btn sm primary" disabled={!editable || !!error} data-testid="cadence-save" onClick={() => onSave("test_cadence", cadenceValue(rows).value).then(onReplan)}>Save cadence</button>
+          </div>
+        </div>
+        <SettingRow d={budget} v={s.resolved?.test_budget_pct} editable={editable} onSave={(v) => onSave("test_budget_pct", v)} onClear={() => onClear("test_budget_pct")} />
+      </div>
+      <div className="pop-foot"><span className="faint">Saving re-plans the schedules.</span><span className="spacer" /><button className="btn sm" onClick={onReplan}>Re-plan now</button></div>
+    </>
+  );
+}
+
+function ScheduleBody({ x, onChange }: { x: Json; onChange: () => void }) {
+  const toast = useToast();
+  return (
+    <>
+      <div className="pop-head"><b className="mono">{x.target}</b><span className={`badge ${x.enabled ? "pass" : ""}`}>{x.enabled ? "on" : "off"}</span></div>
+      <div className="pop-body" data-testid={`sched-${x.target}`}>
+        <div className="faint">every {hours(x.interval_secs)} · next {x.next_due ? relTime(x.next_due) : "—"}{x.always ? " · always kept" : ""}</div>
+      </div>
+      <div className="pop-foot">
+        {!x.always && <button className="btn sm ghost-btn" onClick={() => api.setScheduleEnabled(x._key, !x.enabled).then(onChange)}>{x.enabled ? "Pause" : "Resume"}</button>}
+        <span className="spacer" />
+        {(x.action === "test_run" || !x.action) && <button className="btn sm" onClick={() => api.testNow(x.target).then(() => toast("success", "Test run queued"))}>Test now</button>}
+      </div>
+    </>
+  );
+}
+
+function BackupBody({ v, editable, onSave }: { v: Json; editable: boolean; onSave: (v: Json) => void }) {
+  const toast = useToast();
+  const [draft, setDraft] = useState(String(v?.value ?? 24));
+  useEffect(() => { setDraft(String(v?.value ?? 24)); }, [v?.value]);
+  const n = Number(draft);
+  return (
+    <>
+      <div className="pop-head"><b>Backups</b><span className="faint">from {v?.source ?? "default"}</span></div>
+      <div className="pop-body">
+        <div className="setting-row">
+          <div className="setting-label">Back up every (hours) <Help><span className="help-p">How often this project's graph is copied into storage, so it survives the loss of the database. Default: every 24 hours. 0 turns scheduled backups off (you can still back up by hand).</span></Help></div>
+          <div className="row">
+            <input className="input" inputMode="decimal" style={{ width: 70 }} value={draft} disabled={!editable} onChange={(e) => setDraft(e.target.value)} name="kh-backup" autoComplete="off" />
+            <button className="btn sm" disabled={!editable || !(n >= 0) || draft.trim() === ""} onClick={() => onSave(n)}>Save</button>
+          </div>
+        </div>
+      </div>
+      <div className="pop-foot"><span className="spacer" />
+        <button className="btn sm" onClick={() => api.backup().then((b) => toast("success", `Backed up (${Math.round(b.bytes / 1024)} KB)`)).catch((e) => toast("error", e.message))}>Back up now</button>
+      </div>
+    </>
+  );
+}
+
+function GitBody() {
+  const toast = useToast();
+  const [url, setUrl] = useState("");
+  const [exp, setExp] = useState("");
+  return (
+    <>
+      <div className="pop-head"><b>Git bridge</b><Help><span className="help-p">Kodehub is the source of truth. Import brings an existing repository in once; Export writes the current code to a Git mirror. Edits made in Git are not merged back.</span></Help></div>
+      <div className="pop-body" data-testid="git">
+        <div className="row">
+          <input className="input" placeholder="https://github.com/you/repo (one-time import)" value={url} onChange={(e) => setUrl(e.target.value)} name="kh-git-import" autoComplete="off" />
+          <button className="btn sm" disabled={!url} onClick={() => api.gitImport(url).then(() => toast("success", "Import queued")).catch((e) => toast("error", e.message))}>Import</button>
+        </div>
+        <div className="row">
+          <input className="input" placeholder="https://github.com/you/mirror (export)" value={exp} onChange={(e) => setExp(e.target.value)} name="kh-git-export" autoComplete="off" />
+          <button className="btn sm" disabled={!exp} onClick={() => api.gitExport(exp, "main").then(() => toast("success", "Export queued")).catch((e) => toast("error", e.message))}>Export now</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Secrets are typed into a masked text field, not `type=password`: browsers offer to save a
+ *  password field as a sign-in password (UI review 1.1). */
+function Credentials({ project, me, onChange }: { project: string; me: Json; onChange: () => void }) {
+  const toast = useToast();
+  const user = me?.user?.key;
+  const [mine, setMine] = useState<Json[]>([]);
+  const [proj, setProj] = useState<Json[]>([]);
+  const [kind, setKind] = useState("api_key");
+  const [where, setWhere] = useState<"project" | "user">("project");
+  const [secret, setSecret] = useState("");
+  const load = () => {
+    if (user) api.credentials(`user:${user}`).then(setMine).catch(() => {});
+    api.credentials(`project:${project}`).then(setProj).catch(() => {});
+    onChange();
+  };
+  useEffect(() => { load(); }, [project, user]); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = async () => {
+    try {
+      await api.putCredential({ scope: where === "user" ? `user:${user}` : `project:${project}`, provider: kind === "git_token" ? "git" : "anthropic", kind, secret });
+      setSecret("");
+      toast("success", "Stored encrypted");
+      load();
+    } catch (e) { toast("error", (e as Error).message); }
+  };
+  return (
+    <>
+      <div className="pop-head"><b>Credentials</b><Help><span className="help-p">Model and Git credentials. Stored encrypted; never shown again, never logged. Agents receive them only for the duration of a task. A credential on this project wins over one on your account.</span></Help></div>
+      <div className="pop-body" data-testid="credentials">
+        {[...proj, ...mine].map((c) => (
+          <div key={c.id} className="row"><span className="chip">{c.kind.replace("_", " ")}</span><span className="faint">{c.scope} · …{c.fingerprint}</span><span className="spacer" />
+            <button className="btn sm ghost-btn" onClick={() => api.deleteCredential(c.id).then(load)}>Remove</button></div>
+        ))}
+        <form className="cred-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (secret) save(); }}>
+          <div className="row">
+            <select className="input" value={kind} name="kh-cred-kind" onChange={(e) => { setKind(e.target.value); if (e.target.value === "subscription_token") setWhere("user"); }}>
+              <option value="api_key">Anthropic API key</option>
+              <option value="subscription_token">Claude subscription token (personal)</option>
+              <option value="git_token">Git access token</option>
+            </select>
+            <select className="input" value={where} name="kh-cred-scope" onChange={(e) => setWhere(e.target.value as "project" | "user")} disabled={kind === "subscription_token"}>
+              <option value="project">this project</option>
+              <option value="user">my account</option>
+            </select>
+          </div>
+          {kind === "subscription_token" && (
+            <div className="warn" data-testid="subscription-warning">
+              Subscription tokens are for individual people working on personal projects, such as at home — not for production or
+              for organizations, which must use API keys. Kodehub uses it only for projects you own yourself, only with the Claude
+              Code CLI, and never sends it to the API. Check the provider's current terms before relying on it.
+            </div>
+          )}
+          <div className="row">
+            <input className="input secret" type="text" name="kh-credential-secret" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+              data-1p-ignore="true" data-lpignore="true" data-form-type="other" placeholder="Paste the secret" value={secret}
+              onChange={(e) => setSecret(e.target.value)} data-testid="credential-secret" />
+            <button className="btn sm primary" disabled={!secret}>Store</button>
+          </div>
+        </form>
+      </div>
+    </>
+  );
+}
+
+function AgentUsers({ project, onChange }: { project: string; onChange: () => void }) {
+  const toast = useToast();
+  const [agents, setAgents] = useState<Json[]>([]);
+  const [tokens, setTokens] = useState<Json[]>([]);
+  const [name, setName] = useState("");
+  const [shown, setShown] = useState<string | null>(null);
+  const load = () => { api.agentUsers().then(setAgents).catch(() => {}); api.tokens().then(setTokens).catch(() => {}); onChange(); };
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <>
+      <div className="pop-head"><b>External agents (MCP)</b><Help><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements and start tests; they never change code or deploy.</span></Help></div>
+      <div className="pop-body" data-testid="agent-users">
+        {agents.map((a) => (
+          <div key={a.key} className="row">
+            <b>{a.display_name}</b><span className="faint mono">{a.key}</span><span className="spacer" />
+            <button className="btn sm" onClick={async () => {
+              try { const t = await api.createToken(a.key, "mcp", [project], "write"); setShown(t.token); load(); } catch (e) { toast("error", (e as Error).message); }
+            }}>New token for this project</button>
+          </div>
+        ))}
+        {shown && (
+          <div className="warn" data-testid="new-token">
+            Shown once — paste it into your assistant's MCP settings as <code>KODEHUB_TOKEN</code>:
+            <pre className="code-block">{shown}</pre>
+            <button className="btn sm" onClick={() => setShown(null)}>Done</button>
+          </div>
+        )}
+        {tokens.map((t) => (
+          <div key={t.id} className="row faint"><span className="mono">{t.prefix}…</span><span>{t.user}</span><span>expires {relTime(t.expires_at)}</span><span className="spacer" />
+            <button className="btn sm ghost-btn" onClick={() => api.revokeToken(t.id).then(load)}>Revoke</button></div>
+        ))}
+        <div className="row">
+          <input className="input" placeholder="New agent user, e.g. Claude Code on my laptop" value={name} onChange={(e) => setName(e.target.value)} name="kh-agent-user" autoComplete="off" />
+          <button className="btn sm" disabled={!name.trim()} onClick={() => api.createAgentUser(name).then(() => { setName(""); load(); }).catch((e) => toast("error", e.message))}>Add</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- releases and environments
+
+function useAct(onChanged?: () => void) {
+  const toast = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  const act = async (key: string, f: () => Promise<void>) => {
+    setBusy(key);
+    try { await f(); } catch (e) { toast("error", String((e as Error).message)); } finally { setBusy(null); onChanged?.(); }
+  };
+  return { busy, act, toast };
+}
+
+function GateReport({ gate }: { gate: Json }) {
+  if (!gate) return null;
+  return (
+    <div className="gate" data-testid="gate-report">
+      <b>Gate · {gate.environment}</b> — {gate.ok ? <span style={{ color: "var(--pass)" }}>passed</span> : <span style={{ color: "var(--fail)" }}>failed</span>}
+      {(gate.checks ?? []).map((c: Json, i: number) => (
+        <div className="gate-check" key={i}><span>{c.ok ? "✓" : "✗"}</span><span>{c.check}</span>
+          {c.total !== undefined && <span className="faint">({c.total - (c.failed?.length ?? 0)}/{c.total})</span>}</div>
+      ))}
+      {gate.error && <div className="faint">{gate.error}</div>}
+    </div>
+  );
+}
+
+function ReleasesBody({ versions, onChanged }: { versions: ProjectVersion[]; onChanged?: () => void }) {
+  const { busy, act, toast } = useAct(onChanged);
+  const [name, setName] = useState("");
+  return (
+    <>
+      <div className="pop-head"><b>Releases</b><Help><span className="help-p">A project version is a release: open while work goes into it, frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. A fix to a frozen release is a hotfix version cloned from it.</span></Help></div>
+      <div className="pop-body" data-testid="releases-drawer">
+        {versions.map((v) => (
+          <div key={v._key} className="pop-row-main static" data-testid={`release-${v.name}`}>
+            <b>{v.name}</b>{v.current && <span className="badge ghost">current</span>}
+            <span className={`badge ${v.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${v.name}`}>{v.state}</span>
+            {v.running_in?.map((e) => <span className="badge pass" key={e}>{e}</span>)}
+          </div>
+        ))}
+        <div className="row" style={{ marginTop: 10 }}>
+          <input className="input" placeholder="Name of the next version (optional)" value={name} onChange={(e) => setName(e.target.value)} data-testid="release-name" name="kh-release-name" autoComplete="off" />
+          <button className="btn sm primary" disabled={busy === "new"} data-testid="cut-release" title="Open a new project version from the current one; new work goes into it"
+            onClick={() => act("new", async () => { const r = await api.newProjectVersion(name); toast("success", `Opened ${r.name} — new work goes into it`); setName(""); })}>New version</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function ReleaseBody({ v, versions, envs, onChanged }: { v: ProjectVersion; versions: ProjectVersion[]; envs: Json[]; onChanged?: () => void }) {
+  const { busy, act, toast } = useAct(onChanged);
+  const [gate, setGate] = useState<Json>(null);
+  const [diff, setDiff] = useState<Json>(null);
+  const live = versions.find((x) => x._key === v._key) ?? v;
+  const nameOf = (id: string) => versions.find((x) => x._id === id)?.name ?? pvKey(id);
+  const first = envs[0]?.name;
+  const cur = versions.find((x) => x.current);
+  return (
+    <>
+      <div className="pop-head"><b>Release {live.name}</b><span className={`badge ${live.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${live.name}`}>{live.state}</span></div>
+      <div className="pop-body" data-testid={`release-${live.name}`}>
+        <div className="faint">
+          {live.current ? "New work goes into this version. " : ""}{relTime(live.frozen_at ?? live.created_at)}
+          {live.based_on ? <> · from <span className="mono">{nameOf(live.based_on)}</span></> : null}
+          {live.hotfix_of ? <> · hotfix of <span className="mono">{nameOf(live.hotfix_of)}</span></> : null}
+          {live.running_in?.length ? <> · runs in {live.running_in.join(", ")}</> : null}
+        </div>
+        <GateReport gate={gate} />
+        {diff && (
+          <div className="diff-list" style={{ marginTop: 8 }} data-testid="release-diff">
+            {diff.changed.map((c: Json) => <div className="chg" key={c.id}>~ {c.name} <span className="faint">{c.level}</span></div>)}
+            {diff.added.map((c: Json) => <div className="add" key={c.id}>+ {c.name} <span className="faint">{c.level}</span></div>)}
+            {diff.removed.map((c: Json) => <div className="rem" key={c.id}>− {c.name} <span className="faint">{c.level}</span></div>)}
+            {!diff.changed.length && !diff.added.length && !diff.removed.length && <div className="faint">identical</div>}
+          </div>
+        )}
+      </div>
+      <div className="pop-foot wrap">
+        {live.state === "open" && first && !live.running_in?.includes(first) && (
+          <button className="btn sm primary" disabled={!!busy} data-testid={`deploy-${live.name}`} onClick={() => act(first, async () => {
+            const r = await api.deploy(live._id, first);
+            if (r.gate) setGate({ ...r.gate, environment: r.gate.environment ?? first });
+            toast(r.deployed ? "success" : r.awaiting_approval ? "info" : "error", r.deployed ? `Deployed into ${first}` : r.awaiting_approval ? `Waiting for approval in ${first}` : `Gate for ${first} failed`);
+          })}>Deploy to {first}</button>
+        )}
+        {live.state === "open" && !live.current && <button className="btn sm ghost-btn" disabled={!!busy} onClick={() => act("cur", async () => { await api.makeCurrent(live._id); toast("success", `New work goes into ${live.name}`); })}>Make current</button>}
+        {live.state === "open" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`freeze-${live.name}`} onClick={() => act("freeze", async () => { await api.freezeVersion(live._id, "frozen by hand"); toast("success", `${live.name} is frozen`); })}>Freeze</button>}
+        {live.state === "frozen" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`hotfix-${live.name}`} onClick={() => act("hotfix", async () => { const r = await api.hotfix(live._id); toast("success", `Opened hotfix ${r.name} from ${live.name}`); })}>Hotfix</button>}
+        {cur && cur._id !== live._id && <button className="btn sm ghost-btn" onClick={async () => setDiff(await api.diff(live._id, cur._id))}>Diff with {cur.name}</button>}
+      </div>
+    </>
+  );
+}
+
+function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; versions: ProjectVersion[]; onChanged?: () => void }) {
+  const { busy, act, toast } = useAct(onChanged);
+  const [gate, setGate] = useState<Json>(null);
+  const [deployments, setDeployments] = useState<Json[]>([]);
+  const load = useCallback(() => api.deployments(env.name).then(setDeployments).catch(() => setDeployments([])), [env.name]);
+  useEffect(() => { load(); }, [load, versions]);
+  const i = envs.findIndex((e) => e.name === env.name);
+  const live = envs[i] ?? env;
+  const running: Json[] = live.running ?? [];
+  const nameOf = (id: string) => versions.find((x) => x._id === id)?.name ?? pvKey(id);
+  const below = i > 0 ? (envs[i - 1].running ?? []).find((d: Json) => !running.some((c) => c.project_version === d.project_version)) : null;
+  const waiting = deployments.filter((d) => d.state === "awaiting_approval");
+  const failed = deployments.filter((d) => d.state === "failed");
+  const report = (r: Json) => {
+    if (r.gate) setGate({ ...r.gate, environment: r.gate.environment ?? env.name });
+    if (r.awaiting_approval) toast("info", `Waiting for your approval to deploy into ${env.name}`);
+    else toast(r.deployed ? "success" : "error", r.deployed ? `Deployed into ${env.name}` : `Gate for ${env.name} failed`);
+    load();
+  };
+  return (
+    <>
+      <div className="pop-head"><b>{String(env.name).toUpperCase()}</b>{live.requires_human_approval && <span className="chip">needs your sign-off</span>}</div>
+      <div className="pop-body" data-testid={`env-${env.name}`}>
+        <div>Running: <b data-testid={`env-${env.name}-release`}>{running.length ? running.map((d) => nameOf(d.project_version)).join(", ") : "—"}</b>
+          {running[0]?.finished_at && <span className="faint"> · {relTime(running[0].finished_at)}</span>}</div>
+        {waiting.map((d) => (
+          <div className="row" key={d._key} data-testid="awaiting-approval">
+            <span style={{ flex: 1 }}>{nameOf(d.project_version)} waits for your approval <span className="faint">{d.reason}</span></span>
+            <button className="btn sm primary" disabled={!!busy} data-testid={`approve-${env.name}`} onClick={() => act(`a-${d._key}`, async () => {
+              if (!window.confirm(`Approve deploying ${nameOf(d.project_version)} into ${String(env.name).toUpperCase()}? This is your human sign-off.`)) return;
+              report(await api.approveDeployment(d._key));
+            })}>Approve</button>
+          </div>
+        ))}
+        {failed.slice(0, 3).map((d) => (
+          <div className="row" key={d._key}>
+            <span style={{ flex: 1 }}>{nameOf(d.project_version)} failed <span className="faint">{d.attempts} attempt{d.attempts === 1 ? "" : "s"}</span></span>
+            <button className="btn sm" disabled={!!busy} data-testid={`retry-${env.name}`} onClick={() => act(`r-${d._key}`, async () => report(await api.retryDeployment(d._key)))}>Retry</button>
+          </div>
+        ))}
+        <GateReport gate={gate} />
+      </div>
+      <div className="pop-foot wrap">
+        {below && (
+          <button className="btn sm primary" disabled={!!busy} data-testid={`promote-${env.name}`} onClick={() => act(env.name, async () => {
+            if (live.requires_human_approval && !window.confirm(`Deploy ${nameOf(below.project_version)} into ${String(env.name).toUpperCase()}? It waits for your sign-off before it runs.`)) return;
+            report(await api.deploy(below.project_version, env.name));
+          })}>Deploy {nameOf(below.project_version)} from {envs[i - 1].name}</button>
+        )}
+        {running.length > 0 && i > 0 && (
+          <button className="btn sm" disabled={!!busy} data-testid={`rollback-${env.name}`} onClick={() => act(env.name, async () => {
+            if (live.requires_human_approval && !window.confirm(`Roll ${String(env.name).toUpperCase()} back to the version it ran before? It waits for your sign-off.`)) return;
+            const r = await api.rollback(env.name);
+            if (r.gate) setGate({ ...r.gate, environment: env.name });
+            toast(r.deployed ? "success" : r.awaiting_approval ? "info" : "error", r.deployed ? `${env.name} rolled back to ${nameOf(r.rolled_back_to)}` : r.awaiting_approval ? "Rollback waits for your approval" : `Gate for ${env.name} failed`);
+          })}>Rollback</button>
+        )}
+      </div>
+    </>
+  );
+}

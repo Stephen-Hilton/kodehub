@@ -3,10 +3,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import "./theme.css";
 import { Eye, Logo, X } from "./components/icons";
 import { MissionBanner } from "./components/MissionBanner";
+import { DesignForm, DesignMenu, UseCaseBody, type FormState } from "./components/DesignMenu";
+import { Help } from "./components/Help";
 import { NodeBadges, type BadgeClick } from "./components/NodeBadges";
 import { NodeOverlay, Popover } from "./components/NodeOverlays";
 import { NodePanel } from "./components/NodePanel";
-import { ReleasesDrawer } from "./components/ReleasesDrawer";
 import { RequirementEditor } from "./components/RequirementEditor";
 import { SignIn } from "./components/SignIn";
 import { StatusBar } from "./components/StatusBar";
@@ -17,20 +18,22 @@ import { ToastProvider, useToast } from "./components/Toasts";
 import { api, session, type Json, type MapNode } from "./lib/api";
 import { relTime } from "./lib/health";
 import { useKodehub } from "./lib/useKodehub";
+import { ConfigurationScreen, CONFIGURATION_LABEL } from "./screens/ConfigurationScreen";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { RequirementsScreen } from "./screens/RequirementsScreen";
-import { SettingsScreen } from "./screens/SettingsScreen";
-import { UseCasesScreen } from "./screens/UseCasesScreen";
 import { WorkScreen } from "./screens/WorkScreen";
 
-type Screen = "map" | "requirements" | "use_cases" | "work" | "releases" | "settings" | "projects";
+/** The graph of what we are building, from contexts down to the code (UI review 2.6; was "Map").
+ *  One constant, so the name is easy to change. */
+export const DESIGN_LABEL = "Design";
+
+// Use cases live on the Design graph and releases on the Configuration graph (UI review 2.3–2.4)
+type Screen = "map" | "requirements" | "work" | "configuration" | "projects";
 const TABS: { id: Screen; label: string }[] = [
-  { id: "map", label: "Map" },
+  { id: "map", label: DESIGN_LABEL },
   { id: "requirements", label: "Requirements" },
-  { id: "use_cases", label: "Use cases" },
   { id: "work", label: "Work" },
-  { id: "releases", label: "Releases" },
-  { id: "settings", label: "Settings" },
+  { id: "configuration", label: CONFIGURATION_LABEL },
 ];
 
 /** Project switcher, screens and the signed-in user (spec §8.4). */
@@ -79,8 +82,31 @@ function Shell({ me }: { me: Json }) {
   const [cy, setCy] = useState<Core | null>(null);
   const [badge, setBadge] = useState<BadgeClick | null>(null);
   const [attention, setAttention] = useState(0);
+  const [form, setForm] = useState<FormState | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  // has a person started the build (the kickoff chain)? `null` while unknown
+  const [started, setStarted] = useState<boolean | null>(null);
+  const [starting, setStarting] = useState(false);
 
   const loadProjects = useCallback(() => api.projects().then(setProjects).catch(() => {}), []);
+  useEffect(() => {
+    if (!project) return;
+    api.workItems().then((w) => setStarted(w.some((x: Json) => x.task?.kickoff))).catch(() => setStarted(null));
+  }, [project]);
+  const startBuild = async () => {
+    if (!project) return;
+    setStarting(true);
+    try {
+      const r = await api.kickoff(project);
+      setStarted(true);
+      toast("success", `Build started: an architect agent, then a planner for each of ${r.contexts.length} context${r.contexts.length === 1 ? "" : "s"}`);
+    } catch (e) {
+      const m = (e as Error).message;
+      if (/already started/.test(m)) setStarted(true);
+      toast("error", m);
+    } finally { setStarting(false); }
+  };
+  const refreshDesign = useCallback(() => data.refresh(["map", "requirements"]), [data]);
   useEffect(() => { loadProjects(); api.health().then(setHealth).catch(() => {}); }, [loadProjects]);
   useEffect(() => {
     const poll = () => Promise.all([api.approvals().catch(() => []), api.notifications().catch(() => [])])
@@ -134,11 +160,12 @@ function Shell({ me }: { me: Json }) {
   }, [cy]);
 
   const selectNode = useCallback((id: string | null, node?: MapNode) => {
+    if (connecting) return; // the click picks the other end of a new relationship
     setBadge(null);
     if (!id) { setSelected(null); return; }
     if (node?.ghost) { toast("info", `${node.label} is proposed by work item ${node.work_item} — it becomes real when its proposal is accepted.`); return; }
     setSelected({ id, ...anchorOf(id) });
-  }, [toast, anchorOf]);
+  }, [toast, anchorOf, connecting]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -153,6 +180,8 @@ function Shell({ me }: { me: Json }) {
   const reqTitle = useCallback((k: string) => data.requirements.find((r) => r._key === k)?.title?.split("—")[0].trim() ?? k, [data.requirements]);
   const selectedNode = selected && data.map?.nodes.find((n) => n.id === selected.id);
   const symbolKey = selectedNode && selectedNode.level === "symbol" && !at ? selectedNode.key : null;
+  const useCaseKey = selectedNode && selectedNode.level === "use_case" ? selectedNode.key : null;
+  const contexts = (data.map?.nodes ?? []).filter((n) => n.level === "context" && !n.ghost).length;
   const testsTotal = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).length, [data.map]);
   const tests = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).map((n) => ({ id: n.id, label: n.label })), [data.map]);
   // `at` is a project version id; its stop on the time slider names it
@@ -188,7 +217,17 @@ function Shell({ me }: { me: Json }) {
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
             <SystemMap data={data.map} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
-              <NodeBadges cy={cy} onOpen={(b) => { setSelected(null); setBadge(b); }} />
+              <NodeBadges cy={cy} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
+              {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
+                onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f); }}
+                onConnectChange={setConnecting} />}
+              {!at && started === false && contexts > 0 && (
+                <div className="start-build glass" data-testid="start-build-bar">
+                  <span>Nothing is being built yet. When the Design graph says what you want, start the agents.</span>
+                  <Help testid="help-start-build"><span className="help-p">Starts the kickoff chain: an architect agent evaluates the requirements (and tidies a spoken philosophy), then one planning agent per context plans its containers and components. The planners queue test writers, and the test writers queue coders. Creating a project never starts agents on its own.</span></Help>
+                  <button className="btn sm primary" disabled={starting} onClick={startBuild} data-testid="start-build">{starting ? <span className="spin" /> : null} Start the build</button>
+                </div>
+              )}
               {at && (
                 <div className="history-banner glass" data-testid="history-banner">
                   <Eye size={14} />
@@ -198,9 +237,12 @@ function Shell({ me }: { me: Json }) {
                 </div>
               )}
               {selectedReq && !at && (
-                <div className="req-highlight-banner glass">
+                <div className="req-highlight-banner glass" data-testid="path-pill"
+                  title="The path of this requirement: the nodes it applies to, everything beneath them, and the tests that verify it are lit; everything else is dimmed. × clears it.">
                   <span className="dot" style={{ background: "var(--accent)" }} />
                   Path of <b>{reqTitle(selectedReq)}</b>
+                  <Help testid="help-path"><span className="help-p">This lights the path of one requirement on the graph: the nodes it applies to, everything beneath them, and the tests that verify it. Everything else is dimmed.</span>
+                    <span className="help-p">It appears when you select or open a requirement, and stays until you clear it with ×, press Escape, or choose another requirement.</span></Help>
                   <button className="btn sm icon ghost-btn" aria-label="Clear highlight" onClick={() => setSelectedReq(null)}><X size={12} /></button>
                 </div>
               )}
@@ -210,7 +252,7 @@ function Shell({ me }: { me: Json }) {
               <div className="welcome glass" data-testid="welcome">
                 <Logo size={44} />
                 <h2>Nothing built yet</h2>
-                <p className="muted">Agents plan contexts into containers and components, write tests first, then the code. Start from the proof-of-concept project, write a requirement, or import a repository in Settings.</p>
+                <p className="muted">Agents plan contexts into containers and components, write tests first, then the code. Right-click the empty graph to add a context, start from the proof-of-concept project, write a requirement, or import a repository (Configuration → Git bridge).</p>
                 <div className="row" style={{ justifyContent: "center", marginTop: 14 }}>
                   <button className="btn primary" data-testid="load-example" onClick={async () => {
                     try { await api.seed("examples/auth-poc"); toast("success", "Loaded the auth-poc example"); data.refresh(); } catch (e) { toast("error", String((e as Error).message)); }
@@ -220,7 +262,14 @@ function Shell({ me }: { me: Json }) {
               </div>
             )}
             {badge && screen === "map" && <NodeOverlay node={badge.node} kind={badge.kind} x={badge.x} y={badge.y} onClose={() => setBadge(null)}
-              onOpenRequirement={(k) => setEditor({ key: k, edge: false })} />}
+              onOpenRequirement={(k) => setEditor({ key: k, edge: false })} onChanged={refreshDesign} />}
+            {form && screen === "map" && <DesignForm f={form} onClose={() => setForm(null)} onDone={refreshDesign}
+              onOpenRequirement={(k) => { setForm(null); setEditor({ key: k, edge: false }); }} />}
+            {useCaseKey && selected && screen === "map" && (
+              <Popover x={selected.x} y={selected.y} width={420} onClose={() => setSelected(null)} testid="use-case-overlay">
+                <UseCaseBody ucKey={useCaseKey} tests={tests} onChanged={refreshDesign} />
+              </Popover>
+            )}
             {symbolKey && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} width={460} onClose={() => setSelected(null)} testid="node-overlay">
                 <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
@@ -235,10 +284,9 @@ function Shell({ me }: { me: Json }) {
             onRunTests={runAll} running={testsRunning} onSelectNode={goToNode}
             selected={selectedReq} setSelected={setSelectedReq} />
         )}
-        {screen === "use_cases" && <UseCasesScreen requirements={data.requirements} tests={tests} />}
         {screen === "work" && <WorkScreen agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
-        {screen === "releases" && <ReleasesDrawer inline versions={data.versions} environments={data.environments} onClose={() => setScreen("map")} />}
-        {screen === "settings" && project && <SettingsScreen project={project} me={me} />}
+        {screen === "configuration" && project && <ConfigurationScreen project={project} me={me} versions={data.versions} environments={data.environments}
+          onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
       <TimeSlider events={data.timeline} at={at} compareAt={compareAt}
@@ -251,7 +299,7 @@ function Shell({ me }: { me: Json }) {
       <StatusBar environment={environment} setEnvironment={setEnvironment} environments={data.environments} settings={data.settings} health={health}
         onSetToken={(t) => api.patchAgents({ token_env: t }).then(() => toast("success", t ? `New agent work will use ${t}` : "Agents will use the claude CLI login")).catch((e) => toast("error", e.message))}
         onSetBackend={(b) => api.patchAgents({ backend: b }).then(() => toast("success", `Agent backend: ${b}`)).catch((e) => toast("error", e.message))}
-        onReleases={() => setScreen("releases")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
+        onReleases={() => setScreen("configuration")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
       {terminalOpen && <TerminalDock onClose={() => setTerminalOpen(false)} resizer={null} />}
       {editor && editor.key && editor.key !== selectedReq && <ReqHighlight k={editor.key} set={setSelectedReq} />}
       {editor && <RequirementEditor reqKey={editor.key} tags={data.tags} focusEdgeCase={editor.edge} onClose={() => setEditor(null)} />}

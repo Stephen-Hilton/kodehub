@@ -152,7 +152,7 @@ impl Engine {
                         .map(|b| Arc::new(b) as Arc<dyn AgentBackend>)
                         .map_err(|_| {
                             AgentError::Blocked(
-                                "no Anthropic API key is configured for this project (set one in Settings → Credentials)"
+                                "no Anthropic API key is configured for this project (set one in Configuration → Credentials)"
                                     .into(),
                             )
                         }),
@@ -174,7 +174,7 @@ impl Engine {
                     && std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes")
                 {
                     return Err(AgentError::Blocked(
-                        "no Claude subscription token is configured for this project's owner, and a cluster has no CLI login (set one in Settings → Credentials, or use an API key)".into(),
+                        "no Claude subscription token is configured for this project's owner, and a cluster has no CLI login (set one in Configuration → Credentials, or use an API key)".into(),
                     ));
                 }
                 Ok(Arc::new(ClaudeCodeBackend {
@@ -382,20 +382,10 @@ impl Engine {
             &format!("Plan ready: {}", plan["summary"].as_str().unwrap_or("")),
         )
         .await;
-        // humans approve plans only under `human_engagement = plans` (spec §2: agents do all
-        // coding; humans approve requirement changes, new contexts and prod)
-        let engagement = match kodehub_store::request_project().or_else(|| self.store.project_id())
-        {
-            Some(p) => self
-                .store
-                .setting(&p, "human_engagement")
-                .await
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| "contexts".into()),
-            None => "contexts".into(),
-        };
-        if self.opts.auto_approve || engagement != "plans" {
+        // agents proceed on their own plans (spec §2: humans approve requirement changes, new
+        // contexts and prod); a deployment may switch human plan approval on (config)
+        let human_approves = self.config.read().await.agents.human_approves_plans;
+        if self.opts.auto_approve || !human_approves {
             self.store
                 .transition(
                     cs_key,
@@ -463,7 +453,7 @@ impl Engine {
                 Some(k) => Some(("KODEHUB_ANTHROPIC_API_KEY".to_string(), k.expose().to_string())),
                 None => {
                     return Err(AgentError::Blocked(
-                        "no Anthropic API key is configured for this project (set one in Settings → Credentials)".into(),
+                        "no Anthropic API key is configured for this project (set one in Configuration → Credentials)".into(),
                     ))
                 }
             },

@@ -258,7 +258,7 @@ pub async fn create_project(
             .setting(&id, "kickoff")
             .await?
             .as_bool()
-            .unwrap_or(true)
+            .unwrap_or(false)
     {
         let chain = crate::orchestrator::enqueue_kickoff(
             &s.store,
@@ -342,6 +342,67 @@ pub async fn open_project(
         s.store.set_default_project(&p.user, &id).await?;
     }
     Ok(Json(json!({"project": id})))
+}
+
+/// Start the build of a project (UI review 1.7): the kickoff chain — architect, then one
+/// planning agent per top-level context. Creating a project no longer starts agents unless
+/// the `kickoff` setting is on; a person starts it here, once.
+pub async fn kickoff(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
+    human(&p)?;
+    if !matches!(
+        s.store.project_permission(&p, &id).await?,
+        Some(Permission::Write | Permission::Admin)
+    ) {
+        return Err(forbid(format!(
+            "write access to project `{id}` is required"
+        )));
+    }
+    let ps = s.store.for_project(&id);
+    let started = ps
+        .aql(
+            "FOR w IN work_items FILTER w.project == @p AND w.task.kickoff == true LIMIT 1 RETURN w._key",
+            json!({"p": id}),
+        )
+        .await?;
+    if !started.is_empty() {
+        return Err(ApiError::conflict(
+            "the build of this project has already started",
+        ));
+    }
+    let (contexts, raw) = kodehub_store::with_project(id.clone(), async {
+        let root = ps.project_node()?;
+        let contexts: Vec<String> = ps
+            .aql(
+                "FOR e IN contains FILTER e._from == @r AND STARTS_WITH(e._to, 'contexts/') RETURN e._to",
+                json!({"r": root}),
+            )
+            .await?
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let raw = ps
+            .get_philosophy()
+            .await?
+            .is_some_and(|ph| ph["raw_transcript"].is_string());
+        Ok::<_, ApiError>((contexts, raw))
+    })
+    .await?;
+    if contexts.is_empty() {
+        return Err(ApiError::bad_request(
+            "add at least one context to the Design graph before starting the build",
+        ));
+    }
+    let chain = crate::orchestrator::enqueue_kickoff(&s.store, &id, &contexts, raw, &p.id())
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(json!({
+        "kickoff": chain.iter().map(|w| w["_key"].clone()).collect::<Vec<_>>(),
+        "contexts": contexts,
+    })))
 }
 
 pub async fn shares(

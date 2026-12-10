@@ -184,7 +184,32 @@ pub async fn bootstrap_project_collections(db: &Arango) -> Result<()> {
         )
         .await
     {
-        Ok(_) | Err(StoreError::Arango { num: 1925, .. }) => {}
+        Ok(_) => {}
+        // the graph exists: add edge definitions introduced since it was created
+        Err(StoreError::Arango { num: 1925, .. }) => {
+            let g = db
+                .db_raw(Method::GET, &format!("/_api/gharial/{GRAPH_NAME}"), None)
+                .await?;
+            let have: Vec<String> = g["graph"]["edgeDefinitions"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|d| d["collection"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for d in defs
+                .iter()
+                .filter(|d| !have.iter().any(|h| d["collection"] == h.as_str()))
+            {
+                db.db_raw(
+                    Method::POST,
+                    &format!("/_api/gharial/{GRAPH_NAME}/edge"),
+                    Some(d),
+                )
+                .await?;
+            }
+        }
         Err(e) => return Err(e),
     }
     Ok(())

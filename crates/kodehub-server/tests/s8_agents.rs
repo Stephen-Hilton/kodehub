@@ -105,11 +105,21 @@ async fn kickoff_chain_tests_first_escalation_blockers_budget() {
         )
         .await;
     let pid = p["id"].as_str().unwrap().to_string();
+    // creating a project starts no agents (UI review 1.7); a person starts the build
+    assert!(p["kickoff"].is_null(), "no kickoff on create: {p}");
+    let k = t
+        .uok("POST", &format!("/api/projects/{pid}/kickoff"), None)
+        .await;
     assert_eq!(
-        p["kickoff"].as_array().unwrap().len(),
+        k["kickoff"].as_array().unwrap().len(),
         3,
         "cleanup → evaluate → plan per context"
     );
+    // only once
+    let again = t
+        .ui("POST", &format!("/api/projects/{pid}/kickoff"), None)
+        .await;
+    assert_eq!(again.0, 409);
     // a requirement the tests will verify
     let hdr = |path: &str| {
         format!(

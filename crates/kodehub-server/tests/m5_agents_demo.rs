@@ -41,19 +41,12 @@ async fn demo_scenario_with_recorded_agents() {
     let t = TestServer::start_with("m5", move |st, _url| {
         kodehub_server::install_agents(st, "http://127.0.0.1:1", EngineOptions::default());
         let e = Arc::try_unwrap(st.engine.take().unwrap()).ok().unwrap();
+        // a person approves each plan here (the v0.05 flow; a deployment switch)
+        e.config.try_write().unwrap().agents.human_approves_plans = true;
         st.engine = Some(Arc::new(e.with_backend(r2)));
     })
     .await;
 
-    // this demo keeps the v0.05 flow where a human approves the plan (v0.1 default: agents
-    // proceed; humans approve requirement changes, new contexts and prod)
-    let pid = t.store.project_id().unwrap();
-    t.uok(
-        "PUT",
-        &format!("/api/scopes/project:{pid}/settings/human_engagement"),
-        Some(json!({"value": "plans"})),
-    )
-    .await;
     // 1. everything green
     t.ok("POST", "/api/seed", Some(json!({"path": seed_path()})))
         .await;

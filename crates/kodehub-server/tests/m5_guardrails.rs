@@ -60,16 +60,10 @@ async fn coder_cannot_touch_tests_and_out_of_plan_changes_need_reapproval() {
     let t = TestServer::start_with("guard", move |st, _| {
         kodehub_server::install_agents(st, "http://127.0.0.1:1", EngineOptions::default());
         let e = Arc::try_unwrap(st.engine.take().unwrap()).ok().unwrap();
+        // a person approves each plan here (the v0.05 flow; a deployment switch)
+        e.config.try_write().unwrap().agents.human_approves_plans = true;
         st.engine = Some(Arc::new(e.with_backend(b2)));
     })
-    .await;
-    // re-approval of out-of-plan changes is part of the human-approves-plans flow
-    let pid = t.store.project_id().unwrap();
-    t.uok(
-        "PUT",
-        &format!("/api/scopes/project:{pid}/settings/human_engagement"),
-        Some(json!({"value": "plans"})),
-    )
     .await;
     t.ok("POST", "/api/seed", Some(json!({"path": seed_path()})))
         .await;

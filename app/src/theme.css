@@ -46,7 +46,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 
 /* ---------------------------------------------------------------- layout */
-.app { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; height: 100vh; }
+/* one column that never grows past the window: without it the implicit column takes the widest
+   content's size (a long one-line philosophy in the banner made the map canvas 30,000px wide) */
+.app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto; height: 100vh; }
+.app > * { min-width: 0; }
 .main {
   --left-w: 312px; --right-w: 384px; --panel-w: 430px;
   display: grid; grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w); min-height: 0; position: relative;
@@ -477,6 +480,7 @@ body.resizing-col canvas, body.resizing-row canvas, body.resizing-row .xterm { p
 .nb.build.part { background: var(--risk); border-color: transparent; }
 .nb.build.none { background: transparent; }
 .node-badges.compact .nb.reqs small { display: none; }
+.node-empty { position: absolute; transform: translate(-50%, -50%); color: var(--faint); font-size: 11px; letter-spacing: 0.08em; text-transform: lowercase; pointer-events: none; user-select: none; }
 
 /* overlays next to the element (never side panels) */
 .popover { position: fixed; z-index: 60; max-height: min(70vh, 640px); overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; animation: fade 0.12s; }
@@ -491,7 +495,6 @@ body.resizing-col canvas, body.resizing-row canvas, body.resizing-row .xterm { p
 .pop-history { padding: 2px 0 6px 18px; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
 .cascade-level { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
 .cascade-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--faint); margin-top: 4px; }
-.cascade-philosophy { margin-top: 8px; font-style: italic; }
 .chip.kind-business { color: var(--teal); }
 .chip.kind-technical { color: var(--accent); }
 .popover .node-panel { position: static; width: auto; border: 0; box-shadow: none; background: transparent; max-height: none; }
@@ -500,3 +503,53 @@ body.resizing-col canvas, body.resizing-row canvas, body.resizing-row .xterm { p
   .settings-grid { grid-template-columns: 1fr; }
   .topnav { flex-wrap: wrap; }
 }
+
+/* ---------------------------------------------------------------- help icons (UI review 1.5) */
+.help { position: relative; display: inline-flex; vertical-align: middle; margin-left: 3px; }
+.help-btn { width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--line-2); background: transparent; color: var(--muted); font-size: 10px; line-height: 13px; padding: 0; cursor: pointer; font-weight: 650; }
+.help-btn:hover, .help-btn[aria-expanded="true"] { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+.help-pop { position: absolute; top: 20px; left: -8px; z-index: 80; width: 320px; padding: 10px 12px; font-size: 12px; line-height: 1.5; color: var(--text); font-weight: 400; text-transform: none; letter-spacing: 0; display: flex; flex-direction: column; gap: 6px; white-space: normal; }
+.help-pop.wide { width: 420px; }
+.help-p { display: block; }
+/* inside overlays and setting rows the explanation opens in place (a floating one would be clipped) */
+.popover .help, .setting-row .help { position: static; display: inline; }
+.popover .help-pop, .setting-row .help-pop { position: static; display: flex; width: auto; margin-top: 6px; background: var(--s2); border: 1px solid var(--line-2); border-radius: var(--radius-sm); box-shadow: none; }
+.setting-label { font-size: 13px; }
+.setting-row > div:first-child { flex: 1; min-width: 0; }
+.field-error { color: var(--fail); font-size: 12px; }
+.input.invalid { border-color: var(--fail); }
+.input.secret { -webkit-text-security: disc; font-family: var(--mono); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.philosophy-text { white-space: pre-wrap; font-size: 12.5px; line-height: 1.55; max-height: 50vh; overflow: auto; }
+.pop-foot.wrap { flex-wrap: wrap; }
+.seg-inline { display: flex; gap: 6px; margin-bottom: 4px; }
+.chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+button.chip { cursor: pointer; }
+.perm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px; }
+.rows-editor { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.rows-editor .row { gap: 6px; }
+
+/* ---------------------------------------------------------------- Design graph: menu and creation (UI review 3.1) */
+.ctx-backdrop { position: fixed; inset: 0; z-index: 69; }
+.ctx-menu { position: fixed; z-index: 70; min-width: 220px; padding: 6px; display: flex; flex-direction: column; animation: fade 0.1s; }
+.ctx-title { font-size: 11px; color: var(--faint); padding: 4px 8px 6px; text-transform: uppercase; letter-spacing: 0.06em; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-item { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; background: transparent; border: 0; border-radius: 6px; padding: 6px 8px; text-align: left; cursor: pointer; font-size: 12.5px; }
+.ctx-item:hover, .ctx-item:focus-visible { background: var(--s3); outline: none; }
+.ctx-item .faint { font-size: 11px; }
+.ctx-item.danger { color: var(--fail); }
+.connect-banner { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); z-index: 7; padding: 7px 12px; display: flex; gap: 10px; align-items: center; font-size: 12px; border-color: rgba(139, 155, 255, 0.5); max-width: calc(100% - 24px); }
+.connect-banner .input { width: 240px; height: 26px; }
+.start-build { position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 6; padding: 8px 12px; display: flex; gap: 10px; align-items: center; font-size: 12px; max-width: calc(100% - 24px); border-color: rgba(52, 211, 153, 0.45); }
+.start-build .help-pop { top: auto; bottom: 22px; }
+
+/* ---------------------------------------------------------------- Configuration graph (UI review §2) */
+.config-screen { overflow: hidden; }
+.config-graph { position: relative; flex: 1; min-height: 360px; border-radius: var(--radius); overflow: hidden; }
+.config-canvas { position: absolute; inset: 0; }
+.config-legend { position: absolute; left: 12px; bottom: 10px; display: flex; gap: 12px; font-size: 11px; color: var(--muted); pointer-events: none; }
+.config-legend span { display: inline-flex; align-items: center; gap: 5px; }
+/* a keyboard and screen-reader route to every node of the canvas-drawn graph */
+.config-index { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.config-index:focus-within { position: static; width: auto; height: auto; clip: auto; display: flex; flex-wrap: wrap; gap: 4px; }
+.config-toolbar { position: absolute; top: 10px; right: 10px; padding: 6px; z-index: 2; }
+.config-toolbar .input { width: 160px; height: 26px; }

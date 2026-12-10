@@ -40,6 +40,10 @@ pub struct AgentsConfig {
     pub max_turns: u32,
     /// Seconds before an agent task is abandoned.
     pub timeout_secs: u64,
+    /// A person approves every changeset plan before agents build it (the v0.05 demo flow).
+    /// Off by default: anything a human has not defined on the Design graph is the agents'
+    /// to plan once planning or coding starts. A deployment switch, not a project setting.
+    pub human_approves_plans: bool,
 }
 
 impl Default for ServerConfig {
@@ -62,6 +66,7 @@ impl Default for AgentsConfig {
             recording: None,
             max_turns: 12,
             timeout_secs: 600,
+            human_approves_plans: false,
         }
     }
 }

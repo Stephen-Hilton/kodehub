@@ -659,9 +659,19 @@ impl Store {
                     .collect()
             })
             .unwrap_or_default();
+        // the Design graph nodes the use case exercises (it is drawn beside them)
+        let nodes: Vec<String> = doc["nodes"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(m) = doc.as_object_mut() {
             m.remove("requirements");
             m.remove("tests");
+            m.remove("nodes");
         }
         let created = self.db.insert("use_cases", &doc, None).await.map_err(|e| {
             if e.is_unique_violation() {
@@ -680,18 +690,21 @@ impl Store {
             let tid = self.symbol_id(&t).await?;
             self.link_use_case(&id, "verified_by", &tid).await?;
         }
+        for n in nodes {
+            self.link_use_case(&id, "exercises", &n).await?;
+        }
         self.get_use_case(key_of(&id)).await
     }
 
-    /// Link a use case to a requirement it exercises (`relates_to`) or a test that proves it
-    /// (`verified_by`).
+    /// Link a use case to a requirement it exercises (`relates_to`), a test that proves it
+    /// (`verified_by`) or a Design graph node it exercises (`exercises`).
     pub async fn link_use_case(&self, uc_id: &str, coll: &str, to: &str) -> Result<()> {
         let coll = if coll == "expected_by" {
             "verified_by"
         } else {
             coll
         };
-        if !matches!(coll, "relates_to" | "verified_by") {
+        if !matches!(coll, "relates_to" | "verified_by" | "exercises") {
             return Err(StoreError::Invalid(format!(
                 "{coll} is not a use-case edge"
             )));
@@ -728,9 +741,16 @@ impl Store {
                 json!({"u": id}),
             )
             .await?;
+        let nodes = self
+            .aql(
+                "FOR e IN @@exercises FILTER e._from == @u RETURN e._to",
+                json!({"u": id}),
+            )
+            .await?;
         let mut out = uc;
         out["requirements"] = json!(rels);
         out["tests"] = json!(tests);
+        out["nodes"] = json!(nodes);
         Ok(out)
     }
 
