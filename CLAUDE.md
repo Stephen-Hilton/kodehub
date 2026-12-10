@@ -11,7 +11,8 @@ The current target is **v0.1**, layered on top of the working v0.05 pilot.
 1. `docs/Kodehub v0.1 Requirements Layered Spec for Claude Code.md` — **the governing spec.**
    Where any other document conflicts with it, the spec wins. Where it is silent, keep existing
    behaviour. For the data model, `docs/ontology.md` is authoritative (D-055 to D-063), and
-   `docs/Claude Code prompt versioned releases model.md` describes the releases work.
+   `docs/Kodehub Build Spec - Tiers, Ontology, Releases and UI.md` is the current build spec (it
+   extends the v0.1 spec and wins on conflicts; it contains the releases prompt and the UI changes).
 2. `docs/09-v0.1-audit-and-plan.md` — the audit of v0.05 against the spec and the step plan,
    with acceptance criteria. **Work from this.** (Written in rollout step 1.)
 3. `docs/decisions.md` — every build-time decision, newest first.

@@ -1,0 +1,723 @@
+# Kodehub build spec: tiers, ontology, releases and UI
+
+Status: draft for the build, 2026-12-10. This is the single document to build from.
+
+## How to use this document (instructions for Claude Code)
+
+1. Read `CLAUDE.md`, then `docs/Kodehub v0.1 Requirements Layered Spec for Claude Code.md` (the v0.1 spec), `docs/ontology.md` and `docs/decisions.md`. This document extends the v0.1 spec. Where it conflicts with the v0.1 spec, **this document wins**. Where it is silent, keep existing behaviour. The existing graph rendering in the UI stays.
+2. **Audit and plan first.** Before changing anything, write an audit of the current code against this document and a step plan with acceptance criteria in `docs/`, following the pattern of `docs/09-v0.1-audit-and-plan.md`. Keep the system running at every step. `make check` must pass before the next step starts.
+3. Record every choice you make in `docs/decisions.md` (context, decision, consequence). Do not stop to ask unless a choice is irreversible.
+4. Build in this order:
+   1. **Part B, releases and versions.** Rename `project_versions` to `releases`, add semantic-versioning labels, root hash and platform build targets, and remove the leftover "changeset" wording from agent prompts, UI strings and engine names. Add a check that fails the build if old terms (validity intervals, release membership by `supports` edges, "changeset") reappear.
+   2. **Part A, section A10, the ontology.** Make the stored ontology and write-time enforcement real, including the two kinds of defaults. Reconcile with `docs/ontology.md` and update that file to match.
+   3. **Part C, UI changes,** in the order given there.
+   4. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2). Do not build the sync before Part B is done.
+5. Section numbers written inside Part A text without a prefix (for example "section 4.2" or "3.6") mean the Part A section with that number (A4.2, A3.6). Requirement ids (H-, C-, O-, F-, P-, N-) are unique across this document.
+6. Anything marked "proposed" or "open" is a suggestion or a question, not a requirement. Choose the simplest option and record it.
+
+## Contents
+
+- **Part A.** The three-tier spec: tiers, positioning, tier 1 hub, customer-side CLI, tiers 2 and 3, packaging and naming, changes from v0.1, business notes, ontology, open questions.
+- **Part B.** The releases and versions prompt.
+- **Part C.** The UI feedback guide.
+
+---
+
+# Part A. The three-tier spec
+
+## Overview
+
+Spec draft v0.2, 2026-12-10. Builds on the v0.1 layered spec.
+
+Kodehub started as a software factory that writes the code itself. This spec splits it into three tiers. Tier 1 is a repository and coordination hub that any team's own agents plug into, like GitHub but designed for agents instead of humans. Tiers 2 and 3 add monitoring and the full factory on top.
+
+## A1. The three tiers
+
+Each tier uses only the tools of the tier below, so the factory is simply the first customer of the hub.
+
+Architecture, from the top:
+
+- **On the customer side:** the customer's own agent talks to the Kodehub CLI, which talks to the tier 1 hub and mirrors to and from GitHub.
+- **Tier 3, software factory ($$):** planning, architect, coding, test author, design and sysadmin agents; model keys and budgets; token pass-through.
+- **Tier 2, monitoring orchestrator ($):** code review and linting, security sweeps, anomaly checks and write quotas, rollback with flag and retest, test upkeep, circuit breaker.
+- **Tier 1, coordination hub (free):** graph store, work queue, locks and leases, early negotiation, releases as full snapshots, access control, audit and history, decision model interface, object storage by hash, API and MCP, durable backups. No generative LLM in this tier.
+
+Solid boxes are services Kodehub provides. Dashed boxes are optional or constraints. Costs are a relative gauge only; real pricing comes later.
+
+| Tier                                | What it is                                                                                                                                                     | Who runs it                                                           | Cost                           | Generative LLM                                      |
+|-------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|--------------------------------|-----------------------------------------------------|
+| Tier 1 | Coordination hub: graph-backed repository, priority work queue, locks, early negotiation, releases, access control, CLI and MCP for the customer's own agents. | The customer stands up their own hardware and downloads the software. | Free                           | None. Decision models only.                         |
+| Tier 2 | Adds a monitoring orchestrator: code review, linting, test upkeep, security sweeps, anomaly checks, rollback with flag and retest.                             | Customer runs it, or hands the orchestrator to Kodehub to run.        | `$`   | Only in the orchestrator's review and sweep agents. |
+| Tier 3 | Adds the full software factory: planning, architect, coding, test author and design agents, a sysadmin agent, model credentials and budgets.                   | Kodehub runs the agents for the customer. Tokens pass through.        | `$$` | Yes, in the agents.                                 |
+
+## A2. Positioning
+
+- GitHub is a human paradigm: discrete commits, pushes and pull requests exist because people coordinate slowly and in separate places. Kodehub treats AI development as a stream. Agents lock what they work on, see who else is working on it, and settle conflicts while the work is happening.
+- Quality of the code is the customer's problem, as it is on GitHub. Kodehub provides coordination, history and control, not a guarantee of what agents write.
+- Most developers will want to keep their own agent framework. Tier 1 lets them, and the factory becomes an upsell rather than a requirement.
+- The hub itself runs no generative LLM. Fast routing and scoring decisions use a decision model, a small LLM or plain rules behind one interface. This is a product rule, written down so it does not erode as features are added.
+
+## A3. Tier 1: coordination hub
+
+### A3.1 Data model
+
+- **H-1** Code is stored in a graph. A stable identity node (for example "authentication") has many immutable version nodes. Requirements, locks and history attach to the identity node.
+- **H-2** Version nodes link to their child versions, so each version names the exact child versions it was built from. A release is a pointer to one top version and never needs to look back at earlier releases. Part B of this document describes this model in detail.
+- **H-3** Source files can be stored whole in object storage, with only the location and a content hash held in the graph. Large files do not go into the graph database. Parsing files into function-level nodes is optional.
+- **H-4** Anything the user can do is recorded in history, so any bad run can be undone by moving back to an earlier point in the stream.
+
+### A3.2 Work queue
+
+- **H-5** Each project has a priority-ordered work queue. An agent asks for the next item and claims it with a lease.
+- **H-6** Every item must name a target node and its acceptance tests. The hub checks this deterministically. A decision model may score priority.
+- **H-7** Other tools, such as a test agent or a security agent, can mark nodes as suspicious or needing follow-up, which adds an item to the queue.
+
+### A3.3 Locks and leases
+
+- **H-8** An agent locks the files or nodes it will change. Other agents can see who holds a lock.
+- **H-9** Before work starts, the agent sends a hash of its files, such as a Merkle tree, and the hub says whether they match the latest version. The agent downloads only what differs.
+- **H-10** Locks are leases. The CLI renews them on a heartbeat, every 30 seconds by default, and a lease that is not renewed expires quickly. A long-running agent stays valid as long as it keeps checking in. An agent that goes silent loses its locks.
+
+### A3.4 Early negotiation
+
+- **H-11** When agent B needs something agent A has locked, B sees A's identity and can ask what A is doing. This is handled through a negotiation record in the hub.
+- **H-12** The outcomes are: A absorbs B's changes, B absorbs A's changes, both change independently and merge afterwards, A goes first then B, or B goes first then A.
+- **H-13** A decision model picks among these in real time, given the file and both agents' declared changes. Negotiation is bounded; if it does not settle, a deterministic default applies (proposed: sequence by queue priority).
+
+### A3.5 Submitting work
+
+- **H-14** There are no commits. An agent can submit all its changes at once, or one file at a time while it works.
+- **H-15** Each coding agent also writes and submits unit tests with its changes, then flags the changed nodes as needing the next level of testing.
+- **H-16** Consistency comes from releases. A release is a full snapshot that can always be built and run, and the project keeps markers so anyone can return to the last full build. Best practice for new users is to cut a release often, possibly daily, since agents work in hours rather than weeks.
+
+### A3.6 Versions and releases
+
+Two words, two meanings. A *version* belongs to any node in the graph: every object can have many versions. A *release* belongs to a project: it is the full snapshot of the project, labelled with a major.minor.patch number. A release being built, before all its tests pass, is a *candidate release*.
+
+- **H-17** Every release has a label that follows semantic versioning (major.minor.patch, with optional pre-release suffixes such as 1.2.3-beta, and build metadata such as 1.2.3+win). Ordering uses the semantic versioning rules: numeric segments compare as numbers, so 1.2.10 comes after 1.2.9, and other segments compare alphabetically, so 1.2.3a comes before 1.2.3b. Build metadata names an artifact (for example a platform) and is ignored when ordering. The label is for people and for the sync rule in 4.2, which needs major, minor and patch levels. The repository may already do something different; reconcile with the code once it is checked.
+- **H-29** Every release carries a root hash, kept as its own field and not part of the label. It is a Merkle-style hash computed from everything inside the release, so anyone can check that what they received is exactly what was released. This is for software supply chain protection. The repo already keys test runs by a closure hash, so some of this may exist; reconcile with the code.
+- **H-18** There is one stream and no branches for now. The earlier proposal for named lines, such as main and release-2, is dropped. If an old release ever needs a security fix while the stream moves on, a second head can be added later, and the immutable version design keeps that cheap.
+- **H-28** Platforms are build targets of one release, not separate releases or separate numbers. Release 2.1.0 is one snapshot, and its build step can produce one artifact per target, such as macOS, Linux and Windows. A component that runs on an interpreter or VM (Python, Java) needs no target. A component that is compiled per platform (a Rust library, say) declares its targets in the ontology, and the build produces one binary per target. Platform-specific code lives in its own nodes inside the same release. Each target is built and tested, so a release is complete only when every declared target passes.
+
+### A3.7 Rollback, flag and retest
+
+- **H-19** To undo a bad agent's work, the hub walks the graph downstream from the affected nodes and collects everything that may depend on them.
+- **H-20** The default is to flag those dependent changes and retest them, keeping the good work. Reverting them as well is a setting the user can choose.
+
+### A3.8 Access control and guardrails
+
+- **H-21** Role-based access control applies to agents exactly as it does to humans. Humans mostly define and monitor, and can code if they want to.
+- **H-22** Agents are untrusted code on machines Kodehub does not control. Every claim, lock and submission is validated, and a bad agent must not be able to hold locks or damage the graph.
+- **H-23** Proposed deterministic guardrails, none needing an LLM: per-agent write quotas and rate limits, and a circuit breaker that suspends an agent whose changes keep failing tests and rolls back its recent changes using H-19 and H-20.
+
+### A3.9 Decision model interface
+
+- **H-24** One pluggable interface returns bounded decisions: a choice, a score or a yes or no. Backends can be a decision model such as Jev, a small LLM, or rules.
+- **H-25** Uses: scoring queue priority, recommending which nodes to lock, choosing a negotiation outcome, and scoring anomalies.
+- **H-26** Stephen reports that models of this kind respond in about 200 milliseconds at a small fraction of the cost of a small LLM. That has not been checked here and should be measured before the hot path depends on it.
+
+### A3.10 Durability
+
+- **H-27** Code saved to a hosted Kodehub must not be lost. The hosted service runs on a major cloud with backups of the graph database and the object store. This comes after the first working release.
+
+## A4. The customer-side CLI
+
+A small local CLI installs next to the customer's agent instead of a full application. It does the deterministic work so no LLM has to.
+
+- **C-1** Runs a background heartbeat while the agent's process is alive, by watching its process id. It can also take activity signals from agent hooks, such as the tool-call hooks in Claude Code, without adding anything to the conversation.
+- **C-2** Hosts a small MCP server, or exposes the same actions as commands. The tool surface is small: an intro that teaches the paradigm, get next work, claim and heartbeat, declare intent and check overlap, lock and extend, check out, submit change, report test results.
+- **C-3** Checks out locked nodes as ordinary source files, and on submit works out which nodes changed.
+- **C-4** Bidirectional GitHub sync is in scope from day one, replacing the earlier plan to defer reverse sync. The CLI pushes to and pulls from Git remotes, such as GitHub. Because this runs from the customer's machine, GitHub cannot switch it off from the server side. Customers who do not yet trust Kodehub can keep mirroring to GitHub until they stop needing to.
+- **C-5** Fetches public agent profiles, such as a security agent's instructions, from the MCP server, so profiles update without a new CLI release. Profiles are versioned and signed, and customers can pin a version, because an automatically downloaded prompt is an attack target.
+
+### A4.1 Mapping files to nodes
+
+The hard part of the round trip is knowing which node a file belongs to after the agent renames, splits or adds files. The CLI keeps three signals and treats the first as authoritative.
+
+1.  A manifest kept by the CLI that maps each path to a node id.
+2.  A hidden tag stored with the operating system, such as extended attributes on Linux and macOS or alternate data streams on Windows. It is a hint only, since many editors drop it when they save by writing a temporary file and renaming it.
+3.  The file's identity on disk, such as the inode, plus a content-similarity match that pairs a vanished file with a near-identical new one.
+
+- **C-6** The CLI offers new-file and move-file commands, and the intro tool tells agents to use them.
+- **C-7** At submit time the CLI scans for files it does not recognise, matches them using the signals above, and asks the agent about anything it cannot match before accepting the submission.
+- **C-8** A round trip with no edits must produce exactly the same graph. This is a required test.
+
+### A4.2 When to sync to GitHub
+
+Kodehub is a constant stream of changes, and GitHub wants commits. The user decides how often to sync, using one granularity setting per project. It follows the layered settings rules of the v0.1 spec, so a user, an organization or a project can set it. One sync produces one Git commit.
+
+- **C-9** Granularity levels, from coarse to fine: major release, minor release, every release including patch (the default), context complete, container complete, and a timer.
+- **C-10** Nothing syncs until the thing being synced is complete. A release syncs only when the whole release is built and all tests and use cases pass. A context or container syncs only when that context or container passes all its tests and use cases, so an unfinished area such as authentication waits while a finished data storage context goes ahead.
+- **C-11** Code and component changes sync only on the timer. The user picks the interval in 15-minute steps, and 15 minutes is the minimum. This limit is there so GitHub is not flooded. Each timer run commits what changed since the last run, with a small overlap buffer so nothing is missed.
+- **C-12** Timer commits are not named releases or features and say little about the work, so the UI warns that they are not recommended. Syncing on every change is not offered.
+- **C-13** Proposed: a release sync tags the commit with its release number.
+
+## A5. Tier 2: monitoring orchestrator
+
+An optional real-time monitor of what is happening in a project. Customers can run it themselves, or hand it to Kodehub to run.
+
+- **O-1** Built-in code review and maintenance: linting, checking that tests exist and pass. This is like CI and CD plus project-level coordination.
+- **O-2** Security sweeps and anomaly checks, run on a schedule such as every few hours or every thousand changes, using public agent profiles from the MCP server.
+- **O-3** Watches write quotas and the circuit breaker (H-23), and runs rollback with flag and retest (H-19, H-20).
+- **O-4** Keeps tests healthy and marks suspicious nodes, which adds queue items (H-7).
+
+Open choice: either the hub runs deterministic shell tests in its own sandbox, which keeps tier 1 free of LLMs, or customers report results from their own CI and the hub gates promotion by policy.
+
+## A6. Tier 3: software factory
+
+- **F-1** Planning, architect, coding, test author and design agents, plus a sysadmin agent that tunes agent counts to the cluster.
+- **F-2** The factory is a first-party client of tier 1 and uses the same tools as a customer's agent: it gets work from the queue, locks, negotiates and submits through the same API.
+- **F-3** Model credentials and budgets, with tokens passed through to the customer.
+- **F-4** Everything else about factory behaviour, including kickoff, testing cadence, escalation to architect agents and use cases, stays as in the v0.1 layered spec.
+
+## A7. Packaging and naming by tier
+
+Anyone reading a Kubernetes manifest should see at once which tier each container belongs to.
+
+- **P-1** Every container image and workload name starts with its tier: `t1-`, `t2-` or `t3-`. Each workload also carries a label such as `kodehub/tier: "1"`, so tools can select by tier.
+- **P-2** Code lives in the lowest tier that needs it. Where it is natural, all of a tier's own code sits in one container, for example one `t2-` container that does orchestration and the synchronization with the centralized entity. Do not split or merge containers only to make this tidy.
+- **P-3** Manifests are separated by tier: one directory or overlay per tier, so deploying tier 1 alone means applying only the `t1-` files, and tiers 2 and 3 add their own on top.
+- **P-4** A tier talks to the tier below only through its public API and MCP tools, never by reaching into its database or storage. A simple build check fails if `t1-` code depends on `t2-` or `t3-` code.
+- **P-5** The customer-side CLI is part of tier 1 and ships with it, though it is not a container.
+- **P-6** Tiers 2 and 3 may run centrally on Kodehub's side. In that case the `t2-` container holds the connection and negotiation with the customer's tier 1 hub, and the name stays the same wherever it runs.
+
+| Example name      | Tier                                | Holds                                                                                                     |
+|-------------------|-------------------------------------|-----------------------------------------------------------------------------------------------------------|
+| `t1-hub`          | Tier 1 | API, MCP, work queue, locks, negotiation, releases, access control                                        |
+| `t1-storage`      | Tier 1 | Object storage by hash and backups                                                                        |
+| `t2-orchestrator` | Tier 2 | Monitoring, review, sweeps, rollback, and the link to the tier 1 hub                                      |
+| `t3-agent`        | Tier 3 | The one small base image that runs as planning, architect, coding, test author, design or sysadmin agents |
+
+These names are examples. The real container list per tier is chosen during the build and recorded in the repository.
+
+## A8. What changes from the v0.1 spec
+
+Where this section conflicts with v0.1, this spec wins.
+
+- The orchestrator is no longer the brain that owns the agents. In tier 1 it becomes a coordination service that agents plug into, and in tier 2 it is an optional monitor.
+- Agents being ephemeral and stateless applies only to the factory. A customer's agent can run for hours, so heartbeats, lease renewal and lock expiry provide the crash safety instead.
+- Git: v0.1 said import once, export one way, and defer reverse sync. That is replaced. Bidirectional GitHub sync is a decided requirement and in scope from day one, run from the CLI (C-4).
+- Branches stay out. There is one stream, and releases are fixed marks on it (Part B).
+- The MCP service was a thin wrapper over the API. It now also carries the intro tool and the public agent profiles.
+
+## A9. Business notes
+
+- This is a disruption of an existing idea and depends on network effects. Growth will start slowly, then could speed up once it becomes a standard. GitHub could add locks and agent coordination itself, so the moat is speed to adoption.
+- Hosting a free tier for millions of people could cost hundreds of thousands of dollars. Tier 1 is cheap to run because it has no LLM, and tokens are already pass-through.
+- Stub for later: each project's hub can stand alone on the customer's own hardware, with a thin metadata layer on Kodehub's side for discovery. Whether that layer is a plain registry or something like a blockchain is open. A chain would only suit a slow-changing directory, not live lock traffic.
+- Milestone: once a barely working release exists, put Kodehub into Kodehub, with requirements for later work such as AWS durability attached to future releases.
+
+## A10. Ontology
+
+Kodehub stores everything in one labeled property graph in ArangoDB: nodes and edges both carry properties. AI agents are the main readers, so the ontology has to be clean, complete and enforced. This section lists every node and edge with its properties and defaults so you can correct anything you disagree with. It restates the repo's `docs/ontology.md`, which is the starting point, and adds the properties and defaults. Differences are listed at the end of the section.
+
+### A10.1 Rules
+
+- **N-1** The ontology is itself stored in the graph, as node types, edge types and their properties, so agents can read it through the API and MCP. The same definition drives validation.
+- **N-2** Enforcement is at the write boundary. The API and ArangoDB schema validation reject unknown node types, unknown properties, wrong types, and edges whose endpoints are not an allowed pair. Nothing is stored that the ontology does not describe.
+- **N-3** Every property has one rule: `req` must be given, `fill` is filled in and saved at creation by a deterministic rule if left out, `inh` is inherited, `opt` may be left out and is then not stored, `sys` is set by Kodehub and cannot be written by clients. Optional properties are never stored as nulls just to have them.
+- **N-4** A `fill` default is computed once and saved, so the value always exists and does not change afterwards. Example: a new release with no patch number gets the previous release's patch plus one, and that number is saved.
+- **N-5** An `inh` property is not saved unless someone sets it explicitly. Its value is found by following the graph upward at read time: the parent through `contains`, then the project, then the organization, then the global setting. The nearest explicit value wins. If a container is blue and a component says nothing, the component is blue. Change the container to red and every child that never set its own color turns red, with no write to the children. Setting a value on the child overrides it, and clearing it restores inheritance.
+- **N-6** Wherever the graph structure can express something, use an edge, not a property. A property holds a reference only where it makes a default or an index simpler.
+- **N-7** Versions are immutable. A node's presentation properties (name, color, state) live on the unversioned node, and its content lives in its versions.
+- **N-8** Every project-scoped document has `_key` (starting with the project id and a dot), `project`, `created_at` and `created_by`. These are not repeated in the tables below.
+
+### A10.2 Nodes and edges
+
+Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `sys` set by Kodehub.
+
+#### Global nodes (cluster-wide)
+
+`projects` — A project.
+
+| Property          | Type          | Rule                           | Default or source                            |
+|-------------------|---------------|--------------------------------|----------------------------------------------|
+| `name`            | text          | `req`  |                                              |
+| `description`     | text          | `opt`  |                                              |
+| `owner`           | ref org\|user | `req`  | Whose credentials and settings layers apply. |
+| `default_release` | ref release   | `fill` | The newest open release.                     |
+| `color`           | color         | `inh`  | Global setting.                              |
+
+`orgs` — An organization.
+
+| Property | Type  | Rule                           | Default or source  |
+|----------|-------|--------------------------------|--------------------|
+| `name`   | text  | `req`  |                    |
+| `slug`   | text  | `fill` | Derived from name. |
+| `color`  | color | `inh`  | Global setting.    |
+
+`users` — A human user.
+
+| Property       | Type                  | Rule                           | Default or source  |
+|----------------|-----------------------|--------------------------------|--------------------|
+| `name`         | text                  | `req`  | Unique login name. |
+| `display_name` | text                  | `fill` | Copied from name.  |
+| `email`        | text                  | `opt`  |                    |
+| `status`       | enum active\|disabled | `fill` | active             |
+
+`remote_agents` — An external AI client that signs in like a user. Never changes code, builds or deploys.
+
+| Property       | Type                  | Rule                           | Default or source                       |
+|----------------|-----------------------|--------------------------------|-----------------------------------------|
+| `name`         | text                  | `req`  |                                         |
+| `profile`      | ref                   | `opt`  | Signed, versioned public agent profile. |
+| `status`       | enum active\|disabled | `fill` | active                                  |
+| `last_seen_at` | time                  | `sys`  |                                         |
+
+`secrets` — A credential. Holds ciphertext only.
+
+| Property     | Type                                           | Rule                          | Default or source          |
+|--------------|------------------------------------------------|-------------------------------|----------------------------|
+| `label`      | text                                           | `req` |                            |
+| `kind`       | enum llm_key\|cloud_key\|git_token\|deploy_key | `req` |                            |
+| `ciphertext` | bytes                                          | `sys` | Never returned by the API. |
+| `expires_at` | time                                           | `opt` |                            |
+
+`work_items` — One unit of queued work. Global so every orchestrator replica can claim across projects.
+
+| Property           | Type                                                                                     | Rule                           | Default or source                                            |
+|--------------------|------------------------------------------------------------------------------------------|--------------------------------|--------------------------------------------------------------|
+| `project`          | ref project                                                                              | `req`  |                                                              |
+| `title`            | text                                                                                     | `req`  |                                                              |
+| `state`            | enum queued\|claimed\|negotiating\|in_progress\|in_review\|accepted\|rejected\|withdrawn | `fill` | queued                                                       |
+| `priority`         | number                                                                                   | `fill` | Score from the decision model; static rules if none.         |
+| `intent`           | list of node refs                                                                        | `fill` | Empty until declared; also written as intends_changes edges. |
+| `claimed_by`       | ref agent                                                                                | `sys`  | Set by the claim-and-lease protocol.                         |
+| `lease_expires_at` | time                                                                                     | `sys`  | Extended by heartbeat, default 30 s.                         |
+| `plan`             | text                                                                                     | `opt`  |                                                              |
+| `change_log`       | text                                                                                     | `opt`  |                                                              |
+| `review_findings`  | list                                                                                     | `opt`  |                                                              |
+| `test_results`     | list                                                                                     | `opt`  |                                                              |
+
+`audit_log` — One audited action. Append-only.
+
+| Property       | Type        | Rule                          | Default or source                               |
+|----------------|-------------|-------------------------------|-------------------------------------------------|
+| `actor`        | ref         | `sys` |                                                 |
+| `on_behalf_of` | ref         | `sys` | Set when a remote agent acts for a user or org. |
+| `project`      | ref project | `sys` |                                                 |
+| `action`       | text        | `sys` |                                                 |
+| `target`       | ref         | `sys` |                                                 |
+| `at`           | time        | `sys` |                                                 |
+
+#### Intent and conversation (project-scoped)
+
+`philosophy` — The project's philosophy document, one per project.
+
+| Property  | Type | Rule                          | Default or source |
+|-----------|------|-------------------------------|-------------------|
+| `text`    | text | `req` |                   |
+| `history` | list | `sys` | Earlier texts.    |
+
+`requirements` — A requirement. Content lives in its versions.
+
+| Property | Type                                            | Rule                           | Default or source |
+|----------|-------------------------------------------------|--------------------------------|-------------------|
+| `title`  | text                                            | `req`  |                   |
+| `kind`   | enum business\|technical\|decision\|performance | `fill` | technical         |
+| `tags`   | list of text                                    | `opt`  | Display grouping. |
+| `state`  | enum proposed\|accepted\|retired                | `fill` | proposed          |
+
+`requirement_versions` — One immutable revision of a requirement.
+
+| Property       | Type                                | Rule                           | Default or source           |
+|----------------|-------------------------------------|--------------------------------|-----------------------------|
+| `text`         | text                                | `req`  |                             |
+| `rationale`    | text                                | `opt`  | Used when kind is decision. |
+| `alternatives` | text                                | `opt`  | Used when kind is decision. |
+| `state`        | enum candidate\|accepted\|discarded | `fill` | candidate                   |
+| `work_item`    | ref                                 | `sys`  |                             |
+
+`use_cases` — A user-testable scenario.
+
+| Property | Type                      | Rule                           | Default or source |
+|----------|---------------------------|--------------------------------|-------------------|
+| `title`  | text                      | `req`  |                   |
+| `steps`  | text                      | `req`  |                   |
+| `state`  | enum draft\|live\|retired | `fill` | draft             |
+
+`agents` — An internal agent type for this project.
+
+| Property          | Type | Rule                          | Default or source                                     |
+|-------------------|------|-------------------------------|-------------------------------------------------------|
+| `name`            | text | `req` | For example coding agent.                             |
+| `start_prompt`    | text | `req` | The start-up prompt.                                  |
+| `allowed_actions` | list | `req` | What the agent may do.                                |
+| `model`           | text | `inh` | Project, then organization, then user model settings. |
+
+`agent_chats` — A conversation thread between agents, or between a human and agents.
+
+| Property | Type                | Rule                           | Default or source |
+|----------|---------------------|--------------------------------|-------------------|
+| `topic`  | text                | `opt`  |                   |
+| `state`  | enum open\|resolved | `fill` | open              |
+
+`agent_chat_msgs` — One message in a thread. Immutable.
+
+| Property | Type | Rule                          | Default or source |
+|----------|------|-------------------------------|-------------------|
+| `text`   | text | `req` |                   |
+| `at`     | time | `sys` |                   |
+
+#### C4 and code nodes (unversioned anchors)
+
+`contexts` — A C4 context. Presentation and lifecycle only; content lives in versions.
+
+| Property      | Type                 | Rule                           | Default or source     |
+|---------------|----------------------|--------------------------------|-----------------------|
+| `name`        | text                 | `req`  |                       |
+| `description` | text                 | `opt`  |                       |
+| `color`       | color                | `inh`  | Project, then global. |
+| `state`       | enum active\|retired | `fill` | active                |
+
+`containers` — A C4 container.
+
+| Property      | Type                 | Rule                           | Default or source |
+|---------------|----------------------|--------------------------------|-------------------|
+| `name`        | text                 | `req`  |                   |
+| `description` | text                 | `opt`  |                   |
+| `color`       | color                | `inh`  | Parent context.   |
+| `state`       | enum active\|retired | `fill` | active            |
+
+`components` — A C4 component.
+
+| Property        | Type                       | Rule                           | Default or source                                             |
+|-----------------|----------------------------|--------------------------------|---------------------------------------------------------------|
+| `name`          | text                       | `req`  |                                                               |
+| `description`   | text                       | `opt`  |                                                               |
+| `color`         | color                      | `inh`  | Parent container.                                             |
+| `language`      | enum                       | `inh`  | Parent container's default language.                          |
+| `build_targets` | list of deploy target refs | `inh`  | Parent container's targets. Empty for interpreted components. |
+| `state`         | enum active\|retired       | `fill` | active                                                        |
+
+`code` — A function, class, trait or enum.
+
+| Property      | Type                              | Rule                           | Default or source  |
+|---------------|-----------------------------------|--------------------------------|--------------------|
+| `name`        | text                              | `req`  |                    |
+| `kind`        | enum function\|class\|trait\|enum | `req`  |                    |
+| `language`    | enum                              | `inh`  | Parent component.  |
+| `public_name` | text                              | `opt`  | Render projection. |
+| `namespace`   | text                              | `opt`  |                    |
+| `state`       | enum active\|retired              | `fill` | active             |
+
+`tests` — An unversioned test.
+
+| Property | Type                                               | Rule                           | Default or source |
+|----------|----------------------------------------------------|--------------------------------|-------------------|
+| `name`   | text                                               | `req`  |                   |
+| `level`  | enum unit\|component\|container\|context\|use_case | `req`  |                   |
+| `state`  | enum active\|retired                               | `fill` | active            |
+
+#### Versions and releases
+
+`releases` — A release of a project: a manifest of exact node versions. Replaces the repo's project_versions.
+
+| Property         | Type              | Rule                           | Default or source                                                               |
+|------------------|-------------------|--------------------------------|---------------------------------------------------------------------------------|
+| `name`           | text              | `opt`  | A human name.                                                                   |
+| `major`          | integer           | `fill` | Previous release's major.                                                       |
+| `minor`          | integer           | `fill` | Previous release's minor.                                                       |
+| `patch`          | integer           | `fill` | Previous release's patch plus one.                                              |
+| `prerelease`     | text              | `opt`  | Such as beta.1. Orders before the plain number.                                 |
+| `build_metadata` | text              | `opt`  | Such as win. Ignored when ordering.                                             |
+| `label`          | text              | `sys`  | Computed: major.minor.patch, plus prerelease and build metadata.                |
+| `root_hash`      | hash              | `sys`  | Merkle-style hash of everything in the release.                                 |
+| `state`          | enum open\|frozen | `fill` | open. An open release whose tests have not all passed is the candidate release. |
+| `frozen_at`      | time              | `sys`  | Set on the first deployment beyond the lowest environment.                      |
+
+`context_versions · container_versions · component_versions` — An immutable C4 version: its definition plus the exact child versions it holds.
+
+| Property       | Type     | Rule                          | Default or source                           |
+|----------------|----------|-------------------------------|---------------------------------------------|
+| `definition`   | document | `req` |                                             |
+| `content_hash` | hash     | `sys` | Hash of the definition.                     |
+| `tree_hash`    | hash     | `sys` | Also covers the sorted ids of the children. |
+| `work_item`    | ref      | `sys` |                                             |
+
+`code_versions` — An immutable code version.
+
+| Property       | Type     | Rule                          | Default or source               |
+|----------------|----------|-------------------------------|---------------------------------|
+| `signature`    | text     | `req` |                                 |
+| `body`         | text     | `req` |                                 |
+| `attributes`   | document | `opt` |                                 |
+| `content_hash` | hash     | `sys` | Key. Hash of canonical content. |
+| `work_item`    | ref      | `sys` |                                 |
+
+`test_versions` — An immutable test version.
+
+| Property       | Type | Rule                          | Default or source |
+|----------------|------|-------------------------------|-------------------|
+| `body`         | text | `req` |                   |
+| `content_hash` | hash | `sys` | Key.              |
+| `work_item`    | ref  | `sys` |                   |
+
+#### Build, test and deploy
+
+`builds` — A build artifact, keyed by closure hash. Bytes live in object storage.
+
+| Property       | Type    | Rule                          | Default or source                                                        |
+|----------------|---------|-------------------------------|--------------------------------------------------------------------------|
+| `closure_hash` | hash    | `sys` | Key.                                                                     |
+| `platform`     | text    | `opt` | Set when the component has build targets, such as macos, linux, windows. |
+| `object_ref`   | text    | `sys` |                                                                          |
+| `size_bytes`   | integer | `sys` |                                                                          |
+
+`test_logs` — One test execution or ad-hoc run, and its result.
+
+| Property      | Type                       | Rule                          | Default or source |
+|---------------|----------------------------|-------------------------------|-------------------|
+| `kind`        | enum test\|run             | `req` |                   |
+| `status`      | enum passed\|failed\|error | `sys` |                   |
+| `output`      | text                       | `sys` |                   |
+| `duration_ms` | integer                    | `sys` |                   |
+| `ran_at`      | time                       | `sys` |                   |
+
+`container_images` — An image used to test, build or deploy.
+
+| Property  | Type                     | Rule                          | Default or source      |
+|-----------|--------------------------|-------------------------------|------------------------|
+| `name`    | text                     | `req` | For example test_rust. |
+| `image`   | text                     | `req` |                        |
+| `purpose` | enum test\|build\|deploy | `req` |                        |
+
+`schedules` — A recurring job: test cadence, backup, Git export.
+
+| Property        | Type                                 | Rule                           | Default or source                       |
+|-----------------|--------------------------------------|--------------------------------|-----------------------------------------|
+| `kind`          | enum test\|backup\|git_export\|sweep | `req`  |                                         |
+| `every_minutes` | integer                              | `req`  | Git export: multiple of 15, minimum 15. |
+| `enabled`       | boolean                              | `fill` | true                                    |
+
+`environments` — A stage of the promotion ladder.
+
+| Property            | Type    | Rule                           | Default or source                 |
+|---------------------|---------|--------------------------------|-----------------------------------|
+| `name`              | text    | `req`  | dev, test, qa, pre-prod, prod.    |
+| `rank`              | integer | `req`  | Order in the ladder.              |
+| `requires_approval` | boolean | `fill` | false, except the step into prod. |
+
+`deploy_targets` — A logical place code runs.
+
+| Property   | Type | Rule                          | Default or source                                |
+|------------|------|-------------------------------|--------------------------------------------------|
+| `name`     | text | `req` | For example aws.                                 |
+| `platform` | text | `opt` | Operating system, when the target is a platform. |
+
+`deployers` — The setup for one deploy target in one environment.
+
+| Property   | Type | Rule                          | Default or source |
+|------------|------|-------------------------------|-------------------|
+| `endpoint` | text | `req` |                   |
+| `image`    | ref  | `req` |                   |
+| `secret`   | ref  | `opt` |                   |
+
+`deployments` — One deployment of a release into an environment. Retryable.
+
+| Property      | Type                                                        | Rule                           | Default or source |
+|---------------|-------------------------------------------------------------|--------------------------------|-------------------|
+| `state`       | enum pending\|awaiting_approval\|running\|succeeded\|failed | `fill` | pending           |
+| `attempts`    | integer                                                     | `fill` | 0                 |
+| `approved_by` | ref                                                         | `opt`  |                   |
+| `approved_at` | time                                                        | `opt`  |                   |
+
+`deploy_logs` — One step or attempt of a deployment. Immutable.
+
+| Property | Type | Rule                          | Default or source |
+|----------|------|-------------------------------|-------------------|
+| `step`   | text | `sys` |                   |
+| `status` | text | `sys` |                   |
+| `output` | text | `sys` |                   |
+| `at`     | time | `sys` |                   |
+
+#### Edges
+
+Edges are labeled and carry properties. Every edge also has `project`, `created_at` and `created_by`.
+
+**Identity and access**
+
+| Edge         | From → to                                                         | Card. | Properties                         | Meaning                                              |
+|--------------|-------------------------------------------------------------------|-------|------------------------------------|------------------------------------------------------|
+| `works_with` | users → orgs                                                      | M:M   | role: member \| admin              | The user belongs to the org.                         |
+| `acts_for`   | remote_agents → users \| orgs                                     | M:M   | —                                  | The remote agent works on behalf of the user or org. |
+| `has_access` | users \| orgs → projects                                          | M:M   | permission: read \| write \| admin | Access, separate from ownership.                     |
+| `secures`    | secrets → orgs \| users \| projects \| remote_agents \| deployers | 1:M   | —                                  | The secret is that holder's credential.              |
+
+**Project structure**
+
+| Edge          | From → to                                                                                                                                         | Card. | Properties                                           | Meaning                                                                                 |
+|---------------|---------------------------------------------------------------------------------------------------------------------------------------------------|-------|------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `owns`        | projects → philosophy \| requirements \| use_cases \| agents \| agent_chats \| container_images \| schedules \| environments \| deploy_targets    | 1:M   | —                                                    | Top-level membership.                                                                   |
+| `contains`    | projects → contexts → containers → components → code; contexts \| containers \| components → tests                                                | 1:M   | —                                                    | The unversioned C4 hierarchy. This is the parent path that inherited properties follow. |
+| `contains`    | releases → context_versions → container_versions → component_versions → code_versions; context \| container \| component versions → test_versions | 1:M   | —                                                    | The version tree. Written once when a version is created.                               |
+| `has_version` | contexts \| containers \| components \| code \| tests \| requirements → their version collections                                                 | 1:M   | state: candidate \| accepted \| discarded; work_item | A node's versions.                                                                      |
+| `has_release` | projects → releases                                                                                                                               | 1:M   | —                                                    | A project's releases.                                                                   |
+| `based_on`    | releases → releases                                                                                                                               | M:1   | —                                                    | A release started from another: the next one, or a hotfix of a frozen one.              |
+
+**Code relationships (unversioned nodes)**
+
+| Edge          | From → to                                            | Card. | Properties                | Meaning                                        |
+|---------------|------------------------------------------------------|-------|---------------------------|------------------------------------------------|
+| `calls`       | code → code                                          | M:M   | pinned_version (optional) |                                                |
+| `depends_on`  | code → code                                          | M:M   | pinned_version (optional) | Types, traits and other non-call dependencies. |
+| `member_of`   | code → code                                          | M:1   | —                         | A method belongs to its class.                 |
+| `binds_to`    | code → code                                          | M:1   | —                         | A wrapper binds a symbol in another language.  |
+| `tested_with` | code \| components \| containers \| contexts → tests | M:M   | —                         | The node is exercised by the test.             |
+
+**Intent**
+
+| Edge          | From → to                                                               | Card. | Properties | Meaning                                                                      |
+|---------------|-------------------------------------------------------------------------|-------|------------|------------------------------------------------------------------------------|
+| `applies_to`  | requirements → projects \| contexts \| containers \| components \| code | M:M   | —          | The requirement is attached at that level and inherited by everything below. |
+| `verified_by` | requirements \| use_cases → tests                                       | M:M   | —          | The test proves the requirement or use case.                                 |
+| `relates_to`  | use_cases → requirements                                                | M:M   | —          | Requirements a use case exercises.                                           |
+
+**Agents, conversation and work**
+
+| Edge              | From → to                                                                     | Card. | Properties | Meaning                                                           |
+|-------------------|-------------------------------------------------------------------------------|-------|------------|-------------------------------------------------------------------|
+| `has_message`     | agent_chats → agent_chat_msgs                                                 | 1:M   | —          |                                                                   |
+| `authored`        | agents \| users \| remote_agents → agent_chat_msgs                            | 1:M   | —          |                                                                   |
+| `refers_to`       | agent_chat_msgs → any project node \| work_items                              | M:M   | —          | A context pointer the author chose.                               |
+| `has_work_item`   | releases → work_items                                                         | 1:M   | —          | The open release the work's accepted changes go into.             |
+| `intends_changes` | work_items → contexts \| containers \| components \| code \| tests            | M:M   | —          | Declared intent. Overlap and negotiation are computed from these. |
+| `targets`         | schedules → projects \| contexts \| containers \| components \| code \| tests | M:1   | —          | What the schedule acts on.                                        |
+
+**Build, test and deploy**
+
+| Edge             | From → to                                                                           | Card. | Properties | Meaning                                                            |
+|------------------|-------------------------------------------------------------------------------------|-------|------------|--------------------------------------------------------------------|
+| `build_of`       | builds → code_versions \| component_versions \| container_versions \| test_versions | M:M   | —          | The versions a build was made from.                                |
+| `built_for`      | builds → deploy_targets                                                             | M:1   | —          | The target the build is for.                                       |
+| `logs_to`        | test_versions \| builds → test_logs; deployments → deploy_logs                      | 1:M   | —          | Where results are written.                                         |
+| `deployed_to`    | context \| container \| component \| code versions → deploy_targets                 | M:1   | —          | Versions that name their target. Others use the project's default. |
+| `has_deployment` | releases \| environments → deployments                                              | 1:M   | —          | Which release, and which environment.                              |
+| `uses`           | deployments → deployers                                                             | M:M   | —          |                                                                    |
+| `has_deployer`   | environments \| deploy_targets → deployers                                          | 1:M   | —          | A deployer is exactly one environment and target pair.             |
+| `runs`           | deployers → container_images                                                        | M:1   | —          | The image that performs the deploy.                                |
+
+### A10.3 Where this differs from the repo
+
+- **N-9** The repo's `project_versions` is renamed `releases`, with `has_release` in place of `has_version` for projects. This matches the wording decided in 3.6: a version belongs to a node, a release belongs to a project.
+- **N-10** New on releases: the `major`, `minor` and `patch` fields with `prerelease` and `build_metadata`, the computed `label`, and `root_hash`.
+- **N-11** New: the inheritance rule (N-5) and the properties that use it, such as `color`, `language` and `build_targets`; `platform` on builds; `build_targets` on components for H-28.
+- **N-12** The repo calls an unfrozen release "open". This spec calls an open release whose tests have not all passed a candidate release. They are treated as the same state.
+- **N-13** Property lists and defaults on every node, and the ontology stored in the graph, are new here. The repo lists collections and edges, with properties only in places.
+
+## A11. Open questions
+
+1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
+2.  Design detail for the bidirectional GitHub sync, which is itself decided and whose push rule is set in 4.2: how changes pulled from GitHub are applied when the graph is ahead, and how repeat imports are handled.
+3.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
+4.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
+5.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
+6.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
+7.  Federation, discovery and free-tier economics (section 9).
+8.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+
+---
+
+# Part B. Releases and versions prompt
+
+Apply this change to the Kodehub data model and code. Read `docs/ontology.md` and the "Kodehub three-tier spec" (sections 3.6, 4.2 and 10) first. Audit the current code, keep the system running at each step, and record every decision you make in `docs/decisions.md`.
+
+## B1. Words
+
+- A **version** belongs to a node: any node in the graph can have many immutable versions (`code_versions`, `component_versions`, and so on).
+- A **release** belongs to a project: it is the full, immutable snapshot of the project's tree. The repo's `project_versions` collection is renamed `releases`, and `has_version` from a project becomes `has_release`. Update code, docs and the UI wording to match.
+- A release that is still being built, before all its tests pass, is a **candidate release**. This is the same state the repo calls "open".
+
+## B2. What the repo already does (keep it)
+
+- Identity nodes are stable and unversioned. Their content lives in immutable version nodes.
+- Every C4 version lists all of its child versions through `contains` edges written once at creation.
+- Changing code writes the new code version, then one new version per ancestor level, then moves the open release's `contains` edge, in one ArangoDB transaction with a compare-and-set.
+- Reading a release is one walk down from its root. Cost does not depend on how many releases exist.
+- A hotfix is a new release `based_on` a frozen one.
+
+## B3. One stream, no branches
+
+- There are no named lines such as main or release-2, and no pointers to them. There is one stream of work and releases are fixed marks on it. Do not add branch or line collections.
+- If an old release ever needs a security fix while the stream moves on, a second head may be added later. The immutable design keeps that cheap. Do not build it now.
+- Merging streams is out of scope.
+
+## B4. Changes to make
+
+1. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+2. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+3. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+4. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+5. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+6. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+7. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+8. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
+
+## B5. Acceptance checks
+
+- No `project_versions` collection remains; `releases` and `has_release` are used everywhere.
+- Labels sort correctly: 1.2.9 < 1.2.10, 1.2.3a < 1.2.3b, 1.2.3-beta.1 < 1.2.3, and `1.2.3+win` equals `1.2.3` for ordering.
+- Creating a release without a patch number saves the previous patch plus one.
+- Every release has a `root_hash`, and changing one code node changes the root hash of the next release and no earlier one.
+- Reading release N costs the same regardless of how many releases exist.
+- Changing one code node writes one new version per ancestor level plus the edges to their children, and nothing else.
+- Requirements, locks and intents still attach to identity nodes and survive across versions.
+
+---
+
+# Part C. UI feedback guide
+
+This part turns a review of a new Kodehub build into changes Claude Code can make. It layers on the existing code. The existing graph rendering stays. Item names are the labels the product owner read aloud, so confirm each against the real UI during the audit.
+
+## Ground rules
+
+- Audit first: for each item, find the code that owns it, say whether it matches the feedback, then change it in small steps.
+- Where a label was not understood, the fix is an explanation (a help icon), not deletion, unless the feedback says remove.
+- Where this part conflicts with the v0.1 spec, this part wins. Conflicts are listed at the end.
+- Prefer fewer clicks, information inside the graph, and overlays over forms, side panels and extra tabs.
+
+## C1. Settings tab fixes
+
+- **C1.1 Password manager prompt.** Opening Settings triggers the browser's password manager, probably from a credential field or another box that looks like a password. Find the field and stop it: use `autocomplete="off"` or `"new-password"` on secret fields, avoid `type=password` unless it is a real secret, and give inputs distinct names. Done when Chrome and Safari show no prompt on opening Settings.
+- **C1.2 Remove "How engaged do you want to be?"** This is the selector with context, container, plan, plans and none. Delete it from the UI and stop reading it. New rule: anything a human has not defined on the design graph is fair game for agents once planning or coding starts.
+- **C1.3 Agent backend.** The options are Claude Code, API and Recorded. Claude Code and API are clear. Recorded is not. Explain it in its help text (the README describes it as a demo replay that needs no credentials, so verify that), or hide it behind a demo or dev mode.
+- **C1.4 Rework label.** Change the label to "Rework cycles before escalating to an architect agent".
+- **C1.5 Help icons everywhere.** Add a very small question-mark icon to every setting, opening a short explanation: what it does, what the default is, what turning it on or off changes, and when to change it. Example: "Require a blind code review before promotion" must explain what a blind review is, how it works and what it costs, because seven words are not enough to decide.
+- **C1.6 Agent concurrency caps and Test cadence.** Both are raw JSON strings today. Replace each with a dynamic list of rows the user can add and remove. Agent caps: an agent type (choose from the defined agent types, including custom ones) plus a number. Test cadence: a level (code, component, container, context, project) plus an interval with a unit. Validate input, and keep the stored shape compatible with what exists.
+- **C1.7 "New project starts the kickoff chain."** This reads as: creating a project starts processing at once, which is considered dangerous. Make the default off. Creating a project must not start agents; the user starts the build explicitly. Add help text saying exactly what the kickoff chain does. If the setting already behaves this way, only the help text changes.
+
+## C2. Two graphs: Design and Configuration
+
+The Settings tab, the Releases tab and the Use Cases tab are folded into two graphs. The Design graph is what we are building. The Configuration graph is how we are building it.
+
+- **C2.1 Rename Settings to Configuration**, shown as a labeled property graph rather than a long page of labels and values. The project is a node. Attached to it are agent type nodes, test schedule nodes, a backup node, and further nodes the user can add. Worker or test container nodes attach to a schedule, one node per allowed container if the cap is small, or one node standing for several.
+- **C2.2 Move agent concurrency caps into the agent type nodes.** Today the caps sit apart from the Agent types section, with no reason for that. A cap is a property of the agent definition.
+- **C2.3 Fold Releases into the Configuration graph.** One project has many releases, and today the tab shows a single entry, "R1 current". Show releases as nodes attached to the project, using the model in Part B, and remove the separate tab.
+- **C2.4 Fold Use Cases into the Design graph** as a node type, and remove the separate tab. Requirements also live on Design graph nodes (see C3).
+- **C2.5 Editing.** Each node in either graph is edited in an overlay next to the node, not a side panel. Keep the existing graph rendering and the time slider.
+- **C2.6 Rename the Map.** "Map" is the wrong name. Suggestions were project architecture, or project design and code, since the graph goes all the way down to the code. Use "Design" unless something better fits, keep the label in one constant so it is easy to change, and record the choice.
+
+## C3. Design graph (the former Map)
+
+The goal: create nodes and edges freely and intuitively, with as few clicks as possible, from a high-level design to something the build engine can start on.
+
+- **C3.1 Context menu on nodes.** Right-click, control-click or two-finger click on a node opens a menu of what can be done to it: add a child (context gets a container, container gets a component, component gets code), add a test, add a requirement (business or technical), add a use case, and create an edge to another node. Clicking the requirement pill (business and technical counts) should also offer add requirement, so the pill and the menu do the same job.
+- **C3.2 Requirements popup.** Today it opens on the left, which is not wanted, and it dumps the whole philosophy document in light gray italics under the node's requirements. Stop printing the philosophy text. Show a link labeled something like "Philosophy (used as tiebreaker)" that opens it separately. Open the requirements as an overlay next to the node, in line with the spec's rule against side panels (8.3).
+- **C3.3 The "path of" pill.** A pill reading "path of: data survives the loss of a machine" was confusing, and may have been seen only because the graph is sparse. Do not redesign it. Add a tooltip saying what the pill means, and check that closing and reopening it behaves consistently.
+- **C3.4 Keep as is.** Find, auto layout by context and container, the time slider, the bottom status bar (environment, working state, Claude Code agent login), the buttons and the terminal.
+
+## C4. Suggested order within Part C
+
+1. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
+2. Help icons and the explanation text for every setting.
+3. Replace the JSON fields with add-and-remove row editors.
+4. Context menu and fast node and edge creation on the Design graph.
+5. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
+
+## C5. Conflicts with the v0.1 spec and open questions
+
+- **Kickoff chain.** Spec 14.2 starts the chain automatically when a project is created. This part makes it off by default and started by the user.
+- **Human engagement.** Spec 4.5 and 11.2 mention a project setting for how engaged the human wants to be. This part removes it. The spec's rule that new contexts wait for human approval is not mentioned in the feedback, so keep it unless told otherwise.
+- **Tabs.** Spec 8.4 lists separate screens for use cases and releases. This part folds them into the two graphs.
+- **Names.** Confirm the new names for the Map and for Settings (Configuration), and record the choice in the repository.
+- **Recorded backend.** Confirm what it does before deciding between a help text and hiding it.
