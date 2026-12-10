@@ -11,13 +11,14 @@ Status: draft for the build, 2026-12-10. This is the single document to build fr
    1. **Part B, releases and versions.** Rename `project_versions` to `releases`, add semantic-versioning labels, root hash and platform build targets, and remove the leftover "changeset" wording from agent prompts, UI strings and engine names. Add a check that fails the build if old terms (validity intervals, release membership by `supports` edges, "changeset") reappear.
    2. **Part A, section A10, the ontology.** Make the stored ontology and write-time enforcement real, including the two kinds of defaults. Reconcile with `docs/ontology.md` and update that file to match.
    3. **Part C, UI changes,** in the order given there.
-   4. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2). Do not build the sync before Part B is done.
+   4. **Part A, section A11, documentation.** The `docs` and `doc_versions` nodes, the `documents` and `summarizes` edges, the project document as the front page, and the documentation agent.
+   5. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2). Do not build the sync before Part B is done.
 5. Section numbers written inside Part A text without a prefix (for example "section 4.2" or "3.6") mean the Part A section with that number (A4.2, A3.6). Requirement ids (H-, C-, O-, F-, P-, N-) are unique across this document.
 6. Anything marked "proposed" or "open" is a suggestion or a question, not a requirement. Choose the simplest option and record it.
 
 ## Contents
 
-- **Part A.** The three-tier spec: tiers, positioning, tier 1 hub, customer-side CLI, tiers 2 and 3, packaging and naming, changes from v0.1, business notes, ontology, open questions.
+- **Part A.** The three-tier spec: tiers, positioning, tier 1 hub, customer-side CLI, tiers 2 and 3, packaging and naming, changes from v0.1, business notes, ontology, documentation, open questions.
 - **Part B.** The releases and versions prompt.
 - **Part C.** The UI feedback guide.
 
@@ -38,7 +39,7 @@ Each tier uses only the tools of the tier below, so the factory is simply the fi
 Architecture, from the top:
 
 - **On the customer side:** the customer's own agent talks to the Kodehub CLI, which talks to the tier 1 hub and mirrors to and from GitHub.
-- **Tier 3, software factory ($$):** planning, architect, coding, test author, design and sysadmin agents; model keys and budgets; token pass-through.
+- **Tier 3, software factory ($$):** planning, architect, coding, test author, design, documentation and sysadmin agents; model keys and budgets; token pass-through.
 - **Tier 2, monitoring orchestrator ($):** code review and linting, security sweeps, anomaly checks and write quotas, rollback with flag and retest, test upkeep, circuit breaker.
 - **Tier 1, coordination hub (free):** graph store, work queue, locks and leases, early negotiation, releases as full snapshots, access control, audit and history, decision model interface, object storage by hash, API and MCP, durable backups. No generative LLM in this tier.
 
@@ -48,7 +49,7 @@ Solid boxes are services Kodehub provides. Dashed boxes are optional or constrai
 |-------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|--------------------------------|-----------------------------------------------------|
 | Tier 1 | Coordination hub: graph-backed repository, priority work queue, locks, early negotiation, releases, access control, CLI and MCP for the customer's own agents. | The customer stands up their own hardware and downloads the software. | Free                           | None. Decision models only.                         |
 | Tier 2 | Adds a monitoring orchestrator: code review, linting, test upkeep, security sweeps, anomaly checks, rollback with flag and retest.                             | Customer runs it, or hands the orchestrator to Kodehub to run.        | `$`   | Only in the orchestrator's review and sweep agents. |
-| Tier 3 | Adds the full software factory: planning, architect, coding, test author and design agents, a sysadmin agent, model credentials and budgets.                   | Kodehub runs the agents for the customer. Tokens pass through.        | `$$` | Yes, in the agents.                                 |
+| Tier 3 | Adds the full software factory: planning, architect, coding, test author, design and documentation agents, a sysadmin agent, model credentials and budgets.                   | Kodehub runs the agents for the customer. Tokens pass through.        | `$$` | Yes, in the agents.                                 |
 
 ## A2. Positioning
 
@@ -165,7 +166,7 @@ Open choice: either the hub runs deterministic shell tests in its own sandbox, w
 
 ## A6. Tier 3: software factory
 
-- **F-1** Planning, architect, coding, test author and design agents, plus a sysadmin agent that tunes agent counts to the cluster.
+- **F-1** Planning, architect, coding, test author, design and documentation agents (A11), plus a sysadmin agent that tunes agent counts to the cluster.
 - **F-2** The factory is a first-party client of tier 1 and uses the same tools as a customer's agent: it gets work from the queue, locks, negotiates and submits through the same API.
 - **F-3** Model credentials and budgets, with tokens passed through to the customer.
 - **F-4** Everything else about factory behaviour, including kickoff, testing cadence, escalation to architect agents and use cases, stays as in the v0.1 layered spec.
@@ -186,7 +187,7 @@ Anyone reading a Kubernetes manifest should see at once which tier each containe
 | `t1-hub`          | Tier 1 | API, MCP, work queue, locks, negotiation, releases, access control                                        |
 | `t1-storage`      | Tier 1 | Object storage by hash and backups                                                                        |
 | `t2-orchestrator` | Tier 2 | Monitoring, review, sweeps, rollback, and the link to the tier 1 hub                                      |
-| `t3-agent`        | Tier 3 | The one small base image that runs as planning, architect, coding, test author, design or sysadmin agents |
+| `t3-agent`        | Tier 3 | The one small base image that runs as planning, architect, coding, test author, design, documentation or sysadmin agents |
 
 These names are examples. The real container list per tier is chosen during the build and recorded in the repository.
 
@@ -409,6 +410,27 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `level`  | enum unit\|component\|container\|context\|use_case | `req`  |                   |
 | `state`  | enum active\|retired                               | `fill` | active            |
 
+#### Documentation (project-scoped)
+
+`docs` — A document: user documentation for a node, a release or the whole project. Content lives in its versions.
+
+| Property | Type                      | Rule   | Default or source                                                 |
+|----------|---------------------------|--------|-------------------------------------------------------------------|
+| `kind`   | enum readme\|node_doc\|release_doc | `req`  | readme for the project, release_doc for a release, node_doc otherwise. |
+| `title`  | text                      | `fill` | Copied from the thing it documents.                               |
+| `state`  | enum active\|retired      | `fill` | active                                                            |
+
+`doc_versions` — One immutable revision of a document.
+
+| Property          | Type        | Rule  | Default or source                                                      |
+|-------------------|-------------|-------|------------------------------------------------------------------------|
+| `body`            | markdown    | `req` | Brief by default.                                                      |
+| `written_against` | ref version | `sys` | The exact version of the documented node it was written from.          |
+| `written_by`      | ref agent   | `sys` | The documentation agent, a coding agent, or a human.                   |
+| `content_hash`    | hash        | `sys` | Key.                                                                   |
+
+A document is stale when the documented node's current version is not the one it was written against. Staleness is computed, not stored.
+
 #### Versions and releases
 
 `releases` — A release of a project: a manifest of exact node versions. Replaces the repo's project_versions.
@@ -573,6 +595,14 @@ Edges are labeled and carry properties. Every edge also has `project`, `created_
 | `verified_by` | requirements \| use_cases → tests                                       | M:M   | —          | The test proves the requirement or use case.                                 |
 | `relates_to`  | use_cases → requirements                                                | M:M   | —          | Requirements a use case exercises.                                           |
 
+**Documentation**
+
+| Edge         | From → to                                                                                                    | Card. | Properties | Meaning                                                                            |
+|--------------|--------------------------------------------------------------------------------------------------------------|-------|------------|------------------------------------------------------------------------------------|
+| `documents`  | docs → projects \| releases \| contexts \| containers \| components \| code                                 | M:1   | —          | The document describes that node. A node has at most one active document.          |
+| `summarizes` | docs → docs                                                                                                  | M:M   | —          | A parent document is built from its children's documents, not from rereading code. |
+| `has_version`| docs → doc_versions                                                                                          | 1:M   | state      | A document's revisions.                                                            |
+
 **Agents, conversation and work**
 
 | Edge              | From → to                                                                     | Card. | Properties | Meaning                                                           |
@@ -605,16 +635,31 @@ Edges are labeled and carry properties. Every edge also has `project`, `created_
 - **N-12** The repo calls an unfrozen release "open". This spec calls an open release whose tests have not all passed a candidate release. They are treated as the same state.
 - **N-13** Property lists and defaults on every node, and the ontology stored in the graph, are new here. The repo lists collections and edges, with properties only in places.
 
-## A11. Open questions
+## A11. Documentation
+
+Each project gets user documentation that is part of the graph, in the same way GitHub shows a README on a repository's front page.
+
+- **DOC-1** Documentation is its own node type, `docs`, with an edge (`documents`) to whatever it describes: a project, a release, a context, a container, a component or a code node. A document is not stored on an edge, because an edge cannot carry its own edges, a document needs its own history, and a document is content with an author and permissions.
+- **DOC-2** The **project document** is the project's README and its front page in the UI. It holds the intention, the structure and the high-level architecture, the things that rarely change while work goes on underneath. It is drawn mostly from the philosophy document.
+- **DOC-3** A **release document** is created when a release is built. It is a summary of what was done and an aggregation of the documents of everything the release contains, down to the configured depth. It is frozen with its release, so every release keeps its own documentation, and all of them can be browsed.
+- **DOC-4** **Node documents** are brief: what the node does. A node's document records the exact version it was written against (`written_against`), so a new version of the node makes the document stale.
+- **DOC-5** A **documentation agent** is one of the default agents. It uses a lightweight, cheap model, and it reads one node at a time, writes or updates that node's document, and moves on. It runs after a work item's tests pass, and picks up only stale nodes. A coding agent may also write the document itself when it already has the context. This is a choice to settle during the build; record it.
+- **DOC-6** Roll-up works upward from the child documents through `summarizes` edges, so a container's document is built from its components' documents, and a release document from its contexts, without rereading code.
+- **DOC-7** Documentation depth is a layered setting (user, organization, project). Not every function needs a document. The default is to document down to components, so a reader can understand every context, container and component of a release. The user can go deeper or stay higher.
+- **DOC-8** Documentation is part of tier 3 as a default agent. In tier 1, the customer's own agents can write documents through the API under the same ontology rules, and the project document and release documents are still shown.
+- **DOC-9** Document bodies are plain markdown. They are exported with the GitHub sync (section A4.2): the project document becomes the repository's `README.md`, and release documents are included with each synced release.
+
+## A12. Open questions
 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
 2.  Design detail for the bidirectional GitHub sync, which is itself decided and whose push rule is set in 4.2: how changes pulled from GitHub are applied when the graph is ahead, and how repeat imports are handled.
-3.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
-4.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
-5.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
-6.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
-7.  Federation, discovery and free-tier economics (section 9).
-8.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+3.  Documentation: should the coding agent write its own node document, or always a separate lightweight agent (DOC-5)? What default depth (DOC-7)?
+4.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
+5.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
+6.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
+7.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
+8.  Federation, discovery and free-tier economics (section 9).
+9.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
 
 ---
 
@@ -644,14 +689,14 @@ Apply this change to the Kodehub data model and code. Read `docs/ontology.md` an
 
 ## B4. Changes to make
 
-1. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
-2. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
-3. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
-4. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
-5. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
-6. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
-7. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
-8. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
+10. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+11. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+12. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+13. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+14. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+15. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+16. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+17. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
 
 ## B5. Acceptance checks
 
@@ -708,11 +753,11 @@ The goal: create nodes and edges freely and intuitively, with as few clicks as p
 
 ## C4. Suggested order within Part C
 
-1. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
-2. Help icons and the explanation text for every setting.
-3. Replace the JSON fields with add-and-remove row editors.
-4. Context menu and fast node and edge creation on the Design graph.
-5. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
+18. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
+19. Help icons and the explanation text for every setting.
+20. Replace the JSON fields with add-and-remove row editors.
+21. Context menu and fast node and edge creation on the Design graph.
+22. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
 
 ## C5. Conflicts with the v0.1 spec and open questions
 
