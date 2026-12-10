@@ -11,7 +11,7 @@ Status: draft for the build, 2026-12-10. This is the single document to build fr
    1. **Part B, releases and versions.** Rename `project_versions` to `releases`, add semantic-versioning labels, root hash and platform build targets, and remove the leftover "changeset" wording from agent prompts, UI strings and engine names. Add a check that fails the build if old terms (validity intervals, release membership by `supports` edges, "changeset") reappear.
    2. **Part A, section A10, the ontology.** Make the stored ontology and write-time enforcement real, including the two kinds of defaults. Reconcile with `docs/ontology.md` and update that file to match.
    3. **Part C, UI changes,** in the order given there.
-   4. **Part A, section A11, documentation.** The `docs` and `doc_versions` nodes, the `documents` and `summarizes` edges, the project document as the front page, and the documentation agent.
+   4. **Part A, section A11, documentation, with Part C, C6.** The `docs` and `doc_versions` nodes, the `documents` and `summarizes` edges, the documentation agent, and the project page, release documents and node documents in the UI.
    5. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2). Do not build the sync before Part B is done.
 5. Section numbers written inside Part A text without a prefix (for example "section 4.2" or "3.6") mean the Part A section with that number (A4.2, A3.6). Requirement ids (H-, C-, O-, F-, P-, N-) are unique across this document.
 6. Anything marked "proposed" or "open" is a suggestion or a question, not a requirement. Choose the simplest option and record it.
@@ -20,7 +20,7 @@ Status: draft for the build, 2026-12-10. This is the single document to build fr
 
 - **Part A.** The three-tier spec: tiers, positioning, tier 1 hub, customer-side CLI, tiers 2 and 3, packaging and naming, changes from v0.1, business notes, ontology, documentation, open questions.
 - **Part B.** The releases and versions prompt.
-- **Part C.** The UI feedback guide.
+- **Part C.** The UI feedback guide, including documentation in the UI (C6).
 
 ---
 
@@ -647,7 +647,8 @@ Each project gets user documentation that is part of the graph, in the same way 
 - **DOC-6** Roll-up works upward from the child documents through `summarizes` edges, so a container's document is built from its components' documents, and a release document from its contexts, without rereading code.
 - **DOC-7** Documentation depth is a layered setting (user, organization, project). Not every function needs a document. The default is to document down to components, so a reader can understand every context, container and component of a release. The user can go deeper or stay higher.
 - **DOC-8** Documentation is part of tier 3 as a default agent. In tier 1, the customer's own agents can write documents through the API under the same ontology rules, and the project document and release documents are still shown.
-- **DOC-9** Document bodies are plain markdown. They are exported with the GitHub sync (section A4.2): the project document becomes the repository's `README.md`, and release documents are included with each synced release.
+- **DOC-9** The UI shows the project document as the project front page, release documents per release, and node documents in an overlay (Part C, C6). The project document must render fast: it is read by key from its current revision, not found by walking the graph, and its rendered form is cached.
+- **DOC-10** Document bodies are plain markdown. They are exported with the GitHub sync (section A4.2): the project document becomes the repository's `README.md`, and release documents are included with each synced release.
 
 ## A12. Open questions
 
@@ -766,3 +767,15 @@ The goal: create nodes and edges freely and intuitively, with as few clicks as p
 - **Tabs.** Spec 8.4 lists separate screens for use cases and releases. This part folds them into the two graphs.
 - **Names.** Confirm the new names for the Map and for Settings (Configuration), and record the choice in the repository.
 - **Recorded backend.** Confirm what it does before deciding between a help text and hiding it.
+
+## C6. Documentation in the UI
+
+This is the UI side of section A11.
+
+- **C6.1 Project page.** The first thing a user sees for a project is its project document (the README), rendered as a page. It is the front page, not a tab buried in settings. From it the user can reach the Design graph and the Configuration graph.
+- **C6.2 Release documents.** The project page lists all releases, newest first, with their labels. Opening one shows its frozen release document. An open (candidate) release shows its document as it stands, marked as not final.
+- **C6.3 Node documents.** Any node in the Design graph opens its document in an overlay next to the node, like requirements (C3.2). A stale document is marked as stale, with the version it was written against and the current version. A node with no document shows a plain empty state.
+- **C6.4 Speed.** The project page must render fast, because it is the web's front door. Read the document directly by key from its current revision, without walking the graph. Cache rendered markdown and invalidate it when a new revision is written. Target: the project page is usable in under one second on a normal connection, and the markdown is rendered before any graph data has loaded. Check this with a test and record the measurement.
+- **C6.5 Editing.** Humans can edit the project document and any node document in place (markdown with preview). A human edit writes a new revision with the human as author, and the documentation agent never overwrites it with a worse one: it proposes a new revision on top.
+- **C6.6 Safety.** Rendering markdown must not run scripts: sanitize the output, and do not allow raw HTML or remote scripts in documents.
+
