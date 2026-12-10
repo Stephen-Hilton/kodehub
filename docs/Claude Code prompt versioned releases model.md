@@ -1,26 +1,44 @@
-# Claude Code prompt: versioned releases model
+# Claude Code prompt: releases and versions
 
-Apply this change to the Kodehub data model. Audit the current code first, keep the system running at each step, and record any decision you make in the repository.
+Apply this change to the Kodehub data model and code. Read `docs/ontology.md` and the "Kodehub three-tier spec" (sections 3.6, 4.2 and 10) first. Audit the current code, keep the system running at each step, and record every decision you make in `docs/decisions.md`.
 
-## Problem
+## Words
 
-Today each C4 identity node (context, container, component, code) has edges to its own version nodes, but there is no edge between a parent version and its child versions. A release therefore cannot tell which child version belongs with which parent version, except by an edge from the release to every object (thousands of edges per release) or by timestamps (which prevent two releases from being live at once).
+- A **version** belongs to a node: any node in the graph can have many immutable versions (`code_versions`, `component_versions`, and so on).
+- A **release** belongs to a project: it is the full, immutable snapshot of the project's tree. The repo's `project_versions` collection is renamed `releases`, and `has_version` from a project becomes `has_release`. Update code, docs and the UI wording to match.
+- A release that is still being built, before all its tests pass, is a **candidate release**. This is the same state the repo calls "open".
 
-## Required model
+## What the repo already does (keep it)
 
-1. **Two layers.** Identity nodes are stable and version-agnostic. They keep the C4 parent and child structure, and they are the anchor for requirements, locks, agent intents, work items and test history. Each identity node keeps its edges to its version nodes.
-2. **Immutable version nodes with structural edges.** Add an edge type from a parent version to its child versions: context version to container versions, container version to component versions, component version to code versions. Each version lists the exact child versions it was built from, all of them and not only the changed ones. These edges are written once when the version is created and never modified.
-3. **Changing code.** When a code node changes, create the new code version, then a new version of each ancestor (component, container, context). Each new ancestor version points at the new child version and at the existing, unchanged child versions. Unchanged branches are reused as they are. Cost is proportional to the changed paths only.
-4. **Releases.** A release is a node with a single edge to the root version of the project. To read a release, walk down from that root once. Never walk back through earlier releases, and do not add per-object release edges or rely on timestamps to select versions.
-5. **Named lines.** Lines such as main or release-2 are movable pointers to a root. Several lines can coexist and share most of their versions. Promoting a candidate means moving a line's pointer. A hotfix means starting a new root from an old root.
-6. **Timestamps.** Keep valid-from and valid-to as a convenience index for questions like what was live on a line at a given time. They are not the source of truth for which version belongs to a release. Reconcile the candidate, live and retired states in section 5.2 of the spec with this model, for example live meaning reachable from the head of main, and record the decision.
-7. **Merging lines.** Out of scope for now. Choose the simplest rule that fits the existing negotiation and architect-agent mechanisms, and record it.
-8. **Concurrency.** Writing a new chain of ancestor versions and moving a line pointer must be one atomic ArangoDB transaction, with a compare-and-set on the pointer so two agents cannot overwrite each other.
-9. **Migration.** Build the version-to-version edges for the existing data from the current live versions, create one initial root, and make it release 1 on main.
+- Identity nodes are stable and unversioned. Their content lives in immutable version nodes.
+- Every C4 version lists all of its child versions through `contains` edges written once at creation.
+- Changing code writes the new code version, then one new version per ancestor level, then moves the open release's `contains` edge, in one ArangoDB transaction with a compare-and-set.
+- Reading a release is one walk down from its root. Cost does not depend on how many releases exist.
+- A hotfix is a new release `based_on` a frozen one.
+
+## One stream, no branches
+
+- There are no named lines such as main or release-2, and no pointers to them. There is one stream of work and releases are fixed marks on it. Do not add branch or line collections.
+- If an old release ever needs a security fix while the stream moves on, a second head may be added later. The immutable design keeps that cheap. Do not build it now.
+- Merging streams is out of scope.
+
+## Changes to make
+
+1. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+2. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+3. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+4. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+5. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+6. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+7. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+8. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
 
 ## Acceptance checks
 
+- No `project_versions` collection remains; `releases` and `has_release` are used everywhere.
+- Labels sort correctly: 1.2.9 < 1.2.10, 1.2.3a < 1.2.3b, 1.2.3-beta.1 < 1.2.3, and `1.2.3+win` equals `1.2.3` for ordering.
+- Creating a release without a patch number saves the previous patch plus one.
+- Every release has a `root_hash`, and changing one code node changes the root hash of the next release and no earlier one.
 - Reading release N costs the same regardless of how many releases exist.
-- Two lines can point at different roots at once, and unchanged versions have the same ids in both.
 - Changing one code node writes one new version per ancestor level plus the edges to their children, and nothing else.
 - Requirements, locks and intents still attach to identity nodes and survive across versions.
