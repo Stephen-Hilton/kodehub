@@ -101,6 +101,9 @@ export function useKodehub(at: string | null) {
       case "proposal.updated":
         schedule(["proposals", "map", "requirements", "timeline"]);
         break;
+      case "use_case.changed":
+        schedule(["map"]);
+        break;
       case "test.result":
         schedule(["map", "requirements"]);
         break;

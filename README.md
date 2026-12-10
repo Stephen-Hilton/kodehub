@@ -80,9 +80,9 @@ deterministically with no credentials.
 
 ## The demo (doc 08)
 
-Set the project's *How engaged do you want to be?* to `plans` to approve each plan yourself,
-as in the v0.05 demo (by default agents proceed and you approve only requirement changes, new
-contexts and production).
+To approve each plan yourself, as in the v0.05 demo, set `human_approves_plans = true` under
+`[agents]` in `$KODEHUB_HOME/config.toml` (by default agents proceed, and you approve only
+requirement changes, new contexts an agent proposes, and production).
 
 1. Everything is green (Requirements → **Tests**).
 2. Click **+ Edge case** on *R1 — Generic failure* and add "A locked account must also return

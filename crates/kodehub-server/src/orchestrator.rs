@@ -889,7 +889,7 @@ impl AgentDispatcher {
 
 enum Outcome {
     Done(Value),
-    /// Waiting for a human (a plan under `human_engagement = plans`).
+    /// Waiting for a human (a plan, where `agents.human_approves_plans` is on).
     Waiting,
     Failed(String, Value),
 }

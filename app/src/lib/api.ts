@@ -8,7 +8,7 @@ export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "gho
 export interface MapNode {
   id: string;
   key: string;
-  level: "context" | "container" | "component" | "symbol";
+  level: "context" | "container" | "component" | "symbol" | "use_case";
   label: string;
   parent: string | null;
   kind?: string;
@@ -34,6 +34,8 @@ export interface MapNode {
   in_progress?: number;
   candidates?: number;
   seq?: number;
+  /** Use case nodes (UI review 2.4): draft, checking or live. */
+  use_case_state?: string;
 }
 
 export interface TestTally {
@@ -49,6 +51,7 @@ export interface MapEdge {
   source: string;
   target: string;
   kind: string;
+  label?: string | null;
 }
 
 export interface MapData {
@@ -263,6 +266,7 @@ export const api = {
   nodeVersions: (node: string) => call<Json[]>("GET", `/api/node-versions?node=${encodeURIComponent(node)}`),
   useCases: () => call<Json[]>("GET", "/api/use-cases"),
   createUseCase: (b: Json) => call<Json>("POST", "/api/use-cases", b),
+  useCase: (key: string) => call<Json>("GET", `/api/use-cases/${key}`),
   linkUseCase: (key: string, edge: string, to: string) => call<Json>("POST", `/api/use-cases/${key}/links`, { edge, to }),
   setUseCaseState: (key: string, state: string) => call<Json>("POST", `/api/use-cases/${key}/state`, { state }),
   // work queue, schedules, approvals, notifications
@@ -278,6 +282,14 @@ export const api = {
   decide: (key: string, approve: boolean, note = "") => call<Json>("POST", `/api/approvals/${key}/decide`, { approve, note }),
   notifications: () => call<Json[]>("GET", "/api/notifications?unread=true"),
   readNotification: (key: string) => call<Json>("POST", `/api/notifications/${key}/read`),
+  createWorkItem: (b: { agent_type: string; kind: string; target?: string; task: Json; priority?: number }) => call<Json>("POST", "/api/work-items", b),
+  kickoff: (project: string) => call<Json>("POST", `/api/projects/${project}/kickoff`),
+  testContainerTypes: () => call<Json[]>("GET", "/api/test-container-types"),
+  // the Design graph (UI review 3.1): a person adds nodes and relationships directly
+  createDesignNode: (b: { level: string; name: string; parent?: string | null; description?: string }) => call<{ id: string }>("POST", "/api/design/nodes", b),
+  createEdge: (collection: string, from: string, to: string, data: Json = {}) => call<Json>("POST", `/api/edges/${collection}`, { from, to, data }),
+  deleteEdge: (collection: string, from: string, to: string) =>
+    call<Json>("DELETE", `/api/edges/${collection}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   agentTypes: () => call<{ agents: Json[]; permissions: { name: string; description: string }[] }>("GET", "/api/agent-types"),
   putAgentType: (name: string, patch: Json) => call<Json>("PUT", `/api/agent-types/${encodeURIComponent(name)}`, patch),
   // layered settings, credentials, agent users and tokens

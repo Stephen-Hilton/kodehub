@@ -61,6 +61,7 @@ pub fn api() -> Router<AppState> {
             patch(identity::patch_project).delete(identity::delete_project),
         )
         .route("/api/projects/{id}/open", post(identity::open_project))
+        .route("/api/projects/{id}/kickoff", post(identity::kickoff))
         .route(
             "/api/projects/{id}/shares",
             get(identity::shares).put(identity::put_share),
@@ -147,6 +148,7 @@ pub fn api() -> Router<AppState> {
             "/api/nodes/{collection}/{key}",
             get(graph::get_node_path).patch(graph::patch_node),
         )
+        .route("/api/design/nodes", post(graph::create_design_node))
         .route("/api/query", post(graph::query_nodes))
         .route("/api/traverse", post(graph::traverse))
         .route(

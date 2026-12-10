@@ -100,7 +100,7 @@ function CreateProject({ projects, onCancel, onCreated }: { projects: Json[]; on
         </div>
         {sharing === "org" && (orgs.length ? (
           <select className="input" value={org} onChange={(e) => setOrg(e.target.value)}>{orgs.map((o) => <option key={o._key} value={o._key}>{o.name}</option>)}</select>
-        ) : <span className="faint">You are not in an organization yet (create one in Settings).</span>)}
+        ) : <NewOrg onCreated={(o) => { setOrgs([o]); setOrg(o._key); }} />)}
         {sharing === "users" && (
           <div className="chips">{users.map((u) => (
             <label key={u.key} className="chip"><input type="checkbox" checked={shareUsers.includes(u.key)}
@@ -147,5 +147,19 @@ function Step({ n, title, hint }: { n?: number; title: string; hint: string }) {
       <span className="step-title">{n !== undefined && `${n} · `}{title}</span>
       <span className="step-hint">{hint}</span>
     </span>
+  );
+}
+
+/** No organization yet: create one in place (it used to point at a Settings form that did not exist). */
+function NewOrg({ onCreated }: { onCreated: (o: Json) => void }) {
+  const toast = useToast();
+  const [name, setName] = useState("");
+  return (
+    <div className="row">
+      <span className="faint">You are not in an organization yet.</span>
+      <input className="input" placeholder="New organization name" value={name} onChange={(e) => setName(e.target.value)} name="kh-org-name" autoComplete="off" data-testid="new-org-name" />
+      <button type="button" className="btn sm" disabled={!name.trim()} data-testid="new-org"
+        onClick={() => api.createOrg(name.trim()).then((o) => { toast("success", `Created ${name.trim()}`); onCreated(o); }).catch((e) => toast("error", e.message))}>Create</button>
+    </div>
   );
 }

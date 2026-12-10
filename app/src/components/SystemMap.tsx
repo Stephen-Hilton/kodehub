@@ -76,6 +76,17 @@ function style(): StylesheetJson {
         "min-zoomed-font-size": 6,
       },
     },
+    {
+      // use cases (UI review 2.4): pills beside the node they exercise
+      selector: "node.use_case",
+      style: {
+        shape: "round-rectangle", "corner-radius": "20px", width: (e: cytoscape.NodeSingular) => nodeWidth(String(e.data("label"))), height: 40,
+        "background-color": "#211a0c", "border-width": 1.6, "border-color": "#fbbf24", "border-style": "dashed", color: "#fde68a",
+        label: (e: cytoscape.NodeSingular) => `◎ ${e.data("label")}\n${e.data("sub")}`, "text-valign": "center", "text-halign": "center",
+        "font-size": 11.5, "line-height": 1.35, "text-max-width": "260px",
+      },
+    },
+    { selector: "node.use_case.uc-live", style: { "border-style": "solid", "border-color": "#2fbf8a", "background-color": "#0f2219", color: "#bbf7d0" } },
     { selector: "node.symbol.k-test", style: { height: 38, "font-size": 11, "background-color": "#0f1522", color: "#aab3c7" } },
     { selector: "node.symbol.k-class, node.symbol.k-enum, node.symbol.k-trait", style: { "corner-radius": "4px" } },
   ];
@@ -110,6 +121,12 @@ function style(): StylesheetJson {
     { selector: "edge.e-depends_on", style: { "line-style": "dashed", "line-color": "rgba(148,163,184,0.35)", "target-arrow-color": "rgba(148,163,184,0.55)" } },
     { selector: "edge.e-tested_with", style: { "line-style": "dotted", "line-color": "rgba(94,234,212,0.35)", "target-arrow-color": "rgba(94,234,212,0.55)" } },
     { selector: "edge.e-binds_to", style: { "line-color": "rgba(251,146,60,0.6)", "target-arrow-color": "rgba(251,146,60,0.8)", width: 2 } },
+    {
+      selector: "edge.e-interacts_with",
+      style: { width: 1.8, "line-color": "rgba(199,206,224,0.55)", "target-arrow-color": "rgba(199,206,224,0.8)", label: "data(label)", "font-size": 10,
+        color: "#c7cee0", "text-background-color": "#0b0f19", "text-background-opacity": 0.85, "text-background-padding": "2px", "text-rotation": "autorotate" },
+    },
+    { selector: "edge.e-exercises", style: { "line-style": "dotted", "line-color": "rgba(251,191,36,0.55)", "target-arrow-color": "rgba(251,191,36,0.8)" } },
     { selector: "edge.hl", style: { width: 2.2, opacity: 1 } },
   );
   return s;
@@ -132,6 +149,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   onCy?: (c: Core) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
   const fitZoom = useRef(1);
   // programmatic fits/pans must not drive semantic zoom (only the user's zooming does)
@@ -154,6 +172,8 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     const c = cytoscape({ container: ref.current, style: style(), wheelSensitivity: 0.25, minZoom: 0.12, maxZoom: 3, boxSelectionEnabled: false });
     cy.current = c;
     c.on("tap", "node", (e) => {
+      // control-click is a right-click (the Design menu), not a selection
+      if ((e.originalEvent as MouseEvent | undefined)?.ctrlKey) return;
       const id = e.target.id();
       onSelectRef.current(id, e.target.data("__node"));
     });
@@ -185,8 +205,42 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     return () => { ro.disconnect(); c.destroy(); };
   }, []);
 
+  // Pinch and ⌘/Ctrl-scroll anywhere over the map zoom the map, never the browser page. Over the
+  // canvas Cytoscape handles it; over the HTML laid on top (badges, labels, the grid) the event
+  // never reaches Cytoscape, so the browser used to zoom the whole page instead.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement;
+      if (ref.current?.contains(target)) return; // Cytoscape's own handler
+      const zoomGesture = e.ctrlKey || e.metaKey;
+      if (zoomGesture) e.preventDefault();
+      const c = cy.current;
+      const overMap = target === el || !!target.closest(".badge-layer, .map-grid");
+      if (!c || !overMap) return;
+      e.preventDefault();
+      const rect = (c.container() as HTMLElement).getBoundingClientRect();
+      // a pinch gives small deltas with ctrlKey set; a mouse wheel gives large ones
+      const factor = Math.pow(2, -e.deltaY * (zoomGesture ? 0.01 : 0.002));
+      c.zoom({ level: c.zoom() * factor, renderedPosition: { x: e.clientX - rect.left, y: e.clientY - rect.top } });
+    };
+    // Safari reports pinches as gesture events
+    const stop = (e: Event) => e.preventDefault();
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("gesturestart", stop);
+    el.addEventListener("gesturechange", stop);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("gesturestart", stop);
+      el.removeEventListener("gesturechange", stop);
+    };
+  }, []);
+
   const byId = useMemo(() => new Map((data?.nodes ?? []).map((n) => [n.id, n])), [data]);
-  const idsKey = useMemo(() => (data?.nodes ?? []).filter((n) => shownOnMap(n, showTests)).map((n) => n.id).sort().join("|") + `|t${showTests}`, [data, showTests]);
+  // nodes and edges: a new relationship drawn on the Design graph must reach Cytoscape too
+  const idsKey = useMemo(() => (data?.nodes ?? []).filter((n) => shownOnMap(n, showTests)).map((n) => n.id).sort().join("|")
+    + "#" + (data?.edges ?? []).map((e) => e.id).sort().join("|") + `|t${showTests}`, [data, showTests]);
 
   // (re)build elements when the node set changes; otherwise patch classes in place
   const lastIds = useRef("");
@@ -318,7 +372,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   };
 
   return (
-    <div className="map-wrap" data-testid="system-map">
+    <div className="map-wrap" data-testid="system-map" ref={wrapRef}>
       <div className="map-grid" />
       <div className="map-canvas" ref={ref} />
       <div className="map-toolbar">

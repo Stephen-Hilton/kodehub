@@ -1,7 +1,8 @@
 //! Apply a role's actions through the store (the agent never writes the graph itself).
 //!
-//! Humans approve only what is theirs: new contexts (and containers under
-//! `human_engagement = containers`) and every requirement change become pending approvals.
+//! Humans approve only what is theirs: a new context an agent plans and every requirement
+//! change become pending approvals. Anything else a human has not defined on the Design graph
+//! (containers, components, code) is the agents' to plan (UI review 1.2).
 
 use kodehub_core::model::{Kind, Language};
 use kodehub_store::proposals::ProposeVersion;
@@ -28,13 +29,6 @@ fn list<'a>(a: &'a Value, k: &str) -> Vec<&'a Value> {
 /// Apply every action; returns a report of what happened.
 pub async fn apply(ctx: &ApplyCtx<'_>, actions: &[Value]) -> Result<Value> {
     let mut report = json!({"applied": [], "approvals": [], "enqueued": [], "blocked": null});
-    let engagement = ctx
-        .store
-        .setting(ctx.project, "human_engagement")
-        .await?
-        .as_str()
-        .unwrap_or("contexts")
-        .to_string();
     let by = format!(
         "agent:{}:{}",
         ctx.agent_type,
@@ -52,17 +46,11 @@ pub async fn apply(ctx: &ApplyCtx<'_>, actions: &[Value]) -> Result<Value> {
             "create_nodes" => {
                 for n in list(a, "nodes") {
                     let level = n["level"].as_str().unwrap_or("component");
-                    let needs_human = engagement != "none"
-                        && (level == "context"
-                            || (level == "container" && engagement == "containers"));
+                    let needs_human = level == "context";
                     let mut n = n.clone();
                     n["planned_by"] = json!(by);
                     if needs_human {
-                        let kind = if level == "context" {
-                            "new_context"
-                        } else {
-                            "new_container"
-                        };
+                        let kind = "new_context";
                         let ap = ctx
                             .store
                             .request_approval(

@@ -1,8 +1,7 @@
 //! Human approvals and notifications (spec §4.5, §7.3, §14.2).
 //!
-//! Humans approve only what is theirs: requirement changes, new contexts (and new containers
-//! when `human_engagement = containers`), plans only under `human_engagement = plans`, and
-//! production. There is no approvals collection (docs/ontology.md): the thing awaiting a human
+//! Humans approve only what is theirs: requirement changes, new contexts an agent plans, plans
+//! only where the deployment asks for it (`agents.human_approves_plans`), and production. There is no approvals collection (docs/ontology.md): the thing awaiting a human
 //! carries the state —
 //!
 //! - a requirement change is a `requirement_versions` document in state `proposed` (a new

@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, localKey, type Json, type MapNode } from "../lib/api";
 import { relTime } from "../lib/health";
 import { X } from "./icons";
+import { AddRequirement } from "./DesignMenu";
 import { LIFECYCLE_LABEL, type BadgeKind } from "./NodeBadges";
 import { useToast } from "./Toasts";
 
@@ -85,11 +86,28 @@ function TestsBody({ node }: { node: MapNode }) {
   );
 }
 
-function RequirementsBody({ node, onOpenRequirement }: { node: MapNode; onOpenRequirement: (k: string) => void }) {
+/** The requirements on a node and inherited from above (UI review 3.2): the philosophy is not
+ *  printed here, only linked, and a requirement can be added in place. */
+function RequirementsBody({ node, onOpenRequirement, onChanged }: { node: MapNode; onOpenRequirement: (k: string) => void; onChanged?: () => void }) {
   const [c, setC] = useState<Json>(null);
-  useEffect(() => { api.cascade(node.id).then(setC).catch(() => setC({ requirements: [], chain: [] })); }, [node.id]);
+  const [mode, setMode] = useState<"list" | "add" | "philosophy">("list");
+  const load = () => api.cascade(node.id).then(setC).catch(() => setC({ requirements: [], chain: [] }));
+  useEffect(() => { load(); }, [node.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const rq = node.requirements;
   const levels: string[] = c?.chain ?? [];
+  if (mode === "add") {
+    return <AddRequirement inline node={node} x={0} y={0} onClose={() => setMode("list")}
+      onDone={() => { load(); onChanged?.(); setMode("list"); }} onOpenRequirement={onOpenRequirement} />;
+  }
+  if (mode === "philosophy") {
+    return (
+      <>
+        <div className="pop-head"><b>Philosophy</b><span className="faint">the tiebreaker when requirements pull apart</span></div>
+        <div className="pop-body philosophy-text" data-testid="philosophy-popup">{c?.philosophy || "No philosophy yet."}</div>
+        <div className="pop-foot"><button className="btn sm ghost-btn" onClick={() => setMode("list")}>← Requirements</button></div>
+      </>
+    );
+  }
   return (
     <>
       <div className="pop-head">
@@ -114,7 +132,11 @@ function RequirementsBody({ node, onOpenRequirement }: { node: MapNode; onOpenRe
             </div>
           );
         })}
-        {c?.philosophy && <div className="cascade-philosophy faint">Tiebreaker: {c.philosophy}</div>}
+      </div>
+      <div className="pop-foot">
+        {c?.philosophy && <button className="link-btn" onClick={() => setMode("philosophy")} data-testid="philosophy-link">Philosophy (used as tiebreaker)</button>}
+        <span className="spacer" />
+        <button className="btn sm primary" onClick={() => setMode("add")} data-testid="add-requirement-here">+ Add requirement</button>
       </div>
     </>
   );
@@ -181,13 +203,13 @@ function WorkBody({ node }: { node: MapNode }) {
   );
 }
 
-export function NodeOverlay({ node, kind, x, y, onClose, onOpenRequirement }: {
-  node: MapNode; kind: BadgeKind; x: number; y: number; onClose: () => void; onOpenRequirement: (k: string) => void;
+export function NodeOverlay({ node, kind, x, y, onClose, onOpenRequirement, onChanged }: {
+  node: MapNode; kind: BadgeKind; x: number; y: number; onClose: () => void; onOpenRequirement: (k: string) => void; onChanged?: () => void;
 }) {
   return (
     <Popover x={x} y={y} onClose={onClose} testid={`overlay-${kind}`}>
       {kind === "tests" && <TestsBody node={node} />}
-      {kind === "requirements" && <RequirementsBody node={node} onOpenRequirement={onOpenRequirement} />}
+      {kind === "requirements" && <RequirementsBody node={node} onOpenRequirement={onOpenRequirement} onChanged={onChanged} />}
       {kind === "lifecycle" && <LifecycleBody node={node} />}
       {kind === "work" && <WorkBody node={node} />}
     </Popover>

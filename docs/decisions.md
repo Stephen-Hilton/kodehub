@@ -4,6 +4,53 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-065 UI review of Dec 1, 2026: two graphs, fewer clicks, settings that explain themselves
+- **Context:** Stephen's review of the v0.1 build
+  (`docs/reviews/20261201-Kodehub UI Feedback Update Guide for Claude Code.md`). Where the guide
+  conflicts with the v0.1 spec, the guide wins (its own rule). This records the choices it left
+  open and the spec sections it overrides.
+- **Decision:**
+  - **Names.** The Map tab is now **Design** (`DESIGN_LABEL` in `app/src/App.tsx`): what we are
+    building, from contexts down to the code. Settings is now **Configuration**
+    (`CONFIGURATION_LABEL` in `app/src/screens/ConfigurationScreen.tsx`): how we are building
+    it. Each name is one constant, to change easily if Stephen prefers another (open question
+    in the guide §5).
+  - **Human engagement removed** (overrides spec §4.5, §11.2). The `human_engagement` setting
+    is gone from the registry, the UI and every reader. Anything a human has not defined on the
+    Design graph is the agents' to plan. Kept from the spec: a new context *an agent* proposes
+    still waits for a human (the guide keeps that rule unless Stephen says otherwise). A
+    context, container or component a *person* adds on the Design graph is placed at once.
+    Human approval of every plan (the v0.05 demo flow, used by the recorded demo tests) is now a
+    deployment switch, `[agents] human_approves_plans` in `config.toml`, not a project setting.
+  - **Kickoff off by default** (overrides spec §14.2). Creating a project starts no agents. A
+    person starts the build with **Start the build** on the Design graph
+    (`POST /api/projects/{id}/kickoff`, once per project; write access). The `kickoff` setting
+    still exists for anyone who wants the old behaviour; its default is now `false`.
+  - **Recorded backend** stays selectable, labelled "Recorded (demo and tests)", with help text
+    saying it calls no model and only replays a recording (verified in
+    `crates/kodehub-agents/src/backend/recorded.rs`).
+  - **Tabs folded into graphs** (overrides spec §8.4). Use cases are nodes on the Design graph,
+    drawn inside the first node they exercise (new edge `exercises`: use case → context,
+    container, component or code). Releases (project versions) and environments are nodes on
+    the Configuration graph; the Releases and Use cases tabs are gone. The status bar's Releases
+    button opens Configuration.
+  - **Design relationships.** "Connect to another node" draws an `interacts_with` edge (C4 or
+    code → C4 or code, optional `label`). It is design intent only: it changes no build, test or
+    coverage, so the API writes it directly (code edges still go through proposals). Existing
+    databases get the two new edge definitions added to the named graph at start-up.
+  - **Adding code and tests from the menu** queues a work item (coding / test author) with the
+    person's description; agents write code and tests, people never do directly.
+  - **Concurrency caps** are edited on each agent type node; the stored `agent_caps` shape is
+    unchanged. The **test cadence** is edited as rows (level, interval, unit), stored in the
+    same `test_cadence` shape (hours, `code: "on_landing"`); removing a row returns that level
+    to its default. The server now validates `test_cadence`.
+  - **Password-manager prompt.** Secrets are typed into a masked text field
+    (`-webkit-text-security`), never `type=password`, with distinct names and
+    `autocomplete="off"`, so browsers do not offer to save them as a sign-in password.
+- **Consequence:** Six tabs became four (Design, Requirements, Work, Configuration). The
+  `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
+  product exactly; this entry is the record of the difference.
+
 ## D-064 Releases, naming and GitHub sync (spec update, 2026-12-10)
 - **Context:** The three-tier spec settled wording and rules the code and docs did not yet reflect.
 - **Decision:** A *version* belongs to any node; a *release* belongs to a project. Release labels

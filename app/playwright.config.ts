@@ -11,7 +11,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(__dirname, "..");
 const home = path.join(repo, ".kode", "e2e");
 fs.mkdirSync(home, { recursive: true });
-fs.writeFileSync(path.join(home, "config.toml"), '[agents]\nbackend = "recorded"\n');
+// the doc 08 demo keeps a human approval of each plan (v0.1 default: agents proceed)
+fs.writeFileSync(path.join(home, "config.toml"), '[agents]\nbackend = "recorded"\nhuman_approves_plans = true\n');
 const db = process.env.KODEHUB_E2E_DB ?? `kodehub_e2e_${Date.now()}`;
 process.env.KODEHUB_E2E_DB = db;
 const SERVER_PORT = 7989;

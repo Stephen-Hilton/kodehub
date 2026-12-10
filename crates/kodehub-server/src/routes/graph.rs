@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::extract::{Path, Query, State};
+use axum::Extension;
 use axum::Json;
 use kodehub_core::sig::parse_signature;
+use kodehub_store::identity::Principal;
 use kodehub_store::key_of;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -113,6 +115,68 @@ pub async fn patch_node(
         json!({"id": format!("{c}/{k}"), "change": "updated"}),
     );
     Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct DesignNode {
+    /// context, container or component
+    pub level: String,
+    pub name: String,
+    /// The parent node id; a context's parent is the project.
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// A person adds a node to the Design graph (UI review 3.1): planned, placed at once (a human
+/// defined it, so no approval). Code is never created here; agents write it.
+pub async fn create_design_node(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Json(b): Json<DesignNode>,
+) -> ApiResult<Value> {
+    if !who.is_human() {
+        return Err(ApiError::bad_request(
+            "only a person adds Design graph nodes",
+        ));
+    }
+    let expected_parent = match b.level.as_str() {
+        "context" => None,
+        "container" => Some("contexts/"),
+        "component" => Some("containers/"),
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "cannot add a `{other}` node here (code is written by agents)"
+            )))
+        }
+    };
+    let parent = b.parent.as_deref().filter(|p| !p.starts_with("projects/"));
+    if let Some(prefix) = expected_parent {
+        let ok = parent
+            .map(|p| key_of_coll(p) == prefix.trim_end_matches('/'))
+            .unwrap_or(false);
+        if !ok {
+            return Err(ApiError::bad_request(format!(
+                "a {} goes inside a {}",
+                b.level,
+                prefix.trim_end_matches("s/")
+            )));
+        }
+    }
+    let id = s
+        .store
+        .create_planned_node(&json!({
+            "level": b.level, "name": b.name.trim(), "parent": parent,
+            "description": b.description, "planned_by": who.id(),
+        }))
+        .await?;
+    s.events
+        .emit("node.changed", json!({"id": id, "change": "created"}));
+    Ok(Json(json!({"id": id})))
+}
+
+fn key_of_coll(id: &str) -> &str {
+    id.split_once('/').map(|x| x.0).unwrap_or("")
 }
 
 #[derive(Deserialize)]
@@ -408,6 +472,35 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         ids.insert(id);
         nodes.push(r);
     }
+    // use cases sit beside the first node they exercise (UI review 2.4)
+    if live {
+        let ucs = store
+            .aql(
+                "FOR u IN @@use_cases SORT u.created_at
+                   LET on = (FOR e IN @@exercises FILTER e._from == u._id RETURN e._to)
+                   RETURN {id: u._id, key: u._key, name: u.name, description: u.description,
+                           state: u.state, on: on}",
+                json!({}),
+            )
+            .await?;
+        for u in ucs {
+            let id = u["id"].as_str().unwrap_or_default().to_string();
+            let parent = u["on"]
+                .as_array()
+                .and_then(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .find(|p| ids.contains(*p))
+                })
+                .map(str::to_string);
+            nodes.push(json!({
+                "id": id, "key": u["key"], "level": "use_case", "label": u["name"],
+                "parent": parent, "kind": "use_case", "description": u["description"],
+                "use_case_state": u["state"], "health": "uncovered", "tests": 0,
+            }));
+            ids.insert(id);
+        }
+    }
     let mut out_edges = Vec::new();
     for coll in [
         "calls",
@@ -415,10 +508,12 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         "member_of",
         "tested_with",
         "binds_to",
+        "interacts_with",
+        "exercises",
     ] {
         let es = store
             .aql(
-                "FOR e IN @@c RETURN {id: e._id, source: e._from, target: e._to, kind: @c2}",
+                "FOR e IN @@c RETURN {id: e._id, source: e._from, target: e._to, kind: @c2, label: e.label}",
                 json!({"@c": coll, "c2": coll}),
             )
             .await?;

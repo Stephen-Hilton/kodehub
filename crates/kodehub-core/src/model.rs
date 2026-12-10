@@ -200,6 +200,8 @@ pub const EDGE_COLLECTIONS: &[&str] = &[
     "applies_to",
     "verified_by",
     "relates_to",
+    "interacts_with",
+    "exercises",
     "has_message",
     "authored",
     "refers_to",
@@ -291,6 +293,13 @@ pub fn edge_definitions() -> Vec<(&'static str, Vec<&'static str>, Vec<&'static 
             vec!["tests"],
         ),
         ("relates_to", vec!["use_cases"], vec!["requirements"]),
+        // design-level relationships a human draws on the Design graph (UI review 3.1)
+        (
+            "interacts_with",
+            cat(&[C4, &["code"]]),
+            cat(&[C4, &["code"]]),
+        ),
+        ("exercises", vec!["use_cases"], cat(&[C4, &["code"]])),
         ("has_message", vec!["agent_chats"], vec!["agent_chat_msgs"]),
         (
             "authored",

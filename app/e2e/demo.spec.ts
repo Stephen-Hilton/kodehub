@@ -18,9 +18,8 @@ test.describe.configure({ mode: "serial" });
 test("doc 08 demo, entirely in the desktop UI", async ({ page, request }) => {
   // 0. seed the project (setup, as a fresh install would ship it)
   const headers = await signIn(page, request);
-  // the doc 08 demo keeps a human approval of each plan (v0.1 default: agents proceed)
-  const projects = await (await request.get("/api/projects", { headers })).json();
-  await request.put(`/api/scopes/project:${projects[0].id}/settings/human_engagement`, { headers, data: { value: "plans" } });
+  // the doc 08 demo keeps a human approval of each plan: `human_approves_plans` in the e2e
+  // config.toml (playwright.config.ts)
   const seeded = await request.post("/api/seed", { headers, data: { path: path.join(repo, "examples/auth-poc") } });
   expect(seeded.ok()).toBeTruthy();
 
@@ -153,15 +152,29 @@ test("doc 08 demo, entirely in the desktop UI", async ({ page, request }) => {
 
   // 9. open a named project version (the release), deploy it to dev and promote it to test:
   // the first deployment beyond dev freezes it
-  await page.getByTestId("tab-releases").click();
+  // releases are nodes on the Configuration graph; each opens an overlay next to it
+  const openCfg = async (name: string) => {
+    await page.locator(".config-index button", { hasText: new RegExp(`^${name}$`) }).first().focus();
+    await page.keyboard.press("Enter");
+  };
+  await page.getByTestId("tab-configuration").click();
+  await openCfg("Releases");
   await page.getByTestId("release-name").fill("demo-1");
   await page.getByTestId("cut-release").click();
   await expect(page.getByTestId("release-state-demo-1")).toHaveText("open");
+  await page.keyboard.press("Escape");
+  await openCfg("demo-1");
   await page.getByTestId("deploy-demo-1").click();
+  await page.keyboard.press("Escape");
+  await openCfg("DEV");
   await expect(page.getByTestId("env-dev-release")).toHaveText("demo-1", { timeout: 60_000 });
+  await page.keyboard.press("Escape");
+  await openCfg("TEST");
   await page.getByTestId("promote-test").click();
   await expect(page.getByTestId("env-test-release")).toHaveText("demo-1", { timeout: 120_000 });
   await expect(page.getByTestId("gate-report")).toContainText("passed");
+  await page.keyboard.press("Escape");
+  await openCfg("demo-1");
   await expect(page.getByTestId("release-state-demo-1")).toHaveText("frozen");
   await shot(page, "06-release-promoted");
   await page.getByTestId("tab-map").click();

@@ -17,8 +17,14 @@ export function depthForZoom(zoom: number): number {
   return 4;
 }
 
-/** A node is visible if its level is within `depth`, or its parent is visible and expanded. */
+/** A node is visible if its level is within `depth`, or its parent is visible and expanded.
+ *  A use case shows wherever the children of the node it exercises show. */
 export function isVisible(n: MapNode, byId: Map<string, MapNode>, depth: number, expanded: Set<string>): boolean {
+  if (n.level === "use_case") {
+    const p = n.parent ? byId.get(n.parent) : undefined;
+    if (!p) return true;
+    return isVisible(p, byId, depth, expanded) && (levelIndex(p.level) + 1 < depth || expanded.has(p.id));
+  }
   if (levelIndex(n.level) < depth) return true;
   const p = n.parent ? byId.get(n.parent) : undefined;
   if (!p) return false;
@@ -60,6 +66,7 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
       n.ghost ? "ghost" : "",
       n.proposed_in?.length ? "proposed" : "",
       n.changed_since ? "changed" : "",
+      n.level === "use_case" ? `uc-${n.use_case_state ?? "draft"}` : "",
       opts.highlight ? (opts.highlight.has(n.id) ? "hl" : "dim") : "",
       opts.selected === n.id ? "sel" : "",
     ]
@@ -77,7 +84,8 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
         kind: n.kind ?? n.level,
         language: n.language ?? "",
         kids,
-        sub: n.level === "symbol" ? `${n.kind ?? ""}${n.language ? " · " + (n.language === "rust" ? "rs" : "py") : ""}` : `${kids} inside`,
+        sub: n.level === "symbol" ? `${n.kind ?? ""}${n.language ? " · " + (n.language === "rust" ? "rs" : "py") : ""}`
+          : n.level === "use_case" ? `use case · ${n.use_case_state ?? "draft"}` : `${kids} inside`,
       },
       classes,
     });
@@ -85,9 +93,11 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
   for (const e of data.edges) {
     if (!ids.has(e.source) || !ids.has(e.target)) continue;
     if (e.kind === "member_of") continue; // shown by nesting/naming
+    // a use case is drawn inside the first node it exercises: that edge is the nesting itself
+    if (e.kind === "exercises" && nodes.find((n) => n.id === e.source)?.parent === e.target) continue;
     els.push({
       group: "edges",
-      data: { id: e.id, source: e.source, target: e.target, kind: e.kind },
+      data: { id: e.id, source: e.source, target: e.target, kind: e.kind, label: e.label ?? "" },
       classes: `e-${e.kind}` + (opts.highlight ? (opts.highlight.has(e.source) && opts.highlight.has(e.target) ? " hl" : " dim") : ""),
     });
   }
@@ -170,18 +180,33 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6): 
     };
   };
 
+  // leaves side by side in one row (use cases)
+  const rowBox = (items: MapNode[]): Box => {
+    const sorted = [...items].sort((a, b) => a.label.localeCompare(b.label));
+    const ws = sorted.map((i) => nodeWidth(i.label));
+    return {
+      w: ws.reduce((a, b) => a + b, 0) + COL_GAP * (sorted.length - 1), h: ROW,
+      place: (x, y) => { let cx = x; sorted.forEach((it, i) => { out.set(it.id, { x: cx + ws[i] / 2, y: y + ROW / 2 }); cx += ws[i] + COL_GAP; }); },
+    };
+  };
+
   const PAD = 34;
   const boxFor = (n: MapNode): Box => {
     const kids = children.get(n.id) ?? [];
     if (kids.length === 0) {
-      return { w: n.level === "symbol" ? nodeWidth(n.label) : 160, h: ROW, place: (x, y) => out.set(n.id, { x: x + (n.level === "symbol" ? nodeWidth(n.label) : 160) / 2, y: y + ROW / 2 }) };
+      const lw = n.level === "symbol" || n.level === "use_case" ? nodeWidth(n.label) : 160;
+      return { w: lw, h: ROW, place: (x, y) => out.set(n.id, { x: x + lw / 2, y: y + ROW / 2 }) };
     }
     const leaves = kids.filter((k) => k.level === "symbol");
-    const compounds = kids.filter((k) => k.level !== "symbol");
+    const useCases = kids.filter((k) => k.level === "use_case");
+    const compounds = kids.filter((k) => k.level !== "symbol" && k.level !== "use_case");
     const parts: Box[] = [];
+    const gaps: number[] = [];
+    // use cases first, in a row along the top of the box they exercise
+    if (useCases.length) { parts.push(rowBox(useCases)); gaps.push(ROW * 0.4); }
     // one band per language (Rust above Python) so each reads as its own call graph
     const langs = [...new Set(leaves.map((l) => l.language ?? ""))].sort((a, b) => (a === "rust" ? -1 : b === "rust" ? 1 : a.localeCompare(b)));
-    for (const lang of langs) parts.push(leafBox(leaves.filter((l) => (l.language ?? "") === lang)));
+    langs.forEach((lang, i) => { parts.push(leafBox(leaves.filter((l) => (l.language ?? "") === lang))); gaps.push(i < langs.length - 1 ? ROW * 0.4 : BOX_GAP); });
     // order compounds: those with more outgoing cross edges first (callers left)
     const score = (c: MapNode) => {
       const inside = new Set<string>();
@@ -216,16 +241,15 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6): 
         },
       });
     }
-    const leafBands = langs.length - 1;
     const w = Math.max(...parts.map((p) => p.w)) + PAD * 2;
-    const h = parts.reduce((a, p) => a + p.h, 0) + parts.map((_, i) => (i < leafBands ? ROW * 0.4 : BOX_GAP)).slice(0, -1).reduce((a, b) => a + b, 0) + PAD * 2;
+    const h = parts.reduce((a, p) => a + p.h, 0) + gaps.slice(0, parts.length - 1).reduce((a, b) => a + b, 0) + PAD * 2;
     return {
       w, h,
       place: (x, y) => {
         let cy = y + PAD;
         parts.forEach((p, i) => {
           p.place(x + PAD + (w - PAD * 2 - p.w) / 2, cy);
-          cy += p.h + (i < leafBands ? ROW * 0.4 : BOX_GAP);
+          cy += p.h + (gaps[i] ?? BOX_GAP);
         });
       },
     };
@@ -234,7 +258,13 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6): 
   let x = 0;
   const rootBoxes = roots.sort((a, b) => levelIndex(a.level) - levelIndex(b.level) || a.label.localeCompare(b.label));
   const loose = rootBoxes.filter((r) => r.level === "symbol");
-  for (const r of rootBoxes.filter((r) => r.level !== "symbol")) {
+  const looseUseCases = rootBoxes.filter((r) => r.level === "use_case");
+  if (looseUseCases.length) {
+    // use cases not attached to any node: a row above the contexts
+    const b = rowBox(looseUseCases);
+    b.place(0, -ROW * 2);
+  }
+  for (const r of rootBoxes.filter((r) => r.level !== "symbol" && r.level !== "use_case")) {
     const b = boxFor(r);
     b.place(x, 0);
     x += b.w + BOX_GAP * 1.5;

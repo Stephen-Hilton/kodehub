@@ -83,14 +83,6 @@ pub fn registry() -> Vec<SettingDef> {
             description: "Human hard limit on agents of any type (null = no limit).",
         },
         SettingDef {
-            key: "human_engagement",
-            default: || json!("contexts"),
-            per_actor: false,
-            description: "What needs human approval: `contexts` (new contexts and requirement \
-                          changes), `containers` (also new containers), `plans` (also every \
-                          changeset plan, the v0.05 flow), or `none`.",
-        },
-        SettingDef {
             key: "overlap_absorb_threshold",
             default: || json!(0.6),
             per_actor: false,
@@ -156,9 +148,9 @@ pub fn registry() -> Vec<SettingDef> {
         },
         SettingDef {
             key: "kickoff",
-            default: || json!(true),
+            default: || json!(false),
             per_actor: false,
-            description: "Creating a project enqueues the kickoff chain (architect → planning → tests → code).",
+            description: "Creating a project starts the kickoff chain at once (architect → planning → tests → code). Off by default: you start the build yourself.",
         },
         SettingDef {
             key: "use_case_check",
@@ -457,10 +449,6 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             Some(x) if (0.0..=100.0).contains(&x) => Ok(()),
             _ => bad("must be a percentage"),
         },
-        "human_engagement" => match v.as_str() {
-            Some("contexts" | "containers" | "plans" | "none") => Ok(()),
-            _ => bad("must be contexts, containers, plans or none"),
-        },
         "agent_backend" => match v.as_str() {
             Some("claude_code" | "api" | "recorded") => Ok(()),
             _ => bad("must be claude_code, api or recorded"),
@@ -469,6 +457,32 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             Some(m) if m.values().all(|x| x.as_u64().is_some()) => Ok(()),
             _ => bad("must map agent types to non-negative integers"),
         },
+        "test_cadence" => {
+            const LEVELS: &[&str] = &[
+                "code",
+                "component_hours",
+                "container_hours",
+                "context_hours",
+                "project_hours",
+            ];
+            let Some(m) = v.as_object() else {
+                return bad("must map levels to intervals in hours");
+            };
+            for (k, x) in m {
+                if !LEVELS.contains(&k.as_str()) {
+                    return bad(&format!("unknown level `{k}`"));
+                }
+                let ok = if k == "code" {
+                    x == "on_landing" || x.as_f64().is_some_and(|h| h > 0.0)
+                } else {
+                    x.as_f64().is_some_and(|h| h > 0.0)
+                };
+                if !ok {
+                    return bad(&format!("`{k}` must be a positive number of hours"));
+                }
+            }
+            Ok(())
+        }
         "environments" => match v.as_array() {
             Some(a) if !a.is_empty() && a.iter().all(|e| e["name"].is_string()) => Ok(()),
             _ => bad("must be a non-empty list of {name, max_releases}"),
@@ -494,7 +508,16 @@ mod tests {
         assert!(validate_value("retry_limit", &json!(1)).is_ok());
         assert!(validate_value("retry_limit", &json!(-1)).is_err());
         assert!(validate_value("overlap_absorb_threshold", &json!(1.5)).is_err());
-        assert!(validate_value("human_engagement", &json!("all")).is_err());
+        assert!(validate_value("agent_backend", &json!("all")).is_err());
+        assert!(definition("human_engagement").is_none());
+        assert!(validate_value(
+            "test_cadence",
+            &json!({"code": "on_landing", "context_hours": 0.5})
+        )
+        .is_ok());
+        assert!(validate_value("test_cadence", &json!({"context_hours": 0})).is_err());
+        assert!(validate_value("test_cadence", &json!({"weekly": 1})).is_err());
+        assert_eq!((definition("kickoff").unwrap().default)(), json!(false));
     }
 
     #[test]
