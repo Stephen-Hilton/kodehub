@@ -379,7 +379,7 @@ A separate Git export container exports a project's live versions as ordinary fi
 
 A Git credential, such as an access token, is a layered setting like model credentials in section 12, set at user, organization or project level, and it is what authorizes both cloning private repositories and pushing. Without it, only public repositories can be imported and Git export is unavailable.
 
-Kodehub is the source of truth and the Git repository is a backup and mirror. Humans who want to edit code by hand belong in Git and GitHub, not in Kodehub. Changes made directly in Git after import are not merged back, and reverse sync is left out for now, to be built later if needed.
+Kodehub is the source of truth and the Git repository is a backup and mirror. Humans who want to edit code by hand belong in Git and GitHub, not in Kodehub. Bidirectional GitHub sync is now in scope: changes made in Git are pulled back in, and Kodehub pushes releases and timer commits as set by the user (see the three-tier spec, section 4.2).
 
 ## 13A. Authentication and external agent identity
 
@@ -510,7 +510,7 @@ Each project has an ordered list of environments. The default is DEV â†’ TEST â†
 - Resolved: retry limit, caps, cadence and test budget are layered settings (see section 11), with conservative application defaults and a sysadmin agent tuning compute-dependent values.
 - Resolved: S3-compatible storage behind a storage service container with three modes (see 3.4).
 - Resolved: pluggable credentials (API keys and subscription tokens) with per-project metering and graceful stop at budget (see section 12). Author to verify provider terms for subscription tokens.
-- Resolved: Git import and Git export containers, both high priority, with Kodehub as the source of truth, one-time import only, and reverse sync deferred (see section 13).
+- Resolved: Git import and Git export containers, both high priority, with Kodehub as the source of truth, with bidirectional GitHub sync now in scope (see section 13).
 
 - Resolved: changesets group candidate versions so that they build, test and promote together (see 5.8).
 - Resolved: blind review is kept as a review agent, gated by the project setting `blind_review`, which is on by default (see 5.6).
@@ -518,4 +518,4 @@ Each project has an ordered list of environments. The default is DEV â†’ TEST â†
 - Resolved: releases are sets of `supports` edges to versions at every C4 level. A release picks its versions by a selection rule (newest, stable, as of a time, explicit). It is open in DEV and immutable once cut. Releases can be cloned at their own environment or lower, and bugs found after DEV are fixed through patch-release clones at the same environment. A release is in one environment at a time, and PRE-PROD and PROD hold one release each (see section 16).
 - Resolved: there is no migration from v0.05 data. The seed project is re-created in the new model.
 
-Still open, to decide during the first build and record in the repository: whether components also get a test author agent at creation; and, later, re-import and reverse sync from Git.
+Still open, to decide during the first build and record in the repository: whether components also get a test author agent at creation; and the design detail of applying pulled Git changes when the graph is ahead.

@@ -10,7 +10,8 @@ The current target is **v0.1**, layered on top of the working v0.05 pilot.
 
 1. `docs/Kodehub v0.1 Requirements Layered Spec for Claude Code.md` — **the governing spec.**
    Where any other document conflicts with it, the spec wins. Where it is silent, keep existing
-   behaviour.
+   behaviour. For the data model, `docs/ontology.md` is authoritative (D-055 to D-063), and
+   `docs/Claude Code prompt versioned releases model.md` describes the releases work.
 2. `docs/09-v0.1-audit-and-plan.md` — the audit of v0.05 against the spec and the step plan,
    with acceptance criteria. **Work from this.** (Written in rollout step 1.)
 3. `docs/decisions.md` — every build-time decision, newest first.
@@ -34,18 +35,22 @@ The current target is **v0.1**, layered on top of the working v0.05 pilot.
 
 ## Hard rules (invariants — enforce in code, test in code)
 
-1. Every node (code, component, container, context) has **at most one stable version**: one
-   version edge with `validFrom` set and `validTo` empty, none while only planned. A node's version
-   validity intervals never overlap. Release membership is separate (`supports` edges).
+1. Code, components, containers, contexts and tests are **stable identity nodes** with many
+   **immutable versions** (`has_version`). Identity nodes carry presentation and lifecycle only.
+   A **release** (collection `project_versions` in the code today, being renamed `releases`) is the project-level
+   snapshot: a tree of exact node versions, reached by one walk down from its root. Which version
+   of a node belongs to a release is decided by that tree, never by validity timestamps or
+   per-object release edges. There is one stream and no branches.
 2. Version nodes are **immutable**. A change always creates a new version node. Build artifacts
    live in their own nodes keyed by `closure_hash`, never on the version.
 3. A version's `content_hash` is deterministic: same canonical content → same hash, on any machine.
-4. Releases are **immutable** once cut (first promoted out of DEV). A fix after DEV is a patch
-   release (a clone at the same environment), never an edit of a cut release.
-5. A release is in **at most one** environment at a time, and is cloned only into its own
-   environment or a lower one. PRE-PROD and PROD (any environment with
-   `max_releases = 1`) hold **at most one** release.
-6. A changeset promotes **all or nothing**, and cannot promote if it introduces orphan code, fails
+4. Releases are **frozen** (immutable) once first deployed beyond the lowest environment. A fix
+   after that is a new release (a hotfix `based_on` the frozen one), never an edit of a frozen
+   release. Release labels follow semantic versioning (major.minor.patch) and every release
+   carries a `root_hash`.
+5. Promotion is by deployments of a release into an environment. PRE-PROD and PROD (any
+   environment with `max_releases = 1`) hold **at most one** running release.
+6. A work item's proposal is accepted **all or nothing**, and cannot promote if it introduces orphan code, fails
    any affected formal test, or — when the project's `blind_review` setting is on (the default) —
    lacks a passing blind review.
 7. No LLM call happens while a test runs. Test, build and import containers are deterministic.
@@ -80,5 +85,10 @@ The current target is **v0.1**, layered on top of the working v0.05 pilot.
 ## Non-goals for v0.1
 
 Cloud deployment beyond a single cluster, code-editing comparable to an IDE, decomposing languages
-other than Rust and Python (others import as opaque modules), Git reverse sync and re-import,
-performance at large scale.
+other than Rust and Python (others import as opaque modules), performance at large scale.
+
+Bidirectional GitHub sync is **in scope** for the next phase (it was a v0.1 non-goal). The rule:
+the user picks the granularity (default every release, only when the whole release is complete
+and all tests and use cases pass; finer: context or container complete; below that a timer in
+15-minute steps, minimum 15). One sync is one Git commit. Do not build it before the releases
+work is done.

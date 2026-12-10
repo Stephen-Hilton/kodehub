@@ -4,6 +4,20 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-064 Releases, naming and GitHub sync (spec update, 2026-12-10)
+- **Context:** The three-tier spec settled wording and rules the code and docs did not yet reflect.
+- **Decision:** A *version* belongs to any node; a *release* belongs to a project. Release labels
+  follow semantic versioning (major.minor.patch required, optional pre-release, build metadata
+  ignored for ordering) and every release has a `root_hash`. Platforms are build targets of one
+  release. One stream, no branches. Bidirectional GitHub sync is in scope, pushed per the
+  user-chosen granularity (default every complete release; timer minimum 15 minutes).
+  `project_versions` is to be renamed `releases` (see `docs/Claude Code prompt versioned releases model.md`).
+- **Consequence:** `CLAUDE.md` hard rules 1, 4, 5, 6 and the non-goals were updated. Remaining
+  leftovers in code (the word "changeset" in agent prompts, UI strings and engine names) are to be
+  cleaned up with the rename.
+
+---
+
 ## D-063 Choices made while porting the code to the ontology
 - **Context:** Porting the server, agents, CLI and UI to the v2 ontology (D-055 to D-062)
   raised questions the ontology leaves open.

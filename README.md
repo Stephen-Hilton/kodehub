@@ -11,10 +11,10 @@ Code.md`; the build plan is `docs/09-v0.1-audit-and-plan.md`; every decision is 
 crates/
   kodehub-core       model, canonical JSON + BLAKE3 hashing, closures, signatures, tool catalog
   kodehub-store      ArangoDB store: identity, layered settings, credentials, SCD versions,
-                     changesets, releases, work queue (claim and lease), schedules, intents, audit
+                     proposals, releases, work queue (claim and lease), schedules, intents, audit
   kodehub-render     graph → deterministic Rust crate / Python package (+ PyO3 extension)
   kodehub-runner     build cache, test bundles, container jobs (Kubernetes Jobs or local)
-  kodehub-agents     changeset engine, agent types and actions, backends (Claude Code, API,
+  kodehub-agents     proposal engine, agent types and actions, backends (Claude Code, API,
                      recorded, container), environment gates
   kodehub-server     API + orchestrator + agent dispatcher + remote MCP (OAuth) + the UI
   kodehub-scheduler  thin scheduler container (timers and triggers)
@@ -87,11 +87,11 @@ contexts and production).
 1. Everything is green (Requirements → **Tests**).
 2. Click **+ Edge case** on *R1 — Generic failure* and add "A locked account must also return
    `invalid_credentials`".
-3. R1 and everything beneath it turns amber. The orchestrator opens a changeset, and ghost nodes
+3. R1 and everything beneath it turns amber. The orchestrator opens a work item with a proposal, and ghost nodes
    show the plan.
 4. **Approve plan.** The tester writes a test from the requirement and the coder changes `User`
    and `verify_credentials`. The **blind** reviewer flags the timing side channel, the coder
-   fixes it, and a Decision is recorded. Tests pass, the changeset merges, and the map goes green.
+   fixes it, and a Decision is recorded. Tests pass, the proposal is accepted, and the map goes green.
 5. Search `verify_credentials` and **Run now** with a locked user: `invalid_credentials`, from
    the cache.
 6. Open **Releases**, create a release and promote it to `test`.
