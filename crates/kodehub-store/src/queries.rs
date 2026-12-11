@@ -1,9 +1,9 @@
 //! Traceability queries (doc 02, docs/ontology.md): coverage, orphans, impact, duplicates and
-//! per-node health, always for one project version (default: the current one).
+//! per-node health, always for one release (default: the current one).
 //!
-//! Everything is computed from one [`View`]: the project version's tree, its code graph, the
+//! Everything is computed from one [`View`]: the release's tree, its code graph, the
 //! requirement links (`applies_to`, `verified_by`) and the latest formal test results at each
-//! test's closure hash in that project version.
+//! test's closure hash in that release.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -61,7 +61,7 @@ pub struct Coverage {
     pub summary: BTreeMap<String, usize>,
 }
 
-/// The latest formal result of one test at its closure hash in a project version.
+/// The latest formal result of one test at its closure hash in a release.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TestState {
     pub status: String,
@@ -113,7 +113,7 @@ fn is_leaf(id: &str) -> bool {
     id.starts_with("code/") || id.starts_with("tests/")
 }
 
-/// One project version, loaded for traceability.
+/// One release, loaded for traceability.
 #[derive(Debug, Clone)]
 pub struct View {
     pub pv: String,
@@ -265,11 +265,11 @@ impl Store {
             .collect())
     }
 
-    /// Load a project version (`None` = current) for traceability.
+    /// Load a release (`None` = current) for traceability.
     pub async fn view(&self, pv: Option<&str>) -> Result<View> {
         let pv = match pv {
-            Some(v) => self.pv_id(v)?,
-            None => self.current_version().await?,
+            Some(v) => self.release_id(v)?,
+            None => self.current_release().await?,
         };
         let tree = self.tree(Some(&pv)).await?;
         let g = self.load_code_graph_at(Some(&pv)).await?;
@@ -418,7 +418,7 @@ impl Store {
         })
     }
 
-    /// Code and tests in the current project version that no requirement reaches.
+    /// Code and tests in the current release that no requirement reaches.
     pub async fn orphans(&self) -> Result<Vec<Value>> {
         let v = self.view(None).await?;
         Ok(orphans_of(&v))
@@ -507,7 +507,7 @@ impl Store {
         }))
     }
 
-    /// Exact duplicates: code whose versions in the current project version share a content
+    /// Exact duplicates: code whose versions in the current release share a content
     /// hash.
     pub async fn duplicates(&self) -> Result<Vec<Value>> {
         let v = self.view(None).await?;
@@ -582,7 +582,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Health of every node in the current project version, for colouring:
+    /// Health of every node in the current release, for colouring:
     /// fail > at_risk > pass; uncovered (no tests beneath); orphan (no requirement reaches it).
     pub async fn node_health(&self) -> Result<BTreeMap<String, Value>> {
         let v = self.view(None).await?;

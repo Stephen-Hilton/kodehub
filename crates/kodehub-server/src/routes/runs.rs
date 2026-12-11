@@ -73,7 +73,7 @@ pub struct RunBody {
 }
 
 /// The code graph an environment runs: the lowest environment (dev) = the current project
-/// version; others = the project version most recently deployed there.
+/// version; others = the release most recently deployed there.
 pub async fn graph_for_env(
     s: &AppState,
     env: &str,
@@ -84,14 +84,11 @@ pub async fn graph_for_env(
     }
     match s.store.current_deployments(env).await?.first() {
         Some(d) => {
-            let pv = d["project_version"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            let pv = d["release"].as_str().unwrap_or_default().to_string();
             Ok((s.store.load_code_graph_at(Some(&pv)).await?, Some(pv)))
         }
         None => Err(ApiError::bad_request(format!(
-            "nothing runs in `{env}` yet — deploy a project version first"
+            "nothing runs in `{env}` yet — deploy a release first"
         ))),
     }
 }
@@ -99,7 +96,7 @@ pub async fn graph_for_env(
 pub async fn run_now(State(s): State<AppState>, Json(b): Json<RunBody>) -> ApiResult<Value> {
     let env = b.environment.unwrap_or_else(|| "dev".into());
     let key = crate::routes::graph::resolve_symbol(&s, &b.symbol).await?;
-    let (g, project_version) = graph_for_env(&s, &env).await?;
+    let (g, release) = graph_for_env(&s, &env).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<kodehub_runner::OutputLine>();
     let ev = s.events.clone();
     let token = b.token.clone();
@@ -124,7 +121,7 @@ pub async fn run_now(State(s): State<AppState>, Json(b): Json<RunBody>) -> ApiRe
                 symbol: key.clone(),
                 args,
                 environment: env.clone(),
-                project_version,
+                release,
             },
             Some(tx),
         )

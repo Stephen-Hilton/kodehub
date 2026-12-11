@@ -280,24 +280,26 @@ pub fn api() -> Router<AppState> {
         .route("/api/tests/results", get(runs::test_results))
         .route("/api/run", post(runs::run_now))
         .route("/api/runs", get(runs::list_runs))
-        // project versions are the releases; deployments carry them into environments
+        // releases are project-level snapshots; deployments carry them into environments
         .route(
-            "/api/project-versions",
-            get(deploy::list_versions).post(deploy::create_version),
+            "/api/releases",
+            get(deploy::list_releases).post(deploy::create_release),
         )
-        .route("/api/project-versions/bisect", post(deploy::bisect))
-        .route("/api/project-versions/{key}", get(deploy::get_version))
+        .route("/api/releases/bisect", post(deploy::bisect))
         .route(
-            "/api/project-versions/{key}/freeze",
-            post(deploy::freeze_version),
+            "/api/releases/{key}",
+            get(deploy::get_release).patch(deploy::patch_release),
         )
+        .route("/api/releases/{key}/verify", get(deploy::verify_release))
+        .route("/api/releases/{key}/freeze", post(deploy::freeze_release))
+        .route("/api/releases/{key}/current", post(deploy::make_current))
+        .route("/api/releases/{key}/hotfix", post(deploy::hotfix))
+        .route("/api/releases/{key}/trace", get(deploy::trace))
+        .route("/api/releases/{a}/diff/{b}", get(deploy::diff))
         .route(
-            "/api/project-versions/{key}/current",
-            post(deploy::make_current),
+            "/api/build-targets",
+            get(deploy::get_build_targets).put(deploy::put_build_targets),
         )
-        .route("/api/project-versions/{key}/hotfix", post(deploy::hotfix))
-        .route("/api/project-versions/{key}/trace", get(deploy::trace))
-        .route("/api/project-versions/{a}/diff/{b}", get(deploy::diff))
         .route("/api/environments", get(deploy::environments))
         .route("/api/environments/{env}/rollback", post(deploy::rollback))
         .route(

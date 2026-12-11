@@ -85,17 +85,17 @@ async fn propose_body(s: &Store, wi: &str, symbol: &str, prefix: &str, by: &str)
 }
 
 #[tokio::test]
-async fn proposals_are_accepted_all_or_nothing_into_the_project_version() {
+async fn proposals_are_accepted_all_or_nothing_into_the_release() {
     let s = temp_store("o4prop").await.unwrap();
     import_dir(&s, &seed_dir()).await.unwrap();
-    let pv = s.current_version().await.unwrap();
+    let pv = s.current_release().await.unwrap();
     let vc = s.symbol_id("verify_credentials").await.unwrap();
     let before = s.tree(None).await.unwrap();
 
-    // a work item names its open project version (has_work_item)
+    // a work item names its open release (has_work_item)
     let a = work_item(&s, "code/verify_credentials").await;
     let w = s.work_item(&a).await.unwrap();
-    assert_eq!(w["project_version"], json!(pv));
+    assert_eq!(w["release"], json!(pv));
     let edge = s
         .aql(
             "FOR e IN @@has_work_item FILTER e._to == CONCAT('work_items/', @k) RETURN e._from",
@@ -105,7 +105,7 @@ async fn proposals_are_accepted_all_or_nothing_into_the_project_version() {
         .unwrap();
     assert_eq!(edge, vec![json!(pv)]);
 
-    // a proposal: the candidate version exists but no project version sees it
+    // a proposal: the candidate version exists but no release sees it
     building(&s, &a, &[]).await;
     propose_body(&s, &a, "verify_credentials", "// A", "coder").await;
     assert_eq!(

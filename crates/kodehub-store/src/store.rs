@@ -16,6 +16,7 @@ use crate::{Result, StoreError};
 /// deployments), never through the generic edge API.
 pub const PROTECTED_EDGES: &[&str] = &[
     "has_version",
+    "has_release",
     "based_on",
     "owns",
     "has_work_item",
@@ -50,7 +51,7 @@ pub const CODE_EDGES: &[&str] = &[
     "binds_to",
 ];
 
-/// Cached version trees: project version id → (tree revision, index).
+/// Cached version trees: release id → (tree revision, index).
 pub type TreeCache = std::sync::Arc<
     std::sync::Mutex<
         std::collections::HashMap<String, (i64, std::sync::Arc<crate::tree::TreeIndex>)>,
@@ -62,7 +63,7 @@ pub struct Store {
     pub db: Arango,
     /// Serialises merges and deployments within this server process (review M6 #3).
     pub write_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
-    /// Version trees by project version and revision (ids are qualified, so one cache serves
+    /// Version trees by release and revision (ids are qualified, so one cache serves
     /// every project).
     pub trees: TreeCache,
 }
@@ -272,6 +273,22 @@ impl Store {
             doc["_key"] = json!(self.db.pkey(k)?);
         }
         doc["created_at"] = json!(now_iso());
+        match doc.get("build_targets").cloned() {
+            Some(Value::Null) => {
+                if let Some(o) = doc.as_object_mut() {
+                    o.remove("build_targets");
+                }
+            }
+            Some(_) if collection == "contexts" => {
+                return Err(StoreError::Invalid(
+                    "build_targets belong to a container or a component".into(),
+                ));
+            }
+            Some(bt) => {
+                doc["build_targets"] = json!(crate::releases::normalize_build_targets(&bt)?);
+            }
+            None => {}
+        }
         let created = self.db.insert(collection, &doc, None).await?;
         if crate::c4::C4_COLLECTIONS.contains(&collection) {
             let key = created["_key"].as_str().unwrap_or_default().to_string();
@@ -281,7 +298,7 @@ impl Store {
     }
 
     /// Patch a document. Immutable collections always refuse. (Closure hashes are computed per
-    /// project version when needed, so a visibility change moves them automatically.)
+    /// release when needed, so a visibility change moves them automatically.)
     pub async fn update_node(&self, collection: &str, key: &str, patch: &Value) -> Result<Value> {
         self.update_node_inner(collection, key, patch).await
     }
@@ -311,7 +328,25 @@ impl Store {
                 }
             }
         }
-        let out = self.db.patch(collection, key, patch, None).await?;
+        // build targets are checked and normalised; null clears them (inheritance again)
+        let mut patch = patch.clone();
+        if let Some(bt) = patch.get("build_targets").cloned() {
+            if !matches!(collection, "containers" | "components") {
+                return Err(StoreError::Invalid(
+                    "build_targets belong to a container or a component".into(),
+                ));
+            }
+            if bt.is_null() {
+                if let Some(o) = patch.as_object_mut() {
+                    o.remove("build_targets");
+                }
+                self.set_build_targets(&format!("{collection}/{key}"), None)
+                    .await?;
+            } else {
+                patch["build_targets"] = json!(crate::releases::normalize_build_targets(&bt)?);
+            }
+        }
+        let out = self.db.patch(collection, key, &patch, None).await?;
         if crate::c4::C4_COLLECTIONS.contains(&collection) {
             self.sync_c4_version(collection, key, "api").await?;
         }
@@ -335,7 +370,7 @@ impl Store {
         doc["_from"] = json!(from);
         doc["_to"] = json!(to);
         self.db.insert_ignore(collection, &doc, None).await?;
-        // placing a node in the hierarchy puts it into the current project version
+        // placing a node in the hierarchy puts it into the current release
         if collection == "contains" {
             self.place_node(to, "api").await?;
         }
@@ -344,7 +379,7 @@ impl Store {
             .await
     }
 
-    /// Put a placed node into the current project version: a C4 node with its definition, a
+    /// Put a placed node into the current release: a C4 node with its definition, a
     /// code or test node with its newest version.
     pub async fn place_node(&self, id: &str, by: &str) -> Result<()> {
         let (coll, key) = id
@@ -544,7 +579,7 @@ impl Store {
 
     /// Create a code or test node with its first version. With `parent` (a component, or a
     /// container / context for tests), the node is placed and the version accepted into the
-    /// current project version at once; otherwise it waits for [`Store::sync_tree`].
+    /// current release at once; otherwise it waits for [`Store::sync_tree`].
     pub async fn create_symbol(
         &self,
         sym: &NewSymbol,
@@ -636,7 +671,7 @@ impl Store {
         })
     }
 
-    /// Write a new version of a placed node straight into the current project version (seed,
+    /// Write a new version of a placed node straight into the current release (seed,
     /// import, tests and maintenance; agents go through work items). Identical content is a
     /// no-op.
     pub async fn write_version(
@@ -646,7 +681,7 @@ impl Store {
         created_by: &str,
     ) -> Result<WriteOutcome> {
         let node_id = self.symbol_id(symbol_key).await?;
-        let pv = self.current_version().await?;
+        let pv = self.current_release().await?;
         let tree = self.tree(Some(&pv)).await?;
         let (vid, doc) = self.leaf_version_doc(&node_id, content, created_by)?;
         let _ = doc;
@@ -673,12 +708,12 @@ impl Store {
         })
     }
 
-    /// Bring the current project version in line with the identity graph: place every node
+    /// Bring the current release in line with the identity graph: place every node
     /// that has a parent but is not in the tree yet (code and tests with their newest version,
     /// C4 nodes with their definition), and give C4 nodes whose definition changed a new
     /// version. Used after a seed or an import. Returns how many nodes changed.
     pub async fn sync_tree(&self, by: &str) -> Result<usize> {
-        let pv = self.current_version().await?;
+        let pv = self.current_release().await?;
         let tree = self.tree(Some(&pv)).await?;
         let mut ch = crate::tree::TreeChanges::default();
         for coll in crate::tree::LEAF_LEVELS {
@@ -730,7 +765,7 @@ impl Store {
         Ok(n)
     }
 
-    /// Load the code graph of a project version (`None` = current) for closures, rendering
+    /// Load the code graph of a release (`None` = current) for closures, rendering
     /// and testing: every code and test node in its tree at the version the tree holds.
     pub async fn load_code_graph_at(&self, pv: Option<&str>) -> Result<CodeGraph> {
         let tree = self.tree(pv).await?;
@@ -787,7 +822,7 @@ impl Store {
                     r["from"].as_str().unwrap_or_default().to_string(),
                     r["to"].as_str().unwrap_or_default().to_string(),
                 );
-                // edges to nodes outside this project version (planned, removed) are not part
+                // edges to nodes outside this release (planned, removed) are not part
                 // of its graph
                 if !g.symbols.contains_key(&from) || !g.symbols.contains_key(&to) {
                     continue;
@@ -815,7 +850,7 @@ impl Store {
         Ok(g)
     }
 
-    /// The current project version's code graph.
+    /// The current release's code graph.
     pub async fn load_code_graph(&self) -> Result<CodeGraph> {
         self.load_code_graph_at(None).await
     }
@@ -841,10 +876,10 @@ impl Store {
             .collect()
     }
 
-    /// Invariant report for the current project version. Empty means healthy.
+    /// Invariant report for the current release. Empty means healthy.
     pub async fn check_invariants(&self) -> Result<Vec<String>> {
         let mut problems = Vec::new();
-        let pv = self.current_version().await?;
+        let pv = self.current_release().await?;
         // a node appears at most once in a tree (hard rule 1, D-057)
         let rows = self
             .aql(
@@ -887,7 +922,7 @@ impl Store {
         Ok(problems)
     }
 
-    /// Versions of a code or test node, newest first, with the project versions holding each.
+    /// Versions of a code or test node, newest first, with the releases holding each.
     pub async fn version_history(&self, symbol_key: &str) -> Result<Vec<Value>> {
         let node = self.symbol_id(symbol_key).await?;
         let rows = self
@@ -902,19 +937,19 @@ impl Store {
         let cur = self.tree(None).await?.version(&node).map(str::to_string);
         let mut out = Vec::new();
         let mut in_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for pv in self.list_project_versions().await? {
+        for pv in self.list_releases().await? {
             let id = pv["_id"].as_str().unwrap_or_default().to_string();
             if let Some(v) = self.tree(Some(&id)).await?.version(&node) {
                 in_versions
                     .entry(v.to_string())
                     .or_default()
-                    .push(pv["name"].as_str().unwrap_or_default().to_string());
+                    .push(pv["label"].as_str().unwrap_or_default().to_string());
             }
         }
         for mut r in rows {
             let vid = r["version_id"].as_str().unwrap_or_default().to_string();
             r["current"] = json!(cur.as_deref() == Some(vid.as_str()));
-            r["project_versions"] = json!(in_versions.get(&vid).cloned().unwrap_or_default());
+            r["releases"] = json!(in_versions.get(&vid).cloned().unwrap_or_default());
             out.push(r);
         }
         Ok(out)

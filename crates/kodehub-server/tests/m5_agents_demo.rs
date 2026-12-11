@@ -289,7 +289,7 @@ async fn demo_scenario_with_recorded_agents() {
         json!(cs_key),
         "the proposal lives on that work item"
     );
-    // the accepted versions are in the current project version; the timeline shows it
+    // the accepted versions are in the current release; the timeline shows it
     let tl = t.ok("GET", "/api/timeline", None).await;
     assert!(tl["events"]
         .as_array()

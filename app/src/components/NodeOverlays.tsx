@@ -167,7 +167,7 @@ function LifecycleBody({ node }: { node: MapNode }) {
           <div key={`${v.seq}-${v.version}`} className="pop-row-main static">
             <span className={`badge ${v.current ? "pass" : v.state === "candidate" ? "risk" : ""}`}>{v.current ? "current" : v.state === "accepted" ? "earlier" : v.state}</span>
             <span className="mono">v{v.seq ?? "?"} · {localKey(String(v.version)).slice(0, 10)}</span>
-            <span className="faint">{v.project_versions?.length ? v.project_versions.map((p: Json) => p.name).join(", ") : relTime(v.created_at)}</span>
+            <span className="faint">{v.releases?.length ? v.releases.map((p: Json) => p.label).join(", ") : relTime(v.created_at)}</span>
           </div>
         ))}
         {work.length > 0 && <div className="cascade-label">Work on this node</div>}

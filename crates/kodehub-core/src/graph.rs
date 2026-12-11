@@ -1,5 +1,5 @@
 //! In-memory code graph: the subset of the Kodehub graph needed to compute closures, closure
-//! hashes and render order. Loaded from the store (optionally with a changeset overlay applied).
+//! hashes and render order. Loaded from the store (optionally with a proposal overlay applied).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

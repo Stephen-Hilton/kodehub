@@ -236,7 +236,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .history-item .tl { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent); margin-top: 4px; }
 .history-item.old .tl { border-color: var(--faint); }
 
-/* ---------------------------------------------------------------- agents / changesets / chat */
+/* ---------------------------------------------------------------- agents / proposals / chat */
 .agent { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--radius-sm); }
 .agent + .agent { border-top: 1px solid var(--line); }
 .avatar { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-weight: 700; font-size: 12px; flex: none; position: relative; }

@@ -1,4 +1,4 @@
-//! Ontology step 5 (D-059, D-060): project versions are the releases; deployments carry one
+//! Ontology step 5 (D-059, D-060): releases are project-level snapshots; deployments carry one
 //! into one environment through that environment's deployers.
 use kodehub_store::seed::import_dir;
 use kodehub_store::testutil::{seed_dir, temp_store};
@@ -40,13 +40,13 @@ async fn deployments_promote_freeze_supersede_and_retry() {
         .unwrap();
     assert_eq!(runs[0], 5);
 
-    let r1 = s.current_version().await.unwrap();
+    let r1 = s.current_release().await.unwrap();
     // DEV: the version stays open
     let d = deploy(&s, &r1, "dev", true).await;
     assert_eq!(d["state"], "succeeded");
     assert_eq!(s.get_node(&r1).await.unwrap()["state"], "open");
     assert_eq!(s.running_in(&r1).await.unwrap(), vec!["dev"]);
-    // a deployment's environment and project version are both linked; its deployers too
+    // a deployment's environment and release are both linked; its deployers too
     assert_eq!(d["deployers"].as_array().unwrap().len(), 1);
     // promotion is ordered: not straight to QA
     let err = s
@@ -57,7 +57,7 @@ async fn deployments_promote_freeze_supersede_and_retry() {
     // TEST: the version is cut, and the next one opens as current
     deploy(&s, &r1, "test", true).await;
     assert_eq!(s.get_node(&r1).await.unwrap()["state"], "frozen");
-    let r2 = s.current_version().await.unwrap();
+    let r2 = s.current_release().await.unwrap();
     assert_ne!(r2, r1);
     // a frozen version refuses changes; work goes on in r2
     let vc = s.symbol_id("verify_credentials").await.unwrap();
@@ -125,7 +125,7 @@ async fn deployments_promote_freeze_supersede_and_retry() {
     let hf = s.create_hotfix(&r1, None, "test").await.unwrap();
     let hf = hf["_id"].as_str().unwrap().to_string();
     assert_eq!(
-        s.current_version().await.unwrap(),
+        s.current_release().await.unwrap(),
         r2,
         "the hotfix is not current"
     );
@@ -148,7 +148,7 @@ async fn deployments_promote_freeze_supersede_and_retry() {
     )
     .await
     .unwrap();
-    let diff = s.diff_project_versions(&r1, &hf).await.unwrap();
+    let diff = s.diff_releases(&r1, &hf).await.unwrap();
     assert_eq!(diff["changed"].as_array().unwrap().len(), 4, "{diff}");
     // hotfixes go straight to the environment they fix (not ordered) and supersede the version
     // serving the same targets there
@@ -164,7 +164,7 @@ async fn deployments_promote_freeze_supersede_and_retry() {
         .unwrap();
     let prod: Vec<serde_json::Value> = s.current_deployments("prod").await.unwrap();
     assert_eq!(prod.len(), 1);
-    assert_eq!(prod[0]["project_version"], json!(hf));
+    assert_eq!(prod[0]["release"], json!(hf));
     assert_eq!(s.rollback_target("prod").await.unwrap(), Some(r1.clone()));
     // r1 still runs in the lower environments, unchanged
     assert!(s.running_in(&r1).await.unwrap().contains(&"qa".to_string()));

@@ -68,7 +68,7 @@ async fn remote_agents_direct_work_but_never_change_code() {
     // refused: code, builds, releases and deployments
     for (m, path, body) in [
         ("POST", "/api/seed", json!({"path": seed_path()})),
-        ("POST", "/api/changesets", json!({"title": "x"})),
+        ("POST", "/api/proposals", json!({"title": "x"})),
         (
             "POST",
             "/api/manual-edit",

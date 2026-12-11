@@ -94,7 +94,7 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
     setSubmitting(true);
     try {
       await api.manualEdit(symbolKey, body);
-      toast("success", "Changeset opened — the blind reviewer and every affected test run before it can merge.");
+      toast("success", "Proposal opened — the blind reviewer and every affected test run before it can merge.");
       setEditing(false);
     } catch (e) {
       toast("error", String((e as Error).message));
@@ -177,7 +177,7 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
                     <span className="spacer" />
                     {result && (
                       <span data-testid="run-meta">
-                        {result.cache_hit ? "⚡ cache hit" : "compiled"} · {result.duration_ms} ms{result.project_version ? ` · ${localKey(result.project_version)}` : ""}
+                        {result.cache_hit ? "⚡ cache hit" : "compiled"} · {result.duration_ms} ms{result.release ? ` · ${localKey(result.release)}` : ""}
                       </span>
                     )}
                   </div>
@@ -290,7 +290,7 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
               <div>
                 <span className="mono">{localKey(v._key).slice(0, 12)}</span> {v.current && <span className="badge pass" style={{ marginLeft: 4 }}>current</span>}
                 {v.state === "candidate" && <span className="badge ghost" style={{ marginLeft: 4 }}>proposed</span>}
-                <div className="faint" style={{ fontSize: 11.5 }}>by {v.created_by}{v.project_versions?.length ? ` · in ${v.project_versions.join(", ")}` : ""}</div>
+                <div className="faint" style={{ fontSize: 11.5 }}>by {v.created_by}{v.releases?.length ? ` · in ${v.releases.join(", ")}` : ""}</div>
               </div>
               <span className="faint" style={{ fontSize: 11.5 }}><Clock size={11} /> {relTime(v.since ?? v.created_at)}</span>
             </div>

@@ -209,6 +209,12 @@ test named in the step's report.
 
 ### S1 — Part B: releases and versions
 
+**Status: built** (decisions D-076 to D-081). Tests: `kodehub-core/src/semver.rs` (unit),
+`kodehub-store/tests/b1_releases.rs`, `kodehub-server/tests/b1_releases_api.rs`,
+`kodehub-core/tests/terms_check.rs`, `app/src/lib/releases.test.ts`,
+`app/e2e/releases.spec.ts`. Open: locks in criterion 7 arrive with S6; the wording of hard
+rule 1 in `CLAUDE.md` is left to the owner (D-081).
+
 Covers: B1, B2, B3, B4.5 – B4.12, every B5 check, H-1, H-2, H-16, H-17, H-18, H-28, H-29, N-9,
 N-10, N-12, A12 question 1.
 

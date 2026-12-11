@@ -1,4 +1,4 @@
-//! The changeset workflow (doc 04), driven by changeset state so it can resume after a crash or
+//! The proposal workflow (doc 04), driven by the proposal's state so it can resume after a crash or
 //! an error: draft → planned → approved → building → reviewing → testing → ready → merged, with
 //! rework loops (max 3) and escalation.
 
@@ -26,7 +26,7 @@ use crate::{
 pub struct EngineOptions {
     /// Skip human approval of plans.
     pub auto_approve: bool,
-    /// Merge as soon as a changeset is ready.
+    /// Merge as soon as a proposal is ready.
     pub auto_merge: bool,
     /// Maximum rework rounds before escalation.
     pub max_rounds: i64,
@@ -213,7 +213,7 @@ impl Engine {
     }
 
     fn set_status(&self, role: Role, state: &str, label: &str, cs: Option<&str>) {
-        let v = json!({"role": role.as_str(), "state": state, "task": label, "changeset": cs, "since": now_iso()});
+        let v = json!({"role": role.as_str(), "state": state, "task": label, "work_item": cs, "since": now_iso()});
         self.status.lock().unwrap().insert(role, v.clone());
         (self.emit)("agent.activity", v);
     }
@@ -225,12 +225,12 @@ impl Engine {
             .await;
         (self.emit)(
             "agent.activity",
-            json!({"role": role, "changeset": cs, "message": message}),
+            json!({"role": role, "work_item": cs, "message": message}),
         );
         (self.emit)("proposal.updated", json!({"key": cs}));
     }
 
-    /// Run one agent task and keep its transcript on the changeset.
+    /// Run one agent task and keep its transcript on the proposal.
     async fn call(
         &self,
         role: Role,
@@ -333,7 +333,7 @@ impl Engine {
             .await?;
         let decisions = self.decisions_md(&relevant).await?;
         let input = format!(
-            "## Mission\n{}\n\n## Changeset\n**{}** — {}\n\n## Requirements\n{}\n## Decisions\n{}\n## Components\n{}\n\n## Relevant code (current versions)\n{}\n## Task\nProduce the plan for this changeset as JSON: `summary`, `changes` (each with `symbol` = existing key or \"\" for new, `display_name`, `kind`, `language`, `action` add|modify, `component` key for new symbols or \"\", `description`), `tests` (test ideas derived from the requirement), `risks`.",
+            "## Mission\n{}\n\n## Proposal\n**{}** — {}\n\n## Requirements\n{}\n## Decisions\n{}\n## Components\n{}\n\n## Relevant code (current versions)\n{}\n## Task\nProduce the plan for this proposal as JSON: `summary`, `changes` (each with `symbol` = existing key or \"\" for new, `display_name`, `kind`, `language`, `action` add|modify, `component` key for new symbols or \"\", `description`), `tests` (test ideas derived from the requirement), `risks`.",
             mission(&self.store).await?,
             cs["title"].as_str().unwrap_or(""),
             cs["intent"].as_str().unwrap_or(""),
@@ -616,7 +616,7 @@ impl Engine {
 
     // ------------------------------------------------------------------ execution
 
-    /// Drive an approved changeset to merged / escalated. Safe to call again to resume.
+    /// Drive an approved proposal to merged / escalated. Safe to call again to resume.
     pub async fn execute(&self, cs_key: &str) -> Result<String> {
         {
             let mut r = self.running.lock().unwrap();
@@ -807,7 +807,7 @@ impl Engine {
     }
 
     /// The coder touched symbols the human did not approve: add them to the plan (flagged) and
-    /// send the changeset back for re-approval (review M6 #13).
+    /// send the proposal back for re-approval (review M6 #13).
     async fn request_reapproval(&self, cs_key: &str, out_of_plan: &[String]) -> Result<String> {
         let cs = self.store.get_proposal(cs_key).await?;
         let mut plan = cs["plan"].clone();
@@ -850,7 +850,7 @@ impl Engine {
             .create_decision(
                 json!({"title": format!("Escalated: {}", cs["title"].as_str().unwrap_or(cs_key)),
                        "choice": "Escalate to the human — agents could not reach consensus.",
-                       "rationale": why, "made_by": "orchestrator", "changeset": cs_key}),
+                       "rationale": why, "made_by": "orchestrator", "work_item": cs_key}),
                 &[],
             )
             .await?;
@@ -1019,7 +1019,7 @@ impl Engine {
             task = format!("These tests fail against your proposals. Fix the code (tests come from the requirements; only dispute a test if it contradicts a requirement).\n```\n{failures}\n```");
         }
         let input = format!(
-            "## Mission\n{}\n\n## Requirements\n{}\n## Decisions\n{}\n\n## Approved plan\n{}\n\n## Current code\n{}\n## Proposals in this changeset so far (tests included)\n{}\n## Task\n{}\n\nReturn JSON: `changes` (each: symbol = existing key or \"\" for new, display_name, kind, language, signature, body, attributes_json = JSON object as a string or \"\" to keep existing attributes, component, member_of, description), `responses` (finding_id, action fixed|disputed, explanation) and `notes`.",
+            "## Mission\n{}\n\n## Requirements\n{}\n## Decisions\n{}\n\n## Approved plan\n{}\n\n## Current code\n{}\n## Proposals in this proposal so far (tests included)\n{}\n## Task\n{}\n\nReturn JSON: `changes` (each: symbol = existing key or \"\" for new, display_name, kind, language, signature, body, attributes_json = JSON object as a string or \"\" to keep existing attributes, component, member_of, description), `responses` (finding_id, action fixed|disputed, explanation) and `notes`.",
             mission(&self.store).await?,
             requirements_md(&self.store, &reqs, true).await?,
             self.decisions_md(&relevant).await?,
@@ -1351,7 +1351,7 @@ impl Engine {
         for o in &outcomes {
             (self.emit)(
                 "test.result",
-                json!({"test": o.test, "name": o.name, "status": o.status, "changeset": cs_key, "cached": o.cached}),
+                json!({"test": o.test, "name": o.name, "status": o.status, "work_item": cs_key, "cached": o.cached}),
             );
         }
         self.store
@@ -1436,10 +1436,10 @@ impl Engine {
                         "title": format!("Review: {}", truncate(f["finding"].as_str().unwrap_or(""), 90)),
                         "choice": resp["explanation"].as_str().unwrap_or("Fixed in code during rework."),
                         "rationale": format!("Blind reviewer ({sev}) at {location}: {}. Coder {}: {}. Reviewer confirmed it resolved.",
-                            f["finding"].as_str().unwrap_or(""), resp["action"].as_str().unwrap_or("fixed"), resp["explanation"].as_str().unwrap_or("see changeset")),
+                            f["finding"].as_str().unwrap_or(""), resp["action"].as_str().unwrap_or("fixed"), resp["explanation"].as_str().unwrap_or("see the proposal")),
                         "alternatives": [f["finding"]],
                         "made_by": "agents:coder+reviewer",
-                        "changeset": cs_key,
+                        "work_item": cs_key,
                         "finding": id,
                     }),
                     &justifies,
@@ -1470,7 +1470,7 @@ impl Engine {
         );
         (self.emit)(
             "node.changed",
-            json!({"change": "merged", "changeset": cs_key}),
+            json!({"change": "merged", "work_item": cs_key}),
         );
         self.activity(
             cs_key,
@@ -1565,7 +1565,7 @@ impl Engine {
             .collect::<Vec<_>>()
             .join("\n");
         let input = format!(
-            "## Mission\n{}\n\n## Requirements\n{}\n\n## Referenced nodes\n{}\n\n## Recent conversation\n{}\n\n## Human says\n{}\n\n## Task\nReply briefly. If the human asks for a behaviour change, choose an action: `add_edge_case` / `add_example` (set `requirement` key, `description`, `input_json`, `expected_json`), `create_requirement` (`title`, `statement`), or `open_changeset` (`title`, `description` as intent, `requirement` optional). Otherwise action `none`. Unused fields are \"\".",
+            "## Mission\n{}\n\n## Requirements\n{}\n\n## Referenced nodes\n{}\n\n## Recent conversation\n{}\n\n## Human says\n{}\n\n## Task\nReply briefly. If the human asks for a behaviour change, choose an action: `add_edge_case` / `add_example` (set `requirement` key, `description`, `input_json`, `expected_json`), `create_requirement` (`title`, `statement`), or `open_proposal` (`title`, `description` as intent, `requirement` optional). Otherwise action `none`. Unused fields are \"\".",
             mission(&self.store).await?, req_list, if refs.is_empty() { "(none)".into() } else { refs }, hist, message
         );
         self.store
@@ -1634,7 +1634,7 @@ impl Engine {
                 }
             })
         };
-        let mut changeset: Option<String> = None;
+        let mut work_item: Option<String> = None;
         match a["action"].as_str().unwrap_or("none") {
             "add_edge_case" | "add_example" => {
                 let req = key_of(a["requirement"].as_str().unwrap_or("")).to_string();
@@ -1675,7 +1675,7 @@ impl Engine {
                             ..Default::default()
                         })
                         .await?;
-                    changeset = w["_key"].as_str().map(str::to_string);
+                    work_item = w["_key"].as_str().map(str::to_string);
                 }
             }
             "create_requirement" => {
@@ -1685,7 +1685,7 @@ impl Engine {
                     .await?;
                 (self.emit)("node.changed", json!({"id": r["_id"], "change": "created"}));
             }
-            "open_changeset" => {
+            "open_proposal" => {
                 let req: Vec<String> = a["requirement"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -1714,14 +1714,14 @@ impl Engine {
                     )
                     .await?;
                 self.plan(&k).await?;
-                changeset = Some(k);
+                work_item = Some(k);
             }
             _ => {}
         }
         set_message_status(
             &self.store,
             &msg,
-            json!({"status": "applied", "work_item": changeset}),
+            json!({"status": "applied", "work_item": work_item}),
         )
         .await
     }

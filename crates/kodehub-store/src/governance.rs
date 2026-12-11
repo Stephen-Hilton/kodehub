@@ -7,7 +7,7 @@
 //! - a requirement change is a `requirement_versions` document in state `proposed` (a new
 //!   requirement also has its node in state `proposed`);
 //! - a new context or container is a node with `approval: pending`, not placed in the
-//!   hierarchy (so not in any project version) until approved;
+//!   hierarchy (so not in any release) until approved;
 //! - a plan is a work item's proposal in state `planned` with `awaiting_human: true`;
 //! - production is a deployment in state `awaiting_approval` (see `deploy.rs`).
 //!
@@ -171,7 +171,7 @@ impl Store {
 
     /// A human decides. An approved requirement change becomes the requirement's accepted
     /// version; an approved context or container is placed in the hierarchy (and so in the
-    /// current project version).
+    /// current release).
     pub async fn decide_approval(
         &self,
         key: &str,

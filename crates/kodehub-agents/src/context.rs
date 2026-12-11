@@ -72,7 +72,7 @@ pub fn requirement_md(r: &Value) -> String {
     )
 }
 
-/// Requirements of a changeset with "what changed" since the previous revision.
+/// Requirements of a proposal with "what changed" since the previous revision.
 pub async fn requirements_md(store: &Store, keys: &[String], with_changes: bool) -> Result<String> {
     let mut out = String::new();
     for k in keys {

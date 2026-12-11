@@ -24,7 +24,7 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
     ("review_code", "Blind-review a work item's proposal"),
     ("run_tests", "Run tests"),
     ("build", "Request builds"),
-    ("deploy", "Request deployments of project versions"),
+    ("deploy", "Request deployments of releases"),
     ("create_nodes", "Plan contexts, containers and components"),
     (
         "modify_requirements",

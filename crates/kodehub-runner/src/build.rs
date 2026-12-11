@@ -307,6 +307,10 @@ impl Runner {
             .closure(roots, false)
             .map(|m| m.into_values().collect())
             .unwrap_or_default();
+        // a build of a component with declared build targets says which platform it is (H-28)
+        let platform = store
+            .platform_if_targeted(&members, kodehub_store::releases::host_platform())
+            .await?;
         store
             .record_build(
                 &b.closure_hash,
@@ -315,6 +319,7 @@ impl Runner {
                     "path": b.dir.to_string_lossy(),
                     "status": if b.ok { "ok" } else { "failed" },
                     "duration_ms": b.duration_ms,
+                    "platform": platform,
                 }),
                 &members,
                 None,

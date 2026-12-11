@@ -46,7 +46,7 @@ const INDEXES: &[(&str, &[&str], bool, bool)] = &[
     ("test_logs", &["project", "test", "ran_at"], false, false),
     (
         "builds",
-        &["project", "closure_hash", "target"],
+        &["project", "closure_hash", "target", "platform"],
         true,
         false,
     ),
@@ -137,6 +137,10 @@ pub async fn bootstrap_registry(db: &Arango) -> Result<()> {
         )
         .await?;
     }
+    // a database written before the releases rename is moved over first (D-076)
+    if let Some(done) = crate::migrate::migrate_releases(db).await? {
+        tracing::info!(%done, "migrated releases");
+    }
     bootstrap_project_collections(db).await?;
     Ok(())
 }
@@ -159,6 +163,20 @@ pub async fn bootstrap_project_collections(db: &Arango) -> Result<()> {
             Some(&body),
         )
         .await?;
+    }
+    // one release has one build per platform (H-28): the index that made closure + target
+    // unique without the platform goes
+    let old_builds_index = json!(["project", "closure_hash", "target"]);
+    let existing = db
+        .db_raw(Method::GET, "/_api/index?collection=builds", None)
+        .await?;
+    for i in existing["indexes"].as_array().into_iter().flatten() {
+        if i["fields"] == old_builds_index {
+            if let Some(id) = i["id"].as_str() {
+                db.db_raw(Method::DELETE, &format!("/_api/index/{id}"), None)
+                    .await?;
+            }
+        }
     }
     for (coll, fields, unique, sparse) in INDEXES {
         let body =
@@ -190,24 +208,49 @@ pub async fn bootstrap_project_collections(db: &Arango) -> Result<()> {
             let g = db
                 .db_raw(Method::GET, &format!("/_api/gharial/{GRAPH_NAME}"), None)
                 .await?;
-            let have: Vec<String> = g["graph"]["edgeDefinitions"]
+            let have = g["graph"]["edgeDefinitions"]
                 .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|d| d["collection"].as_str().map(str::to_string))
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default();
-            for d in defs
-                .iter()
-                .filter(|d| !have.iter().any(|h| d["collection"] == h.as_str()))
-            {
-                db.db_raw(
-                    Method::POST,
-                    &format!("/_api/gharial/{GRAPH_NAME}/edge"),
-                    Some(d),
-                )
-                .await?;
+            let sorted = |v: &serde_json::Value| -> Vec<String> {
+                let mut s: Vec<String> = v
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                s.sort();
+                s
+            };
+            for d in &defs {
+                match have.iter().find(|h| h["collection"] == d["collection"]) {
+                    None => {
+                        db.db_raw(
+                            Method::POST,
+                            &format!("/_api/gharial/{GRAPH_NAME}/edge"),
+                            Some(d),
+                        )
+                        .await?;
+                    }
+                    // … and replace those whose endpoints changed
+                    Some(h)
+                        if sorted(&h["from"]) != sorted(&d["from"])
+                            || sorted(&h["to"]) != sorted(&d["to"]) =>
+                    {
+                        db.db_raw(
+                            Method::PUT,
+                            &format!(
+                                "/_api/gharial/{GRAPH_NAME}/edge/{}",
+                                d["collection"].as_str().unwrap_or_default()
+                            ),
+                            Some(d),
+                        )
+                        .await?;
+                    }
+                    Some(_) => {}
+                }
             }
         }
         Err(e) => return Err(e),

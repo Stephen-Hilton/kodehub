@@ -40,9 +40,9 @@ async fn the_version_tree() {
     let report = import_dir(&s, &seed_dir()).await.unwrap();
     assert_eq!(report.symbols_created, 22);
     assert!(s.check_invariants().await.unwrap().is_empty());
-    let r1 = s.current_version().await.unwrap();
+    let r1 = s.current_release().await.unwrap();
     let t1 = s.tree(None).await.unwrap();
-    // every code and test node, every C4 node is in the first project version
+    // every code and test node, every C4 node is in the first release
     assert_eq!(t1.nodes_in("code").count(), 13);
     assert_eq!(t1.nodes_in("tests").count(), 9);
     assert_eq!(t1.nodes_in("components").count(), 2);
@@ -96,10 +96,8 @@ async fn the_version_tree() {
     );
     assert!(s.check_invariants().await.unwrap().is_empty());
 
-    // a second project version starts from the first and shares every version
-    s.freeze_project_version(&r1, "test", "milestone")
-        .await
-        .unwrap();
+    // a second release starts from the first and shares every version
+    s.freeze_release(&r1, "test", "milestone").await.unwrap();
     let err = s
         .apply_tree_changes(
             Some(&r1),
@@ -117,7 +115,7 @@ async fn the_version_tree() {
         "a frozen tree never changes: {err:?}"
     );
     // freezing the current version opens the next one, based on it, as current
-    let r2 = s.current_version().await.unwrap();
+    let r2 = s.current_release().await.unwrap();
     assert_ne!(r2, r1);
     let r2doc = s.get_node(&r2).await.unwrap();
     assert_eq!(r2doc["state"], "open");
@@ -125,7 +123,7 @@ async fn the_version_tree() {
     let t2b = s.tree(Some(&r2)).await.unwrap();
     assert_eq!(
         t2b.version_of, t2.version_of,
-        "a new project version starts with the same tree"
+        "a new release starts with the same tree"
     );
     edit(&s, "hash_password", Some(&r2), |b| format!("// r2\n{b}")).await;
     let t3 = s.tree(Some(&r2)).await.unwrap();
@@ -166,11 +164,12 @@ async fn the_version_tree() {
         .unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
 
-    // history names the project versions holding each version
+    // history names the releases holding each version
     let hist = s.version_history("hash_password").await.unwrap();
     assert_eq!(hist.len(), 2);
-    assert!(hist.iter().any(|h| h["project_versions"] == json!(["r1"])));
-    assert!(hist.iter().any(|h| h["project_versions"] == json!(["r2"])));
+    // (by label: the first release is 0.1.0 and the next one the next patch)
+    assert!(hist.iter().any(|h| h["releases"] == json!(["0.1.0"])));
+    assert!(hist.iter().any(|h| h["releases"] == json!(["0.1.1"])));
 
     // requirements still attach to unversioned nodes and survive every change
     let req = s.requirements_for(&vc).await.unwrap();

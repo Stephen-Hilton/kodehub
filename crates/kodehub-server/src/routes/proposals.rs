@@ -1,4 +1,4 @@
-//! Work-item proposal routes (D-058; the v0.1 changeset lifecycle). A code change is the
+//! Work-item proposal routes (D-058). A code change is the
 //! proposal of a work item: `/api/work-items/{key}/proposal/…`. Agents drive these through the
 //! same API; humans approve plans, review, resolve escalations and request changes.
 
@@ -35,9 +35,9 @@ pub struct OpenBody {
     pub requirements: Vec<String>,
     #[serde(default)]
     pub by: Option<String>,
-    /// The open project version the change goes into (default: the current one).
+    /// The open release the change goes into (default: the current one).
     #[serde(default)]
-    pub project_version: Option<String>,
+    pub release: Option<String>,
     /// The node the change is about.
     #[serde(default)]
     pub target: Option<String>,
@@ -60,11 +60,11 @@ pub async fn open(
     if b.title.trim().is_empty() {
         return Err(ApiError::bad_request("title is required"));
     }
-    if let Some(v) = &b.project_version {
-        let d = s.store.get_node(&s.store.pv_id(v)?).await?;
+    if let Some(v) = &b.release {
+        let d = s.store.get_node(&s.store.release_id(v)?).await?;
         if d["state"] != "open" {
             return Err(ApiError::bad_request(format!(
-                "{} is frozen; changes go into an open project version (or a hotfix of it)",
+                "{} is frozen; changes go into an open release (or a hotfix of it)",
                 d["name"].as_str().unwrap_or(v)
             )));
         }
@@ -78,7 +78,7 @@ pub async fn open(
             target: b.target.as_deref().map(|t| s.store.db.qid(t)).transpose()?,
             task: json!({"title": b.title, "intent": b.intent}),
             requested_by: Some(who.id()),
-            project_version: b.project_version.clone(),
+            release: b.release.clone(),
             ..Default::default()
         })
         .await?;

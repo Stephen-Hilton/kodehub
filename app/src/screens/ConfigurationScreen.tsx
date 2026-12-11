@@ -1,7 +1,7 @@
 // Configuration (UI review §2): how we are building — a labeled property graph instead of a
 // long page of settings. The project is a node; attached to it are the agent types (each with
 // its concurrency cap), the test schedule with its schedules and test containers, backups, the
-// Git bridge, credentials, external agents, and the releases (project versions) with the
+// Git bridge, credentials, external agents, and the releases with the
 // environments they run in. Every node is edited in an overlay next to it. Values are layered:
 // each shows where it comes from (app default, user / org, project).
 import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
@@ -9,7 +9,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Help } from "../components/Help";
 import { Popover } from "../components/NodeOverlays";
 import { useToast } from "../components/Toasts";
-import { api, pvKey, type Json, type ProjectVersion } from "../lib/api";
+import { api, releaseKey, type Json, type Release } from "../lib/api";
+import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
 import { cadenceRows, cadenceValue, capError, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
 
@@ -58,7 +59,7 @@ function style(): StylesheetJson {
 }
 
 export function ConfigurationScreen({ project, me, versions, environments, onReleasesChanged }: {
-  project: string; me: Json; versions: ProjectVersion[]; environments: Json[]; onReleasesChanged?: () => void;
+  project: string; me: Json; versions: Release[]; environments: Json[]; onReleasesChanged?: () => void;
 }) {
   const toast = useToast();
   const scope = `project:${project}`;
@@ -115,11 +116,11 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     add({ id: "git", kind: "git", label: "Git bridge", sub: "import · mirror" }, "project");
     add({ id: "credentials", kind: "credentials", label: "Credentials", sub: `${creds} stored` }, "project");
     add({ id: "mcp", kind: "mcp", label: "External agents", sub: `${mcp} (MCP)` }, "project");
-    add({ id: "releases", kind: "releases", label: "Releases", sub: `${versions.length} version${versions.length === 1 ? "" : "s"}` }, "project");
+    add({ id: "releases", kind: "releases", label: "Releases", sub: `${versions.length} release${versions.length === 1 ? "" : "s"}` }, "project");
     const vids = new Set(versions.map((v) => v._id));
     for (const v of [...versions].reverse()) {
       const parent = v.hotfix_of && vids.has(v.hotfix_of) ? v.hotfix_of : v.based_on && vids.has(v.based_on) ? v.based_on : null;
-      add({ id: v._id, kind: "release", label: v.name, sub: `${v.state}${v.current ? " · current" : ""}`, ref: v },
+      add({ id: v._id, kind: "release", label: v.label, sub: `${v.name ? `${v.name} · ` : ""}${v.state}${v.current ? " · current" : ""}`, ref: v },
         parent ?? "releases", parent ? (v.hotfix_of ? "hotfix" : "next") : undefined);
     }
     envs.forEach((e, i) => {
@@ -149,7 +150,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       ...nodes.map((n) => {
         const text = n.sub ? `${n.label}\n${n.sub}` : n.label;
         const w = Math.max(110, Math.min(190, Math.max(n.label.length, (n.sub ?? "").length) * 7 + 34));
-        const v = n.ref as ProjectVersion | undefined;
+        const v = n.ref as Release | undefined;
         const classes = [`k-${n.kind}`, n.kind === "release" && v?.state === "frozen" ? "frozen" : "", n.kind === "release" && v?.current ? "current" : "",
           n.kind === "env" && versions.some((x) => x.running_in?.includes(n.ref?.name)) ? "live" : "", open?.id === n.id ? "sel" : ""].filter(Boolean).join(" ");
         return { group: "nodes" as const, data: { id: n.id, text, color: COLOR[n.kind], w, h: n.kind === "project" ? 54 : 46, kind: n.kind }, classes };
@@ -618,48 +619,81 @@ function GateReport({ gate }: { gate: Json }) {
   );
 }
 
-function ReleasesBody({ versions, onChanged }: { versions: ProjectVersion[]; onChanged?: () => void }) {
+function ReleasesBody({ versions, onChanged }: { versions: Release[]; onChanged?: () => void }) {
   const { busy, act, toast } = useAct(onChanged);
   const [name, setName] = useState("");
+  const [nums, setNums] = useState<{ major: string; minor: string; patch: string }>({ major: "", minor: "", patch: "" });
+  const num = (v: string) => (/^\d+$/.test(v.trim()) ? Number(v.trim()) : undefined);
+  const given = { major: num(nums.major), minor: num(nums.minor), patch: num(nums.patch) };
+  // what the server will fill in and save (it decides; this is the preview)
+  const next = nextLabel(versions, given);
+  const taken = versions.some((v) => v.label.split("+")[0] === next);
   return (
     <>
-      <div className="pop-head"><b>Releases</b><Help><span className="help-p">A project version is a release: open while work goes into it, frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. A fix to a frozen release is a hotfix version cloned from it.</span></Help></div>
+      <div className="pop-head"><b>Releases</b><Help><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. It is open while work goes into it, and frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. An open release whose tests have not all passed is the candidate release. A fix to a frozen release is a hotfix: a new release based on it. Numbers you leave empty are filled from the previous release: the same major and minor, patch plus one.</span></Help></div>
       <div className="pop-body" data-testid="releases-drawer">
         {versions.map((v) => (
-          <div key={v._key} className="pop-row-main static" data-testid={`release-${v.name}`}>
-            <b>{v.name}</b>{v.current && <span className="badge ghost">current</span>}
-            <span className={`badge ${v.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${v.name}`}>{v.state}</span>
+          <div key={v._key} className="pop-row-main static" data-testid={`release-${v.label}`}>
+            <b>{v.label}</b>{v.name && <span className="faint" data-testid={`release-name-${v.label}`}>{v.name}</span>}{v.current && <span className="badge ghost">current</span>}
+            <span className={`badge ${v.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${v.label}`}>{v.state}</span>
             {v.running_in?.map((e) => <span className="badge pass" key={e}>{e}</span>)}
           </div>
         ))}
-        <div className="row" style={{ marginTop: 10 }}>
-          <input className="input" placeholder="Name of the next version (optional)" value={name} onChange={(e) => setName(e.target.value)} data-testid="release-name" name="kh-release-name" autoComplete="off" />
-          <button className="btn sm primary" disabled={busy === "new"} data-testid="cut-release" title="Open a new project version from the current one; new work goes into it"
-            onClick={() => act("new", async () => { const r = await api.newProjectVersion(name); toast("success", `Opened ${r.name} — new work goes into it`); setName(""); })}>New version</button>
+        <div className="row" style={{ marginTop: 10, gap: 6 }}>
+          {(["major", "minor", "patch"] as const).map((k) => (
+            <input key={k} className="input" style={{ width: 62 }} inputMode="numeric" placeholder={k} title={`${k} (leave empty to fill it from the previous release)`}
+              value={nums[k]} onChange={(e) => setNums({ ...nums, [k]: e.target.value.replace(/[^0-9]/g, "") })}
+              data-testid={`release-${k}`} name={`kh-release-${k}`} autoComplete="off" />
+          ))}
+          <input className="input" placeholder="Name (optional)" value={name} onChange={(e) => setName(e.target.value)} data-testid="release-name" name="kh-release-name" autoComplete="off" />
+        </div>
+        <div className="row" style={{ marginTop: 8 }}>
+          <span style={{ flex: 1 }}>Next release: <b className="mono" data-testid="next-release-label">{next}</b>{taken && <span className="faint"> · already used</span>}</span>
+          <button className="btn sm primary" disabled={busy === "new" || taken} data-testid="cut-release" title="Open a new release from the current one; new work goes into it"
+            onClick={() => act("new", async () => {
+              const r = await api.newRelease({ ...given, name: name.trim() || undefined });
+              toast("success", `Opened release ${r.label} — new work goes into it`);
+              setName(""); setNums({ major: "", minor: "", patch: "" });
+            })}>New release</button>
         </div>
       </div>
     </>
   );
 }
 
-function ReleaseBody({ v, versions, envs, onChanged }: { v: ProjectVersion; versions: ProjectVersion[]; envs: Json[]; onChanged?: () => void }) {
+function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: Release[]; envs: Json[]; onChanged?: () => void }) {
   const { busy, act, toast } = useAct(onChanged);
   const [gate, setGate] = useState<Json>(null);
   const [diff, setDiff] = useState<Json>(null);
+  const [detail, setDetail] = useState<Release | null>(null);
   const live = versions.find((x) => x._key === v._key) ?? v;
-  const nameOf = (id: string) => versions.find((x) => x._id === id)?.name ?? pvKey(id);
+  // candidate / complete are computed for one release at a time
+  useEffect(() => { let on = true; api.release(live._id).then((d) => { if (on) setDetail(d); }).catch(() => {}); return () => { on = false; }; }, [live._id, live.state, live.root_hash]);
+  const labelOf = (id: string) => versions.find((x) => x._id === id)?.label ?? releaseKey(id);
   const first = envs[0]?.name;
   const cur = versions.find((x) => x.current);
+  const notPassed = detail?.tests_not_passed?.length ?? 0;
   return (
     <>
-      <div className="pop-head"><b>Release {live.name}</b><span className={`badge ${live.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${live.name}`}>{live.state}</span></div>
-      <div className="pop-body" data-testid={`release-${live.name}`}>
+      <div className="pop-head"><b>Release {live.label}</b>{live.name && <span className="faint">{live.name}</span>}
+        {detail?.candidate && <span className="badge ghost" data-testid={`release-candidate-${live.label}`} title="An open release whose tests have not all passed">candidate</span>}
+        <span className={`badge ${live.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${live.label}`}>{live.state}</span></div>
+      <div className="pop-body" data-testid={`release-${live.label}`}>
         <div className="faint">
-          {live.current ? "New work goes into this version. " : ""}{relTime(live.frozen_at ?? live.created_at)}
-          {live.based_on ? <> · from <span className="mono">{nameOf(live.based_on)}</span></> : null}
-          {live.hotfix_of ? <> · hotfix of <span className="mono">{nameOf(live.hotfix_of)}</span></> : null}
+          {live.current ? "New work goes into this release. " : ""}{relTime(live.frozen_at ?? live.created_at)}
+          {live.based_on ? <> · from <span className="mono">{labelOf(live.based_on)}</span></> : null}
+          {live.hotfix_of ? <> · hotfix of <span className="mono">{labelOf(live.hotfix_of)}</span></> : null}
           {live.running_in?.length ? <> · runs in {live.running_in.join(", ")}</> : null}
         </div>
+        {detail && (
+          <div style={{ marginTop: 6 }} data-testid="release-status">
+            {detail.tests_passed ? `All ${detail.tests ?? 0} tests passed` : `${notPassed} of ${detail.tests ?? 0} tests have not passed`}
+            {detail.use_cases_passed ? "" : " · a live use case has not passed"}
+            {(detail.build_targets?.length ?? 0) > 0 && <> · build targets {detail.build_targets!.filter((t: Json) => t.ok).length}/{detail.build_targets!.length}</>}
+            {" · "}<b>{detail.complete ? "complete" : "not complete"}</b>
+          </div>
+        )}
+        <div className="faint" style={{ marginTop: 4 }}>Root hash <span className="mono" data-testid="release-root-hash" title={live.root_hash}>{(live.root_hash ?? "").slice(0, 16)}…</span></div>
         <GateReport gate={gate} />
         {diff && (
           <div className="diff-list" style={{ marginTop: 8 }} data-testid="release-diff">
@@ -672,22 +706,24 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: ProjectVersion; vers
       </div>
       <div className="pop-foot wrap">
         {live.state === "open" && first && !live.running_in?.includes(first) && (
-          <button className="btn sm primary" disabled={!!busy} data-testid={`deploy-${live.name}`} onClick={() => act(first, async () => {
+          <button className="btn sm primary" disabled={!!busy} data-testid={`deploy-${live.label}`} onClick={() => act(first, async () => {
             const r = await api.deploy(live._id, first);
             if (r.gate) setGate({ ...r.gate, environment: r.gate.environment ?? first });
             toast(r.deployed ? "success" : r.awaiting_approval ? "info" : "error", r.deployed ? `Deployed into ${first}` : r.awaiting_approval ? `Waiting for approval in ${first}` : `Gate for ${first} failed`);
           })}>Deploy to {first}</button>
         )}
-        {live.state === "open" && !live.current && <button className="btn sm ghost-btn" disabled={!!busy} onClick={() => act("cur", async () => { await api.makeCurrent(live._id); toast("success", `New work goes into ${live.name}`); })}>Make current</button>}
-        {live.state === "open" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`freeze-${live.name}`} onClick={() => act("freeze", async () => { await api.freezeVersion(live._id, "frozen by hand"); toast("success", `${live.name} is frozen`); })}>Freeze</button>}
-        {live.state === "frozen" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`hotfix-${live.name}`} onClick={() => act("hotfix", async () => { const r = await api.hotfix(live._id); toast("success", `Opened hotfix ${r.name} from ${live.name}`); })}>Hotfix</button>}
-        {cur && cur._id !== live._id && <button className="btn sm ghost-btn" onClick={async () => setDiff(await api.diff(live._id, cur._id))}>Diff with {cur.name}</button>}
+        {live.state === "open" && !live.current && <button className="btn sm ghost-btn" disabled={!!busy} onClick={() => act("cur", async () => { await api.makeCurrent(live._id); toast("success", `New work goes into ${live.label}`); })}>Make current</button>}
+        {live.state === "open" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`freeze-${live.label}`} onClick={() => act("freeze", async () => { await api.freezeRelease(live._id, "frozen by hand"); toast("success", `${live.label} is frozen`); })}>Freeze</button>}
+        {live.state === "frozen" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`hotfix-${live.label}`} onClick={() => act("hotfix", async () => { const r = await api.hotfix(live._id); toast("success", `Opened hotfix ${r.label} from ${live.label}`); })}>Hotfix</button>}
+        <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`verify-${live.label}`} title="Recompute the root hash from everything in the release and compare"
+          onClick={() => act("verify", async () => { const r = await api.verifyRelease(live._id); toast(r.ok ? "success" : "error", r.ok ? `Root hash of ${live.label} verified (${r.versions} versions)` : `Root hash of ${live.label} does not match its content`); })}>Verify</button>
+        {cur && cur._id !== live._id && <button className="btn sm ghost-btn" onClick={async () => setDiff(await api.diff(live._id, cur._id))}>Diff with {cur.label}</button>}
       </div>
     </>
   );
 }
 
-function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; versions: ProjectVersion[]; onChanged?: () => void }) {
+function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; versions: Release[]; onChanged?: () => void }) {
   const { busy, act, toast } = useAct(onChanged);
   const [gate, setGate] = useState<Json>(null);
   const [deployments, setDeployments] = useState<Json[]>([]);
@@ -696,8 +732,8 @@ function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; 
   const i = envs.findIndex((e) => e.name === env.name);
   const live = envs[i] ?? env;
   const running: Json[] = live.running ?? [];
-  const nameOf = (id: string) => versions.find((x) => x._id === id)?.name ?? pvKey(id);
-  const below = i > 0 ? (envs[i - 1].running ?? []).find((d: Json) => !running.some((c) => c.project_version === d.project_version)) : null;
+  const nameOf = (id: string) => versions.find((x) => x._id === id)?.label ?? releaseKey(id);
+  const below = i > 0 ? (envs[i - 1].running ?? []).find((d: Json) => !running.some((c) => c.release === d.release)) : null;
   const waiting = deployments.filter((d) => d.state === "awaiting_approval");
   const failed = deployments.filter((d) => d.state === "failed");
   const report = (r: Json) => {
@@ -710,20 +746,20 @@ function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; 
     <>
       <div className="pop-head"><b>{String(env.name).toUpperCase()}</b>{live.requires_human_approval && <span className="chip">needs your sign-off</span>}</div>
       <div className="pop-body" data-testid={`env-${env.name}`}>
-        <div>Running: <b data-testid={`env-${env.name}-release`}>{running.length ? running.map((d) => nameOf(d.project_version)).join(", ") : "—"}</b>
+        <div>Running: <b data-testid={`env-${env.name}-release`}>{running.length ? running.map((d) => nameOf(d.release)).join(", ") : "—"}</b>
           {running[0]?.finished_at && <span className="faint"> · {relTime(running[0].finished_at)}</span>}</div>
         {waiting.map((d) => (
           <div className="row" key={d._key} data-testid="awaiting-approval">
-            <span style={{ flex: 1 }}>{nameOf(d.project_version)} waits for your approval <span className="faint">{d.reason}</span></span>
+            <span style={{ flex: 1 }}>{nameOf(d.release)} waits for your approval <span className="faint">{d.reason}</span></span>
             <button className="btn sm primary" disabled={!!busy} data-testid={`approve-${env.name}`} onClick={() => act(`a-${d._key}`, async () => {
-              if (!window.confirm(`Approve deploying ${nameOf(d.project_version)} into ${String(env.name).toUpperCase()}? This is your human sign-off.`)) return;
+              if (!window.confirm(`Approve deploying ${nameOf(d.release)} into ${String(env.name).toUpperCase()}? This is your human sign-off.`)) return;
               report(await api.approveDeployment(d._key));
             })}>Approve</button>
           </div>
         ))}
         {failed.slice(0, 3).map((d) => (
           <div className="row" key={d._key}>
-            <span style={{ flex: 1 }}>{nameOf(d.project_version)} failed <span className="faint">{d.attempts} attempt{d.attempts === 1 ? "" : "s"}</span></span>
+            <span style={{ flex: 1 }}>{nameOf(d.release)} failed <span className="faint">{d.attempts} attempt{d.attempts === 1 ? "" : "s"}</span></span>
             <button className="btn sm" disabled={!!busy} data-testid={`retry-${env.name}`} onClick={() => act(`r-${d._key}`, async () => report(await api.retryDeployment(d._key)))}>Retry</button>
           </div>
         ))}
@@ -732,13 +768,13 @@ function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; 
       <div className="pop-foot wrap">
         {below && (
           <button className="btn sm primary" disabled={!!busy} data-testid={`promote-${env.name}`} onClick={() => act(env.name, async () => {
-            if (live.requires_human_approval && !window.confirm(`Deploy ${nameOf(below.project_version)} into ${String(env.name).toUpperCase()}? It waits for your sign-off before it runs.`)) return;
-            report(await api.deploy(below.project_version, env.name));
-          })}>Deploy {nameOf(below.project_version)} from {envs[i - 1].name}</button>
+            if (live.requires_human_approval && !window.confirm(`Deploy ${nameOf(below.release)} into ${String(env.name).toUpperCase()}? It waits for your sign-off before it runs.`)) return;
+            report(await api.deploy(below.release, env.name));
+          })}>Deploy {nameOf(below.release)} from {envs[i - 1].name}</button>
         )}
         {running.length > 0 && i > 0 && (
           <button className="btn sm" disabled={!!busy} data-testid={`rollback-${env.name}`} onClick={() => act(env.name, async () => {
-            if (live.requires_human_approval && !window.confirm(`Roll ${String(env.name).toUpperCase()} back to the version it ran before? It waits for your sign-off.`)) return;
+            if (live.requires_human_approval && !window.confirm(`Roll ${String(env.name).toUpperCase()} back to the release it ran before? It waits for your sign-off.`)) return;
             const r = await api.rollback(env.name);
             if (r.gate) setGate({ ...r.gate, environment: env.name });
             toast(r.deployed ? "success" : r.awaiting_approval ? "info" : "error", r.deployed ? `${env.name} rolled back to ${nameOf(r.rolled_back_to)}` : r.awaiting_approval ? "Rollback waits for your approval" : `Gate for ${env.name} failed`);

@@ -1,7 +1,7 @@
 //! Environments, deploy targets, deployers, deployments (D-059, D-060; docs/ontology.md
 //! "Deploying").
 //!
-//! - A **project version** is the release (`tree.rs`): open while work is accepted into it,
+//! - A **release** is the release (`tree.rs`): open while work is accepted into it,
 //!   frozen on its first deployment beyond the lowest environment (or when someone freezes it).
 //! - **Environments** come from the project's `environments` setting (lowest first).
 //! - A **deploy target** is a logical place code runs (`default`, `aws`); cloud-specific
@@ -9,11 +9,11 @@
 //! - A **deployer** is exactly one (environment, deploy target) pair: the real setup (kind
 //!   `k8s_namespace` today: the environment's namespace in this cluster), with `runs` to the
 //!   image that performs the deploy.
-//! - A **deployment** is one project version going into one environment. It `uses` the
+//! - A **deployment** is one release going into one environment. It `uses` the
 //!   environment's deployers for the targets the version needs, is retryable (pending →
 //!   awaiting_approval → running → succeeded | failed), and `logs_to` immutable deploy logs.
 //!   A succeeded deployment supersedes earlier ones in the same environment that served the
-//!   same targets, so an environment can hold several project versions at once (one per
+//!   same targets, so an environment can hold several releases at once (one per
 //!   cloud, or a hotfix next to the next release).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,8 +45,18 @@ const DEPLOY_WRITE: &[&str] = &[
     "has_deployment",
     "uses",
     "logs_to",
-    "project_versions",
+    "releases",
 ];
+
+/// The project-local key of a build: its closure, its target and, when it was made for a
+/// declared build target, its platform.
+pub fn build_local_key(closure_hash: &str, target: &str, platform: Option<&str>) -> String {
+    let identity = match platform {
+        Some(p) => format!("{closure_hash}|{target}|{p}"),
+        None => format!("{closure_hash}|{target}"),
+    };
+    blake3::hash(identity.as_bytes()).to_hex()[..24].to_string()
+}
 
 impl Store {
     // ------------------------------------------------------------------ setup
@@ -120,7 +130,7 @@ impl Store {
                     "container_images",
                     &json!({"_key": image_key, "name": DEPLOY_IMAGE, "purpose": "deploy",
                             "image": "kodehub/worker:dev", "layers": ["core"],
-                            "description": "Deploys a project version's containers into a Kubernetes namespace",
+                            "description": "Deploys a release's containers into a Kubernetes namespace",
                             "source": "default", "created_at": now_iso()}),
                     None,
                 )
@@ -212,7 +222,7 @@ impl Store {
 
     // ------------------------------------------------------------------ deployments
 
-    /// Deploy targets a project version needs: `default`, plus every target one of its
+    /// Deploy targets a release needs: `default`, plus every target one of its
     /// versions names with `deployed_to`.
     pub async fn targets_of(&self, pv: &str) -> Result<Vec<String>> {
         let tree = self.tree(Some(pv)).await?;
@@ -232,7 +242,7 @@ impl Store {
         Ok(out.into_iter().collect())
     }
 
-    /// Create a deployment of a project version into an environment. `ordered`: the project
+    /// Create a deployment of a release into an environment. `ordered`: the project
     /// version must currently run in the environment just below (normal promotion; hotfixes
     /// and rollbacks are not ordered).
     pub async fn create_deployment(
@@ -243,7 +253,7 @@ impl Store {
         reason: &str,
         ordered: bool,
     ) -> Result<Value> {
-        let pv = self.pv_id(pv)?;
+        let pv = self.release_id(pv)?;
         let pv_doc = self.get_node(&pv).await?;
         let envs = self.env_defs().await?;
         let def = envs
@@ -257,11 +267,11 @@ impl Store {
                 .current_deployments(below)
                 .await?
                 .iter()
-                .any(|d| d["project_version"] == json!(pv));
+                .any(|d| d["release"] == json!(pv));
             if !running_below {
                 return Err(StoreError::Invalid(format!(
                     "{} reaches {env} from {below}; deploy it to {below} first",
-                    pv_doc["name"].as_str().unwrap_or(&pv)
+                    pv_doc["label"].as_str().unwrap_or(&pv)
                 )));
             }
         }
@@ -299,8 +309,8 @@ impl Store {
                 .db
                 .insert(
                     "deployments",
-                    &json!({"_key": key, "name": format!("d{n}"), "project_version": pv,
-                            "project_version_name": pv_doc["name"], "environment": env,
+                    &json!({"_key": key, "name": format!("d{n}"), "release": pv,
+                            "release_label": pv_doc["label"], "environment": env,
                             "targets": targets, "state": state, "reason": reason,
                             "ordered": ordered, "attempts": 0, "requested_by": by,
                             "created_at": now_iso(), "updated_at": now_iso()}),
@@ -477,7 +487,7 @@ impl Store {
 
     /// Finish an attempt. On success the deployment supersedes earlier ones in its environment
     /// that served the same targets, the environment's `max_releases` limit is applied, and the
-    /// project version is frozen when the environment is above the lowest.
+    /// release is frozen when the environment is above the lowest.
     pub async fn finish_deployment(
         &self,
         key: &str,
@@ -565,10 +575,10 @@ impl Store {
             )
             .await?;
         if def.order > 0 {
-            // a project version is cut — immutable — on its first deployment beyond the lowest
+            // a release is cut — immutable — on its first deployment beyond the lowest
             // environment (hard rule 4)
-            self.freeze_project_version(
-                d["project_version"].as_str().unwrap_or_default(),
+            self.freeze_release(
+                d["release"].as_str().unwrap_or_default(),
                 by,
                 &format!("deployed to {env}"),
             )
@@ -595,20 +605,20 @@ impl Store {
         .await
     }
 
-    /// The project version to roll back to in `env`: the latest superseded succeeded
+    /// The release to roll back to in `env`: the latest superseded succeeded
     /// deployment there that has not been rolled away from.
     pub async fn rollback_target(&self, env: &str) -> Result<Option<String>> {
         let current: Vec<Value> = self
             .current_deployments(env)
             .await?
             .iter()
-            .map(|d| d["project_version"].clone())
+            .map(|d| d["release"].clone())
             .collect();
         Ok(self
             .aql(
                 "FOR d IN @@deployments FILTER d.environment == @e AND d.state == 'succeeded'
-                   AND d.superseded_by != null AND d.rolled_back != true AND d.project_version NOT IN @cur
-                   SORT d.superseded_at DESC LIMIT 1 RETURN d.project_version",
+                   AND d.superseded_by != null AND d.rolled_back != true AND d.release NOT IN @cur
+                   SORT d.superseded_at DESC LIMIT 1 RETURN d.release",
                 json!({"e": env, "cur": current}),
             )
             .await?
@@ -617,12 +627,12 @@ impl Store {
             .map(str::to_string))
     }
 
-    /// Mark the deployments of a project version in an environment as rolled away from, so a
+    /// Mark the deployments of a release in an environment as rolled away from, so a
     /// second rollback does not pick it again.
     pub async fn mark_rolled_back_from(&self, env: &str, pv: &str) -> Result<()> {
-        let pv = self.pv_id(pv)?;
+        let pv = self.release_id(pv)?;
         self.aql(
-            "FOR d IN @@deployments FILTER d.environment == @e AND d.project_version == @pv
+            "FOR d IN @@deployments FILTER d.environment == @e AND d.release == @pv
                AND d.superseded_by != null
                UPDATE d WITH {rolled_back: true} IN @@deployments",
             json!({"e": env, "pv": pv}),
@@ -631,12 +641,12 @@ impl Store {
         .map(|_| ())
     }
 
-    /// Where a project version runs now.
+    /// Where a release runs now.
     pub async fn running_in(&self, pv: &str) -> Result<Vec<String>> {
-        let pv = self.pv_id(pv)?;
+        let pv = self.release_id(pv)?;
         Ok(self
             .aql(
-                "FOR d IN @@deployments FILTER d.project_version == @pv AND d.state == 'succeeded'
+                "FOR d IN @@deployments FILTER d.release == @pv AND d.state == 'succeeded'
                    AND d.superseded_by == null RETURN DISTINCT d.environment",
                 json!({"pv": pv}),
             )
@@ -651,7 +661,9 @@ impl Store {
 
     /// Record a build (an artifact keyed by `closure_hash` and target), with `build_of` edges to
     /// the versions it was made from and `built_for` the deploy target (default `default`).
-    /// Idempotent: the same closure and target is the same build.
+    /// Idempotent: the same closure and target is the same build. A `platform` in `doc`
+    /// (`linux`, `macos`, `windows`: the build target it was made for, H-28) is part of the
+    /// build's identity: one release has one build per platform.
     pub async fn record_build(
         &self,
         closure_hash: &str,
@@ -660,10 +672,24 @@ impl Store {
         versions: &[String],
         deploy_target: Option<&str>,
     ) -> Result<Value> {
+        let mut d = doc;
+        let platform = match d.get("platform") {
+            None | Some(Value::Null) => None,
+            Some(p) => {
+                let list = crate::releases::normalize_build_targets(&json!([p]))?;
+                list.into_iter().next()
+            }
+        };
+        // optional properties are not stored as null (N-3)
+        if let Some(o) = d.as_object_mut() {
+            o.remove("platform");
+        }
+        if let Some(p) = &platform {
+            d["platform"] = json!(p);
+        }
         let key = self
             .db
-            .pkey(&blake3::hash(format!("{closure_hash}|{target}").as_bytes()).to_hex()[..24])?;
-        let mut d = doc;
+            .pkey(&build_local_key(closure_hash, target, platform.as_deref()))?;
         d["_key"] = json!(key);
         d["closure_hash"] = json!(closure_hash);
         d["target"] = json!(target);
@@ -713,18 +739,25 @@ impl Store {
         self.get_node(&id).await
     }
 
-    // ------------------------------------------------------------------ project versions
+    // ------------------------------------------------------------------ releases
 
-    /// A project version with what it holds and where it runs.
-    pub async fn get_project_version(&self, pv: &str) -> Result<Value> {
-        let id = self.pv_id(pv)?;
+    /// A release with what it holds and where it runs.
+    pub async fn get_release(&self, pv: &str) -> Result<Value> {
+        let id = self.release_id(pv)?;
         let mut d = self.get_node(&id).await?;
         let tree = self.tree(Some(&id)).await?;
         d["nodes"] = json!(tree.version_of.len());
         d["code"] = json!(tree.nodes_in("code").count());
         d["tests"] = json!(tree.nodes_in("tests").count());
         d["running_in"] = json!(self.running_in(&id).await?);
-        d["current"] = json!(self.current_version().await? == id);
+        d["current"] = json!(self.current_release().await? == id);
+        // label, state and whether everything passed: what people and the Git sync need (B4.12)
+        if let (Some(o), Some(st)) = (
+            d.as_object_mut(),
+            self.release_status(&id).await?.as_object().cloned(),
+        ) {
+            o.extend(st);
+        }
         d["deployments"] = json!(
             self.aql(
                 "FOR e IN @@has_deployment FILTER e._from == @pv LET x = DOCUMENT(e._to)
@@ -737,11 +770,11 @@ impl Store {
         Ok(d)
     }
 
-    /// Every project version with where it runs, newest first.
-    pub async fn project_versions_overview(&self) -> Result<Vec<Value>> {
-        let cur = self.current_version().await?;
+    /// Every release with where it runs, newest first.
+    pub async fn releases_overview(&self) -> Result<Vec<Value>> {
+        let cur = self.current_release().await?;
         let mut out = Vec::new();
-        for v in self.list_project_versions().await? {
+        for v in self.list_releases().await? {
             let id = v["_id"].as_str().unwrap_or_default().to_string();
             let mut x = v.clone();
             x["running_in"] = json!(self.running_in(&id).await?);
@@ -751,25 +784,32 @@ impl Store {
         Ok(out)
     }
 
-    /// A hotfix: a new open project version based on a frozen one, starting with its tree.
+    /// A hotfix: a new open release based on a frozen one, starting with its tree.
     pub async fn create_hotfix(&self, frozen: &str, name: Option<&str>, by: &str) -> Result<Value> {
-        let id = self.pv_id(frozen)?;
+        let id = self.release_id(frozen)?;
         let d = self.get_node(&id).await?;
         if d["state"] != "frozen" {
             return Err(StoreError::Invalid(format!(
                 "{} is open; change it directly instead of hotfixing it",
-                d["name"].as_str().unwrap_or(&id)
+                d["label"].as_str().unwrap_or(&id)
             )));
         }
-        let name = name
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{}-hotfix", d["name"].as_str().unwrap_or("r")));
+        // a hotfix is the next free patch on the frozen release's own line (D-077)
         let mut v = self
-            .create_project_version(Some(&name), Some(&id), by)
+            .create_release_with(
+                &crate::releases::NewRelease {
+                    name: name.map(str::to_string),
+                    major: d["major"].as_u64(),
+                    minor: d["minor"].as_u64(),
+                    based_on: Some(id.clone()),
+                    ..Default::default()
+                },
+                by,
+            )
             .await?;
         self.db
             .patch(
-                "project_versions",
+                "releases",
                 v["_key"].as_str().unwrap_or_default(),
                 &json!({"hotfix_of": id}),
                 None,
@@ -779,8 +819,8 @@ impl Store {
         Ok(v)
     }
 
-    /// What changed between two project versions, node by node.
-    pub async fn diff_project_versions(&self, a: &str, b: &str) -> Result<Value> {
+    /// What changed between two releases, node by node.
+    pub async fn diff_releases(&self, a: &str, b: &str) -> Result<Value> {
         let (ta, tb) = (self.tree(Some(a)).await?, self.tree(Some(b)).await?);
         let all: BTreeSet<String> = ta
             .version_of
@@ -826,9 +866,9 @@ impl Store {
         )
     }
 
-    /// Traceability of one project version (gates): requirements and their status, failing
+    /// Traceability of one release (gates): requirements and their status, failing
     /// and unverified requirements, orphans.
-    pub async fn project_version_trace(&self, pv: &str) -> Result<Value> {
+    pub async fn release_trace(&self, pv: &str) -> Result<Value> {
         let v = self.view(Some(pv)).await?;
         let mut reqs = Vec::new();
         let (mut failing, mut unverified, mut at_risk) = (Vec::new(), Vec::new(), Vec::new());
@@ -863,7 +903,7 @@ impl Store {
             .into_iter()
             .map(|o| o["id"].clone())
             .collect();
-        Ok(json!({"project_version": v.pv, "requirements": reqs,
+        Ok(json!({"release": v.pv, "requirements": reqs,
                   "failing_requirements": failing, "unverified_requirements": unverified,
                   "at_risk_requirements": at_risk, "orphans": orphans}))
     }

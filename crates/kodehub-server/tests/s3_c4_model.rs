@@ -25,7 +25,7 @@ async fn versioned_c4_model_requirements_use_cases_lifecycle() {
         .contains("never leaks"));
 
     // contexts / containers / components have versions; editing one writes a new version into
-    // the current project version (the old one stays, held by no current tree)
+    // the current release (the old one stays, held by no current tree)
     let v1 = t
         .ok(
             "GET",
@@ -37,7 +37,7 @@ async fn versioned_c4_model_requirements_use_cases_lifecycle() {
     assert_eq!(v1[0]["state"], "accepted");
     assert_eq!(v1[0]["current"], true);
     assert_eq!(v1[0]["collection"], "component_versions");
-    assert_eq!(v1[0]["project_versions"].as_array().unwrap().len(), 1);
+    assert_eq!(v1[0]["releases"].as_array().unwrap().len(), 1);
     t.ok(
         "PATCH",
         "/api/nodes/components/password-hashing",
@@ -55,7 +55,7 @@ async fn versioned_c4_model_requirements_use_cases_lifecycle() {
     assert_eq!(v2[0]["current"], true);
     assert_eq!(v2[0]["seq"], 2);
     assert_eq!(v2[1]["current"], false);
-    assert!(v2[1]["project_versions"].as_array().unwrap().is_empty());
+    assert!(v2[1]["releases"].as_array().unwrap().is_empty());
     // its container's and context's versions follow (they list their children)
     let cv = t
         .ok(

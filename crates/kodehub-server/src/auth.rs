@@ -62,7 +62,7 @@ const REMOTE_AGENT_WRITES: &[&str] = &[
 /// True when a remote agent may make this (non-GET) call.
 pub fn remote_agent_may_write(path: &str) -> bool {
     // a work item's proposal is driven by Kodehub's own agents and humans, never a remote
-    // agent (as v0.1 changesets were) — it may create and follow work items only
+    // agent — it may create and follow work items only
     if path.starts_with("/api/work-items/") && path.contains("/proposal") {
         return false;
     }
@@ -215,7 +215,7 @@ pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next)
         // reading endpoints that use POST for a query body
         let read_post = matches!(
             path.as_str(),
-            "/api/query" | "/api/traverse" | "/api/project-versions/bisect"
+            "/api/query" | "/api/traverse" | "/api/releases/bisect"
         );
         if perm < need && !(read_post && perm >= Permission::Read) {
             return forbidden(&format!(

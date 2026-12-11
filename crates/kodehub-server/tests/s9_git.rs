@@ -218,7 +218,7 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
             .any(|s| s.ends_with(".rs") || s.ends_with(".py")),
         "{syms:?}"
     );
-    // the imported code is in the current project version
+    // the imported code is in the current release
     let dbl = t.ok("GET", "/api/symbols/double", None).await;
     assert_eq!(dbl["version"]["body"], "helper(x) * 2");
     let tree = t.store.tree(None).await.unwrap();

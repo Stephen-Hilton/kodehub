@@ -208,7 +208,7 @@ export function ProposalCard({ cs, requirementsTitle }: { cs: Proposal; requirem
       )}
       {c.state === "ready" && (
         <div className="row" style={{ marginTop: 10 }}>
-          <button className="btn good sm" disabled={busy} onClick={() => act(() => api.accept(c._key), "Accepted into the project version")} data-testid="cs-accept">Accept</button>
+          <button className="btn good sm" disabled={busy} onClick={() => act(() => api.accept(c._key), "Accepted into the release")} data-testid="cs-accept">Accept</button>
         </div>
       )}
       {c.error && (
@@ -323,7 +323,7 @@ function Chat({ selectedNode, onClearRef }: { selectedNode: string | null; onCle
                     }}>Discard</button>
                   </div>
                 )}
-                {m.status === "applied" && <div className="faint" style={{ fontSize: 11, marginTop: 4 }}>✓ applied{(m.work_item ?? m.changeset) ? ` · work item ${m.work_item ?? m.changeset}` : ""}</div>}
+                {m.status === "applied" && <div className="faint" style={{ fontSize: 11, marginTop: 4 }}>✓ applied{m.work_item ? ` · work item ${m.work_item}` : ""}</div>}
                 {m.status === "discarded" && <div className="faint" style={{ fontSize: 11, marginTop: 4 }}>discarded</div>}
               </div>
             )}

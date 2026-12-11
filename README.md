@@ -136,10 +136,16 @@ make live-test  # real Claude Code agents (M4 MCP + M5 demo); token chosen by en
 ```
 
 v0.1 acceptance tests: `kodehub-store/tests/s2_identity.rs`, `s6_queue.rs`;
-`kodehub-server/tests/s2_http_auth.rs`, `s3_c4_model.rs`, `m7_releases.rs` (S4),
+`kodehub-server/tests/s2_http_auth.rs`, `s3_c4_model.rs`, `m7_deployments.rs` (S4),
 `s7_containers.rs`, `s8_agents.rs`, `s8_agent_containers.rs`, `s9_git.rs`, `s11_oauth_mcp.rs`;
 `kodehub-storage/tests/s5_storage.rs`, `s5_seaweedfs.rs`; `kodehub-scheduler/tests/s6_scheduler.rs`;
 `kodehub-runner/tests/s7_bundles.rs`; `app/e2e/demo.spec.ts`, `app/e2e/v01.spec.ts`.
+
+Build spec Part B (releases: labels and ordering, saved defaults, root hash, build targets,
+migration, the retired-terms check): `kodehub-core/src/semver.rs`,
+`kodehub-store/tests/b1_releases.rs`, `kodehub-server/tests/b1_releases_api.rs`,
+`kodehub-core/tests/terms_check.rs`, `app/e2e/releases.spec.ts`. The CLI: `kodehub release
+new|list|show|verify|freeze|diff`.
 
 | Milestone | Acceptance tests |
 | --- | --- |
@@ -150,7 +156,7 @@ v0.1 acceptance tests: `kodehub-store/tests/s2_identity.rs`, `s6_queue.rs`;
 | M4 | `crates/kodehub-server/tests/m4_http_api.rs`, `m4_claude_mcp.rs` (live) |
 | M5 | `crates/kodehub-server/tests/m5_agents_demo.rs` (recorded), `m5_live_claude_code.rs` (live), `crates/kodehub-agents/tests/api_backend.rs` |
 | M6 | `app/e2e/demo.spec.ts` (Playwright), `app/src/lib/*.test.ts` |
-| M7 | `crates/kodehub-server/tests/m7_releases.rs` |
+| M7 | `crates/kodehub-server/tests/m7_deployments.rs` |
 | M8 | `crates/kodehub-runner/tests/m8_pyo3_binding.rs` |
 
 ## Use Kodehub from Claude Code

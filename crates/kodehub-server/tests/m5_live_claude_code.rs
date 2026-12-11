@@ -63,13 +63,13 @@ async fn demo_scenario_on_claude_code_backend() {
     let cs = loop {
         assert!(std::time::Instant::now() < deadline, "live demo timed out");
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let list = t.ok("GET", "/api/changesets", None).await;
+        let list = t.ok("GET", "/api/proposals", None).await;
         let Some(c) = list.as_array().unwrap().first().cloned() else {
             continue;
         };
         let cs_key = c["_key"].as_str().unwrap().to_string();
         let full = t
-            .ok("GET", &format!("/api/changesets/{cs_key}"), None)
+            .ok("GET", &format!("/api/work-items/{cs_key}/proposal"), None)
             .await;
         if let Some(e) = full["error"].as_str() {
             panic!(
@@ -80,19 +80,23 @@ async fn demo_scenario_on_claude_code_backend() {
         match full["state"].as_str().unwrap() {
             "planned" if !approved => {
                 eprintln!("plan: {}", full["plan"]["summary"]);
-                t.uok("POST", &format!("/api/changesets/{cs_key}/approve"), None)
-                    .await;
+                t.uok(
+                    "POST",
+                    &format!("/api/work-items/{cs_key}/proposal/approve"),
+                    None,
+                )
+                .await;
                 approved = true;
             }
-            "merged" | "escalated" | "rejected" => break full,
+            "accepted" | "escalated" | "rejected" => break full,
             s => eprintln!("state: {s}"),
         }
     };
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap();
     eprintln!("activity: {}", pretty(&cs["activity"]));
     assert_eq!(
-        cs["state"], "merged",
-        "changeset {} ended {}",
+        cs["state"], "accepted",
+        "proposal {} ended {}",
         cs["_key"], cs["state"]
     );
     // a reviewer ran blind, at least one review, tests passed before merge

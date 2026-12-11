@@ -1,10 +1,10 @@
-//! The environment agent (doc 06, D-059, D-060): deploys project versions through gates.
+//! The environment agent (doc 06, D-059, D-060): deploys releases through gates.
 //! Gates are deterministic checks (decisions.md D-027), recorded on the deployment and in its
 //! deploy logs.
 //!
-//! - → test:    the project version builds for every target (Rust lib + Python package).
+//! - → test:    the release builds for every target (Rust lib + Python package).
 //! - → qa:      every test passes; no requirement fails or is unverified; no orphans; the tests
-//!   of live use cases are in the project version.
+//!   of live use cases are in the release.
 //! - → preprod: smoke run (every test re-executed).
 //! - → prod:    smoke run, and a human approved the deployment.
 //!
@@ -108,7 +108,7 @@ impl EnvironmentAgent<'_> {
         }
     }
 
-    /// The checks for project version `pv` entering `env` (spec §16.3). `approved`: a human
+    /// The checks for release `pv` entering `env` (spec §16.3). `approved`: a human
     /// approved this deployment.
     pub async fn gate_checks(&self, pv: &str, env: &str, approved: bool) -> Result<Value> {
         let envs = self.store.env_defs().await?;
@@ -127,8 +127,8 @@ impl EnvironmentAgent<'_> {
             "tests" => {
                 let (_, t) = self.tests_gate(&g, "all tests pass", false).await?;
                 checks.push(t);
-                // evaluated on the project version itself, not the working tree
-                let rep = self.store.project_version_trace(pv).await?;
+                // evaluated on the release itself, not the working tree
+                let rep = self.store.release_trace(pv).await?;
                 let mut risky = rep["unverified_requirements"]
                     .as_array()
                     .cloned()
@@ -144,7 +144,7 @@ impl EnvironmentAgent<'_> {
                 checks.push(json!({"check": "no failing requirements", "ok": failing.as_array().map(|a| a.is_empty()).unwrap_or(false), "failing": failing}));
                 let orphans = rep["orphans"].clone();
                 checks.push(json!({"check": "no orphans", "ok": orphans.as_array().map(|a| a.is_empty()).unwrap_or(false), "orphans": orphans}));
-                // live use cases' tests must be in the project version (spec §16.3)
+                // live use cases' tests must be in the release (spec §16.3)
                 let missing = self.live_use_case_tests_missing(&g).await?;
                 checks.push(json!({"check": "live use cases are covered", "ok": missing.is_empty(), "missing": missing}));
             }
@@ -161,7 +161,7 @@ impl EnvironmentAgent<'_> {
         }
         let ok = checks.iter().all(|c| c["ok"] == json!(true));
         Ok(
-            json!({"ok": ok, "environment": env, "project_version": pv, "checks": checks, "checked_at": now_iso()}),
+            json!({"ok": ok, "environment": env, "release": pv, "checks": checks, "checked_at": now_iso()}),
         )
     }
 
@@ -214,10 +214,7 @@ impl EnvironmentAgent<'_> {
     pub async fn run(&self, key: &str, by: &str) -> Result<Value> {
         self.store.start_deployment(key).await?;
         let d = self.store.get_deployment(key).await?;
-        let pv = d["project_version"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
+        let pv = d["release"].as_str().unwrap_or_default().to_string();
         let env = d["environment"].as_str().unwrap_or_default().to_string();
         let approved = !d["approved_by"].is_null();
         let gate = match self.gate_checks(&pv, &env, approved).await {
@@ -274,7 +271,7 @@ impl EnvironmentAgent<'_> {
         let dir = self.runner.home.join("envs").join(env).join(target);
         std::fs::create_dir_all(&dir).map_err(|e| AgentError::Workflow(e.to_string()))?;
         let cfg = format!(
-            "# simulated {env} environment, target {target}\nenvironment = \"{env}\"\nnamespace = \"{}\"\nproject_version = \"{pv}\"\ndeployed_at = \"{}\"\nstubs_allowed = {}\n",
+            "# simulated {env} environment, target {target}\nenvironment = \"{env}\"\nnamespace = \"{}\"\nrelease = \"{pv}\"\ndeployed_at = \"{}\"\nstubs_allowed = {}\n",
             dep["namespace"].as_str().unwrap_or(""),
             now_iso(),
             env == "dev"
@@ -287,16 +284,16 @@ impl EnvironmentAgent<'_> {
         )
     }
 
-    /// Promote a project version one environment up (gated).
+    /// Promote a release one environment up (gated).
     pub async fn promote(&self, pv: &str, env: &str, by: &str) -> Result<Value> {
         self.deploy(pv, env, by, "promote", true).await
     }
 
-    /// Roll an environment back to the project version it ran before (gated).
+    /// Roll an environment back to the release it ran before (gated).
     pub async fn rollback(&self, env: &str, by: &str) -> Result<Value> {
         let Some(target) = self.store.rollback_target(env).await? else {
             return Err(AgentError::Workflow(format!(
-                "{env} has no earlier project version to roll back to"
+                "{env} has no earlier release to roll back to"
             )));
         };
         let current: Vec<String> = self
@@ -304,7 +301,7 @@ impl EnvironmentAgent<'_> {
             .current_deployments(env)
             .await?
             .iter()
-            .filter_map(|d| d["project_version"].as_str().map(str::to_string))
+            .filter_map(|d| d["release"].as_str().map(str::to_string))
             .collect();
         let out = self.deploy(&target, env, by, "rollback", false).await?;
         if out["deployed"] == true {
@@ -318,11 +315,11 @@ impl EnvironmentAgent<'_> {
         Ok(out)
     }
 
-    /// Bisect: the first project version whose tests fail, along the line of versions from
+    /// Bisect: the first release whose tests fail, along the line of versions from
     /// `good` to `bad` (each `based_on` the one before; hotfix branches elsewhere are ignored).
     pub async fn bisect(&self, good: &str, bad: &str, test: Option<&str>) -> Result<Value> {
-        let good = self.store.pv_id(good)?;
-        let bad = self.store.pv_id(bad)?;
+        let good = self.store.release_id(good)?;
+        let bad = self.store.release_id(bad)?;
         // walk back from bad to good
         let mut ordered: Vec<Value> = Vec::new();
         let mut cur = Some(bad.clone());
@@ -343,7 +340,7 @@ impl EnvironmentAgent<'_> {
             .unwrap_or(true)
         {
             return Err(AgentError::Workflow(
-                "good is not an earlier project version on the line of bad (based_on)".into(),
+                "good is not an earlier release on the line of bad (based_on)".into(),
             ));
         }
         if ordered.len() < 2 {
@@ -374,7 +371,7 @@ impl EnvironmentAgent<'_> {
                 .await?;
             let pass = out.iter().all(|o| o.status == "pass");
             cache.insert(mid, pass);
-            steps.push(json!({"project_version": id, "pass": pass}));
+            steps.push(json!({"release": id, "pass": pass}));
             if pass {
                 lo = mid
             } else {
@@ -384,7 +381,7 @@ impl EnvironmentAgent<'_> {
         let first_bad = ordered[hi]["_id"].clone();
         let diff = self
             .store
-            .diff_project_versions(
+            .diff_releases(
                 ordered[lo]["_id"].as_str().unwrap_or_default(),
                 first_bad.as_str().unwrap_or_default(),
             )

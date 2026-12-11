@@ -237,7 +237,7 @@ pub async fn invariants(State(s): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({"ok": p.is_empty(), "problems": p})))
 }
 
-/// Code and test nodes of the current project version, with their version there.
+/// Code and test nodes of the current release, with their version there.
 pub async fn list_symbols(State(s): State<AppState>) -> ApiResult<Vec<Value>> {
     let tree = s.store.tree(None).await?;
     let mut pairs = Vec::new();
@@ -374,7 +374,7 @@ pub async fn symbol_detail(State(s): State<AppState>, Path(key): Path<String>) -
 
 #[derive(Deserialize)]
 pub struct MapQuery {
-    /// A project version (key or id): show the system as it is there. Default: the current one.
+    /// A release (key or id): show the system as it is there. Default: the current one.
     pub at: Option<String>,
 }
 
@@ -388,13 +388,13 @@ fn map_level(coll: &str) -> &'static str {
     }
 }
 
-/// The system map of a project version: C4 nodes + code and tests with health, structural and
+/// The system map of a release: C4 nodes + code and tests with health, structural and
 /// code edges, and (live view) ghost nodes from open proposals and C4 nodes awaiting placement.
 pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiResult<Value> {
     let store = &s.store;
-    let current = store.current_version().await?;
+    let current = store.current_release().await?;
     let pv = match &q.at {
-        Some(a) => store.pv_id(a)?,
+        Some(a) => store.release_id(a)?,
         None => current.clone(),
     };
     let live = pv == current;
@@ -609,28 +609,28 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
             n["in_progress"] = json!(busy.get(&id).copied().unwrap_or(0));
         }
     }
-    let pv_doc = store.get_project_version(&pv).await?;
+    let pv_doc = store.get_node(&pv).await?;
     Ok(Json(json!({
         "mission": mission, "nodes": nodes, "edges": out_edges,
-        "at": q.at, "project_version": {"id": pv, "name": pv_doc["name"], "state": pv_doc["state"],
+        "at": q.at, "release": {"id": pv, "label": pv_doc["label"], "name": pv_doc["name"], "state": pv_doc["state"],
                                          "current": live},
     })))
 }
 
-/// Project versions (opened, frozen) and accepted proposals, oldest first — the time slider's
-/// stops. Each stop names the project version to show.
+/// Releases (opened, frozen) and accepted proposals, oldest first — the time slider's
+/// stops. Each stop names the release to show.
 pub async fn timeline(State(s): State<AppState>) -> ApiResult<Value> {
     let rows = s
         .store
         .aql(
-            "LET pvs = (FOR v IN @@project_versions
-                          RETURN {kind: v.state == 'frozen' ? 'frozen' : 'version', id: v._id, key: v._key,
-                                  label: v.name, at: v.frozen_at || v.created_at, project_version: v._id,
+            "LET pvs = (FOR v IN @@releases
+                          RETURN {kind: v.state == 'frozen' ? 'frozen' : 'release', id: v._id, key: v._key,
+                                  label: v.label, at: v.frozen_at || v.created_at, release: v._id,
                                   symbols: []})
              LET accepts = (FOR w IN @@w FILTER w.project == @p AND w.proposal.state == 'accepted'
                               RETURN {kind: 'accept', id: w._id, key: w._key,
                                       label: w.proposal.title || w.title || w.kind, at: w.proposal.accepted_at,
-                                      project_version: w.proposal.accepted_into,
+                                      release: w.proposal.accepted_into,
                                       symbols: ATTRIBUTES(w.proposal.accepted_versions || {})})
              FOR e IN UNION(pvs, accepts) SORT e.at RETURN e",
             json!({"@w": "work_items", "p": s.store.db.require_project()?}),
@@ -713,7 +713,7 @@ fn guard_api_edge(collection: &str) -> Result<(), ApiError> {
             "`{collection}` edges change code or coverage — propose them in a work item's proposal (propose_edge)"
         )));
     }
-    if matches!(collection, "has_version" | "based_on") {
+    if matches!(collection, "has_version" | "has_release" | "based_on") {
         return Err(ApiError::bad_request(format!(
             "`{collection}` edges belong to the version tree and are written by the orchestrator"
         )));

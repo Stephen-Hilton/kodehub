@@ -169,7 +169,7 @@ pub const DOCUMENT_COLLECTIONS: &[&str] = &[
     "components",
     "code",
     "tests",
-    "project_versions",
+    "releases",
     "context_versions",
     "container_versions",
     "component_versions",
@@ -191,6 +191,7 @@ pub const EDGE_COLLECTIONS: &[&str] = &[
     "owns",
     "contains",
     "has_version",
+    "has_release",
     "based_on",
     "calls",
     "depends_on",
@@ -221,8 +222,16 @@ pub const EDGE_COLLECTIONS: &[&str] = &[
 const C4: &[&str] = &["contexts", "containers", "components"];
 const LEAVES: &[&str] = &["code", "tests"];
 const NODES: &[&str] = &["contexts", "containers", "components", "code", "tests"];
+const NODE_VERSIONS: &[&str] = &[
+    "context_versions",
+    "container_versions",
+    "component_versions",
+    "code_versions",
+    "test_versions",
+];
+/// Everything a `contains` walk passes through: the release root and the node versions.
 const VERSIONS: &[&str] = &[
-    "project_versions",
+    "releases",
     "context_versions",
     "container_versions",
     "component_versions",
@@ -267,16 +276,14 @@ pub fn edge_definitions() -> Vec<(&'static str, Vec<&'static str>, Vec<&'static 
             cat(&[&["projects"], C4, VERSIONS]),
             cat(&[NODES, VERSIONS]),
         ),
+        // a version belongs to a node; a release belongs to a project (N-9)
         (
             "has_version",
-            cat(&[&["projects", "requirements"], NODES]),
-            cat(&[VERSIONS, &["requirement_versions"]]),
+            cat(&[&["requirements"], NODES]),
+            cat(&[NODE_VERSIONS, &["requirement_versions"]]),
         ),
-        (
-            "based_on",
-            vec!["project_versions"],
-            vec!["project_versions"],
-        ),
+        ("has_release", vec!["projects"], vec!["releases"]),
+        ("based_on", vec!["releases"], vec!["releases"]),
         ("calls", LEAVES.to_vec(), vec!["code"]),
         ("depends_on", LEAVES.to_vec(), vec!["code"]),
         ("member_of", vec!["code"], vec!["code"]),
@@ -307,11 +314,7 @@ pub fn edge_definitions() -> Vec<(&'static str, Vec<&'static str>, Vec<&'static 
             vec!["agent_chat_msgs"],
         ),
         ("refers_to", vec!["agent_chat_msgs"], all_nodes.clone()),
-        (
-            "has_work_item",
-            vec!["project_versions"],
-            vec!["work_items"],
-        ),
+        ("has_work_item", vec!["releases"], vec!["work_items"]),
         ("intends_changes", vec!["work_items"], NODES.to_vec()),
         ("targets", vec!["schedules"], cat(&[&["projects"], NODES])),
         (
@@ -342,7 +345,7 @@ pub fn edge_definitions() -> Vec<(&'static str, Vec<&'static str>, Vec<&'static 
         ),
         (
             "has_deployment",
-            vec!["project_versions", "environments"],
+            vec!["releases", "environments"],
             vec!["deployments"],
         ),
         ("uses", vec!["deployments"], vec!["deployers"]),
@@ -372,7 +375,7 @@ pub const IMMUTABLE_COLLECTIONS: &[&str] = &[
 /// Default environments, lowest first (the `environments` setting may change them).
 pub const ENVIRONMENTS: &[&str] = &["dev", "test", "qa", "preprod", "prod"];
 
-/// Stages of a work item's proposal (D-058; the v0.1 changeset states).
+/// Stages of a work item's proposal (D-058).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposalState {

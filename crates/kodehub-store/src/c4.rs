@@ -234,7 +234,7 @@ impl Store {
         Ok(t.version(&node_id).map(str::to_string))
     }
 
-    /// Place every node and refresh every definition in the current project version (after a
+    /// Place every node and refresh every definition in the current release (after a
     /// seed or an import).
     pub async fn sync_all_c4_versions(&self, by: &str) -> Result<usize> {
         self.sync_tree(by).await
@@ -390,7 +390,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Test counts per node (spec §8.3, §14.4) in the current project version: `own` (tests
+    /// Test counts per node (spec §8.3, §14.4) in the current release: `own` (tests
     /// reaching a code node, or tests a C4 node directly holds) and `total` (everything
     /// beneath), each with passed / failed / total from the latest formal run at the current
     /// closure, plus how many of the tests are built.
@@ -878,10 +878,10 @@ impl Store {
 
     // ------------------------------------------------------------------ lifecycle
 
-    /// Lifecycle per node with roll-up (spec §14.4), against the current project version.
+    /// Lifecycle per node with roll-up (spec §14.4), against the current release.
     ///
-    /// Code: planned (not in the current project version) → in_build (a candidate version is
-    /// pending or work is active) → ready_for_test (in the project version, tests exist) →
+    /// Code: planned (not in the current release) → in_build (a candidate version is
+    /// pending or work is active) → ready_for_test (in the release, tests exist) →
     /// live (its tests pass). An explicit `lifecycle: in_build` on the node (rework started)
     /// wins over the derived state. Parents roll up their children (`roll_up`), and a parent is
     /// not ready for test while a child is planned or in build unless

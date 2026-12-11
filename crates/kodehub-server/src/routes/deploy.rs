@@ -1,5 +1,6 @@
-//! Project versions, environments and deployments (D-059, D-060; doc 06). A project version is
-//! the release; deploying it into an environment goes through the environment agent's gates.
+//! Releases, environments and deployments (D-059, D-060, D-076; doc 06). A release is the
+//! project-level snapshot; deploying it into an environment goes through the environment
+//! agent's gates.
 
 use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};
@@ -26,56 +27,90 @@ fn agent(s: &AppState) -> EnvironmentAgent<'_> {
     }
 }
 
-// ---------------------------------------------------------------------- project versions
+// ---------------------------------------------------------------------- releases
 
-/// Every project version, newest first, with where it runs.
-pub async fn list_versions(State(s): State<AppState>) -> ApiResult<Vec<Value>> {
-    Ok(Json(s.store.project_versions_overview().await?))
+/// A client never writes the properties Kodehub computes (`label`, `root_hash`, …; N-3).
+fn refuse_sys_fields(body: &Value) -> Result<(), ApiError> {
+    if let Some(k) = body.as_object().and_then(|o| {
+        o.keys()
+            .find(|k| kodehub_store::releases::RELEASE_SYS_FIELDS.contains(&k.as_str()))
+    }) {
+        return Err(ApiError::bad_request(format!(
+            "`{k}` of a release is set by Kodehub and cannot be written"
+        )));
+    }
+    Ok(())
 }
 
-pub async fn get_version(State(s): State<AppState>, Path(k): Path<String>) -> ApiResult<Value> {
-    Ok(Json(s.store.get_project_version(&k).await?))
+/// Every release, newest first by semantic-versioning order, with where it runs.
+pub async fn list_releases(State(s): State<AppState>) -> ApiResult<Vec<Value>> {
+    Ok(Json(s.store.releases_overview().await?))
+}
+
+/// One release (by key, id or label) with its label, state, root hash, where it runs and
+/// whether its tests, use cases and build targets have all passed.
+pub async fn get_release(State(s): State<AppState>, Path(k): Path<String>) -> ApiResult<Value> {
+    let id = s.store.resolve_release(&k).await?;
+    Ok(Json(s.store.get_release(&id).await?))
 }
 
 #[derive(Deserialize, Default)]
-pub struct NewVersionBody {
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The version it starts from (default: the current one).
-    #[serde(default)]
-    pub based_on: Option<String>,
-    /// Make it the project's current version (default true).
+pub struct NewReleaseBody {
+    #[serde(flatten)]
+    pub release: kodehub_store::releases::NewRelease,
+    /// Make it the project's current release (default true).
     #[serde(default)]
     pub make_current: Option<bool>,
 }
 
-/// Open a new project version (the next release), starting from another's tree.
-pub async fn create_version(
+/// Open a new release (the next one), starting from another's tree (default: the current
+/// one). Label numbers left out are filled from the previous release and saved.
+pub async fn create_release(
     State(s): State<AppState>,
     Extension(who): Extension<Principal>,
-    body: Option<Json<NewVersionBody>>,
+    body: Option<Json<Value>>,
 ) -> ApiResult<Value> {
-    let b = body.map(|b| b.0).unwrap_or_default();
-    let base = match b.based_on {
-        Some(x) => s.store.pv_id(&x)?,
-        None => s.store.current_version().await?,
-    };
-    let v = s
-        .store
-        .create_project_version(b.name.as_deref(), Some(&base), &who.id())
-        .await?;
+    let raw = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    refuse_sys_fields(&raw)?;
+    let mut b: NewReleaseBody =
+        serde_json::from_value(raw).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    b.release.based_on = Some(match &b.release.based_on {
+        Some(x) => s.store.resolve_release(x).await?,
+        None => s.store.current_release().await?,
+    });
+    let v = s.store.create_release_with(&b.release, &who.id()).await?;
     if b.make_current.unwrap_or(true) {
         s.store
-            .set_current_version(v["_id"].as_str().unwrap_or_default())
+            .set_current_release(v["_id"].as_str().unwrap_or_default())
             .await?;
     }
-    s.events
-        .emit("project_version.changed", json!({"id": v["_id"]}));
+    s.events.emit("release.changed", json!({"id": v["_id"]}));
     Ok(Json(
         s.store
-            .get_project_version(v["_id"].as_str().unwrap_or_default())
+            .get_release(v["_id"].as_str().unwrap_or_default())
             .await?,
     ))
+}
+
+/// Rename or relabel an open release. `label` and `root_hash` are computed, never written.
+pub async fn patch_release(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(k): Path<String>,
+    Json(patch): Json<Value>,
+) -> ApiResult<Value> {
+    refuse_sys_fields(&patch)?;
+    let id = s.store.resolve_release(&k).await?;
+    s.store.update_release(&id, &patch, &who.id()).await?;
+    s.events
+        .emit("release.changed", json!({"id": id, "change": "relabelled"}));
+    Ok(Json(s.store.get_release(&id).await?))
+}
+
+/// Recompute a release's root hash from its tree and compare it with the stored one.
+pub async fn verify_release(State(s): State<AppState>, Path(k): Path<String>) -> ApiResult<Value> {
+    let id = s.store.resolve_release(&k).await?;
+    Ok(Json(s.store.verify_release(&id).await?))
 }
 
 #[derive(Deserialize, Default)]
@@ -84,8 +119,8 @@ pub struct FreezeBody {
     pub reason: Option<String>,
 }
 
-/// Freeze a project version (a milestone): it never changes again.
-pub async fn freeze_version(
+/// Freeze a release (a milestone): it never changes again.
+pub async fn freeze_release(
     State(s): State<AppState>,
     Extension(who): Extension<Principal>,
     Path(k): Path<String>,
@@ -94,24 +129,20 @@ pub async fn freeze_version(
     let reason = body
         .and_then(|b| b.0.reason)
         .unwrap_or_else(|| "frozen by hand".into());
-    s.store
-        .freeze_project_version(&k, &who.id(), &reason)
-        .await?;
-    s.events.emit(
-        "project_version.changed",
-        json!({"id": k, "change": "frozen"}),
-    );
-    Ok(Json(s.store.get_project_version(&k).await?))
+    let id = s.store.resolve_release(&k).await?;
+    s.store.freeze_release(&id, &who.id(), &reason).await?;
+    s.events
+        .emit("release.changed", json!({"id": id, "change": "frozen"}));
+    Ok(Json(s.store.get_release(&id).await?))
 }
 
-/// Make an open project version the default for new work.
+/// Make an open release the default for new work.
 pub async fn make_current(State(s): State<AppState>, Path(k): Path<String>) -> ApiResult<Value> {
-    s.store.set_current_version(&k).await?;
-    s.events.emit(
-        "project_version.changed",
-        json!({"id": k, "change": "current"}),
-    );
-    Ok(Json(s.store.get_project_version(&k).await?))
+    let id = s.store.resolve_release(&k).await?;
+    s.store.set_current_release(&id).await?;
+    s.events
+        .emit("release.changed", json!({"id": id, "change": "current"}));
+    Ok(Json(s.store.get_release(&id).await?))
 }
 
 #[derive(Deserialize, Default)]
@@ -120,7 +151,7 @@ pub struct HotfixBody {
     pub name: Option<String>,
 }
 
-/// A hotfix of a frozen project version: a new open version starting from its tree.
+/// A hotfix of a frozen release: a new open release `based_on` it, starting from its tree.
 pub async fn hotfix(
     State(s): State<AppState>,
     Extension(who): Extension<Principal>,
@@ -128,17 +159,18 @@ pub async fn hotfix(
     body: Option<Json<HotfixBody>>,
 ) -> ApiResult<Value> {
     let b = body.map(|b| b.0).unwrap_or_default();
+    let id = s.store.resolve_release(&k).await?;
     let v = s
         .store
-        .create_hotfix(&k, b.name.as_deref(), &who.id())
+        .create_hotfix(&id, b.name.as_deref(), &who.id())
         .await?;
     s.events.emit(
-        "project_version.changed",
+        "release.changed",
         json!({"id": v["_id"], "hotfix_of": v["hotfix_of"]}),
     );
     Ok(Json(
         s.store
-            .get_project_version(v["_id"].as_str().unwrap_or_default())
+            .get_release(v["_id"].as_str().unwrap_or_default())
             .await?,
     ))
 }
@@ -147,11 +179,53 @@ pub async fn diff(
     State(s): State<AppState>,
     Path((a, b)): Path<(String, String)>,
 ) -> ApiResult<Value> {
-    Ok(Json(s.store.diff_project_versions(&a, &b).await?))
+    let (a, b) = (
+        s.store.resolve_release(&a).await?,
+        s.store.resolve_release(&b).await?,
+    );
+    Ok(Json(s.store.diff_releases(&a, &b).await?))
 }
 
 pub async fn trace(State(s): State<AppState>, Path(k): Path<String>) -> ApiResult<Value> {
-    Ok(Json(s.store.project_version_trace(&k).await?))
+    let id = s.store.resolve_release(&k).await?;
+    Ok(Json(s.store.release_trace(&id).await?))
+}
+
+// ---------------------------------------------------------------------- build targets
+
+#[derive(Deserialize)]
+pub struct NodeQuery {
+    pub node: String,
+}
+
+/// The build targets of a container or component, with where the value comes from.
+pub async fn get_build_targets(
+    State(s): State<AppState>,
+    Query(q): Query<NodeQuery>,
+) -> ApiResult<Value> {
+    Ok(Json(s.store.effective_build_targets(&q.node).await?))
+}
+
+#[derive(Deserialize)]
+pub struct BuildTargetsBody {
+    pub node: String,
+    /// A list of platforms (`linux`, `macos`, `windows`), or null to inherit again.
+    #[serde(default)]
+    pub build_targets: Option<Value>,
+}
+
+/// Declare the platforms a compiled container or component is built for (H-28).
+pub async fn put_build_targets(
+    State(s): State<AppState>,
+    Json(b): Json<BuildTargetsBody>,
+) -> ApiResult<Value> {
+    let v = s
+        .store
+        .set_build_targets(&b.node, b.build_targets.as_ref().filter(|v| !v.is_null()))
+        .await?;
+    s.events
+        .emit("node.changed", json!({"id": b.node, "change": "updated"}));
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -200,7 +274,7 @@ pub async fn get_deployment(State(s): State<AppState>, Path(k): Path<String>) ->
 
 #[derive(Deserialize)]
 pub struct DeployBody {
-    pub project_version: String,
+    pub release: String,
     pub environment: String,
     /// `promote` (default; ordered: one environment up at a time) or `hotfix` (straight into
     /// the environment it fixes).
@@ -208,7 +282,7 @@ pub struct DeployBody {
     pub reason: Option<String>,
 }
 
-/// Deploy a project version into an environment (gated). Production waits for a human.
+/// Deploy a release into an environment (gated). Production waits for a human.
 pub async fn deploy(
     State(s): State<AppState>,
     Extension(who): Extension<Principal>,
@@ -216,19 +290,14 @@ pub async fn deploy(
 ) -> ApiResult<Value> {
     let reason = b.reason.unwrap_or_else(|| "promote".into());
     let ordered = reason == "promote";
+    let release = s.store.resolve_release(&b.release).await?;
     let v = agent(&s)
-        .deploy(
-            &b.project_version,
-            &b.environment,
-            &who.id(),
-            &reason,
-            ordered,
-        )
+        .deploy(&release, &b.environment, &who.id(), &reason, ordered)
         .await
         .map_err(agent_err)?;
     s.events.emit(
         "env.deployed",
-        json!({"environment": b.environment, "project_version": b.project_version,
+        json!({"environment": b.environment, "release": b.release,
                "deployed": v["deployed"]}),
     );
     Ok(Json(v))
@@ -273,7 +342,7 @@ pub async fn retry(
     Ok(Json(v))
 }
 
-/// Roll an environment back to the project version it ran before (gated).
+/// Roll an environment back to the release it ran before (gated).
 pub async fn rollback(
     State(s): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -287,7 +356,7 @@ pub async fn rollback(
         .map_err(agent_err)?;
     s.events.emit(
         "env.deployed",
-        json!({"environment": env, "rollback": true, "project_version": v["rolled_back_to"]}),
+        json!({"environment": env, "rollback": true, "release": v["rolled_back_to"]}),
     );
     Ok(Json(v))
 }

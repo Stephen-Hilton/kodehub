@@ -144,7 +144,7 @@ pub struct EditMeta {
     pub by: Option<String>,
     /// Skip queueing coding work (e.g. typo fixes).
     #[serde(default)]
-    pub no_changeset: bool,
+    pub no_work_item: bool,
 }
 
 async fn apply_edit(
@@ -160,7 +160,7 @@ async fn apply_edit(
             "node.changed",
             json!({"id": doc["_id"], "change": "requirement_edited", "revision": doc["revision"]}),
         );
-        if !meta.no_changeset {
+        if !meta.no_work_item {
             s.requirement_edited(key, &by);
         }
     }
@@ -215,7 +215,7 @@ async fn append(s: &AppState, key: &str, field: &str, b: ExampleBody) -> Result<
         json!({field: list}),
         EditMeta {
             by: b.by,
-            no_changeset: false,
+            no_work_item: false,
         },
     )
     .await

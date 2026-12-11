@@ -14,7 +14,7 @@ export function StatusBar({ environment, setEnvironment, environments, settings,
         <select className="select" value={environment} onChange={(e) => setEnvironment(e.target.value)} data-testid="env-select">
           {(environments.length ? environments : [{ name: "dev", order: 0 }]).map((e: Json) => (
             <option key={e.name} value={e.name}>
-              {e.name}{e.order === 0 ? " · working state" : e.running?.length ? ` · ${e.running.map((d: Json) => localKey(d.project_version)).join(", ")}` : " · nothing deployed"}
+              {e.name}{e.order === 0 ? " · working state" : e.running?.length ? ` · ${e.running.map((d: Json) => d.release_label ?? localKey(d.release)).join(", ")}` : " · nothing deployed"}
             </option>
           ))}
         </select>

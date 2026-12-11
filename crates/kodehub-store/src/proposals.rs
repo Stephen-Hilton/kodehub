@@ -1,16 +1,16 @@
-//! Work items carry the proposal (D-058, docs/ontology.md "Work without changesets").
+//! Work items carry the proposal (D-058, docs/ontology.md "Work items carry the proposal").
 //!
 //! A code-changing work item holds its proposal: plan, candidate versions, edges, review
 //! findings, test results, activity and its stage (draft → planned → approved → building →
 //! reviewing → testing → ready → accepted | rejected | escalated). Proposed versions are real,
 //! immutable version nodes with a `has_version` edge in state `candidate` tagged with the work
-//! item, so no project version sees them. **Accepting** writes every new node and edge and
-//! moves the work item's open project version to the new versions in one transaction:
+//! item, so no release sees them. **Accepting** writes every new node and edge and
+//! moves the work item's open release to the new versions in one transaction:
 //! all or nothing, with the ancestor chain built against the tree as it is at that moment.
 //!
 //! The proposal is the work item's `proposal` field; [`Store::get_proposal`] returns it with
 //! `_key` = the work item key (the id agents and the API use), `work_item`, `project` and
-//! `project_version`.
+//! `release`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,7 +110,7 @@ const ACCEPT_WRITE: &[&str] = &[
     "tests",
     "code_versions",
     "test_versions",
-    "project_versions",
+    "releases",
     "context_versions",
     "container_versions",
     "component_versions",
@@ -209,7 +209,7 @@ impl Store {
         p["_id"] = w["_id"].clone();
         p["work_item"] = w["_key"].clone();
         p["project"] = w["project"].clone();
-        p["project_version"] = w["project_version"].clone();
+        p["release"] = w["release"].clone();
         p["agent_type"] = w["agent_type"].clone();
         p["kind"] = w["kind"].clone();
         p["target"] = w["target"].clone();
@@ -228,7 +228,7 @@ impl Store {
                    SORT w.created_at DESC
                    RETURN MERGE(UNSET(w.proposal, 'transcripts'),
                                 {_key: w._key, _id: w._id, work_item: w._key, project: w.project,
-                                 project_version: w.project_version, agent_type: w.agent_type,
+                                 release: w.release, agent_type: w.agent_type,
                                  kind: w.kind, target: w.target, work_state: w.state})",
                 json!({"@w": WORK_ITEMS, "p": project, "open": open_only}),
             )
@@ -343,18 +343,18 @@ impl Store {
         Ok(())
     }
 
-    /// The open project version a work item's changes go into.
+    /// The open release a work item's changes go into.
     async fn work_item_version(&self, p: &Value) -> Result<String> {
-        match p["project_version"].as_str() {
+        match p["release"].as_str() {
             Some(v) => Ok(v.to_string()),
-            None => self.current_version().await,
+            None => self.current_release().await,
         }
     }
 
     // ------------------------------------------------------------------ proposing
 
     /// Propose a version (of an existing or a new code or test node) for a work item. The
-    /// version is written as a candidate; nothing changes in any project version.
+    /// version is written as a candidate; nothing changes in any release.
     pub async fn propose_version(&self, work_item: &str, pv: &ProposeVersion) -> Result<Value> {
         let p = self.get_proposal(work_item).await?;
         Self::ensure_editable(&p)?;
@@ -415,11 +415,11 @@ impl Store {
         let coll = Self::node_collection(kind);
         let node_id = format!("{coll}/{pkey}");
         let by = pv.by.clone().unwrap_or_else(|| "agent".into());
-        let pv_id = self.work_item_version(&p).await?;
+        let release_id = self.work_item_version(&p).await?;
         let base_version: Option<String> = if is_new {
             None
         } else {
-            self.tree(Some(&pv_id))
+            self.tree(Some(&release_id))
                 .await?
                 .version(&node_id)
                 .map(str::to_string)
@@ -594,7 +594,7 @@ impl Store {
 
     // ------------------------------------------------------------------ checking
 
-    /// The work item's project version graph with its proposals and edges applied.
+    /// The work item's release graph with its proposals and edges applied.
     pub async fn overlay_graph(&self, work_item: &str) -> Result<(CodeGraph, Vec<String>)> {
         let p = self.get_proposal(work_item).await?;
         let pv = self.work_item_version(&p).await?;
@@ -796,7 +796,7 @@ impl Store {
         let mut failing = Vec::new();
         let mut missing = Vec::new();
         let mut preexisting = Vec::new();
-        // the baseline: the same test in the project version without this change (spec §5.6)
+        // the baseline: the same test in the release without this change (spec §5.6)
         let pv = self.work_item_version(&p).await?;
         let base = self.load_code_graph_at(Some(&pv)).await?;
         for t in &affected {
@@ -1212,7 +1212,7 @@ impl Store {
             }
             let mut history = p["history"].as_array().cloned().unwrap_or_default();
             history.push(json!({"state": "accepted", "at": now_iso(), "by": by,
-                                "note": "every candidate accepted into the project version in one transaction"}));
+                                "note": "every candidate accepted into the release in one transaction"}));
             self.patch_proposal_in(&wi, &json!({
                 "state": "accepted", "accepted_at": now_iso(), "accepted_by": by,
                 "accepted_versions": accepted, "accepted_into": pv,

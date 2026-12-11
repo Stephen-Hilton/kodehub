@@ -69,7 +69,7 @@ pub fn review() -> Value {
 pub fn chat() -> Value {
     obj(json!({
         "reply": s(),
-        "action": en(&["none", "add_edge_case", "add_example", "create_requirement", "open_changeset"]),
+        "action": en(&["none", "add_edge_case", "add_example", "create_requirement", "open_proposal"]),
         "requirement": s(),
         "description": s(),
         "input_json": s(),

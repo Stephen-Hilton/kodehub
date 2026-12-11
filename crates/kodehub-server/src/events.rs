@@ -1,4 +1,4 @@
-//! WebSocket event bus: node.changed, changeset.updated, test.result, run.output,
+//! WebSocket event bus: node.changed, proposal.updated, test.result, run.output,
 //! agent.activity, env.deployed (doc 01).
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};

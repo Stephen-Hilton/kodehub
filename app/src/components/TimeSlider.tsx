@@ -2,20 +2,20 @@ import type { Json } from "../lib/api";
 import { relTime } from "../lib/health";
 import { Clock } from "./icons";
 
-/** Stops are project versions (opened, frozen) and the proposals accepted into them. Picking a
- *  stop shows its project version: a frozen one exactly as it was released, an open one as it
- *  is now (`at` / `compareAt` are project version ids). */
+/** Stops are releases (opened, frozen) and the proposals accepted into them. Picking a
+ *  stop shows its release: a frozen one exactly as it was released, an open one as it
+ *  is now (`at` / `compareAt` are release ids). */
 export function TimeSlider({ events, at, compareAt, onPick, onLive }: {
-  events: Json[]; at: string | null; compareAt: string | null; onPick: (projectVersion: string, compare: boolean) => void; onLive: () => void;
+  events: Json[]; at: string | null; compareAt: string | null; onPick: (release: string, compare: boolean) => void; onLive: () => void;
 }) {
   const n = events.length;
   const pos = (i: number) => (n <= 1 ? 2 : 2 + (i / (n - 1)) * 96);
   const lastOf = (pv: string | null) => {
-    for (let i = n - 1; i >= 0; i--) if (events[i].project_version === pv) return i;
+    for (let i = n - 1; i >= 0; i--) if (events[i].release === pv) return i;
     return -1;
   };
   const activeIdx = at ? lastOf(at) : n - 1;
-  const isOn = (e: Json, i: number) => !!at && e.project_version === at && i === activeIdx;
+  const isOn = (e: Json, i: number) => !!at && e.release === at && i === activeIdx;
   return (
     <div className="timebar" data-testid="time-slider">
       <span className="row muted" style={{ fontSize: 12, minWidth: 110 }}><Clock size={13} /> Time</span>
@@ -30,13 +30,13 @@ export function TimeSlider({ events, at, compareAt, onPick, onLive }: {
         {events.map((e, i) => (
           <div
             key={e.id + e.at}
-            className={`stop ${e.kind} ${isOn(e, i) ? "on" : ""} ${e.project_version === compareAt ? "cmp" : ""}`}
+            className={`stop ${e.kind} ${isOn(e, i) ? "on" : ""} ${e.release === compareAt ? "cmp" : ""}`}
             style={{ left: `${pos(i)}%` }}
             data-testid={`time-stop-${i}`}
-            onClick={(ev) => e.project_version && onPick(e.project_version, ev.shiftKey)}
+            onClick={(ev) => e.release && onPick(e.release, ev.shiftKey)}
             title=""
           >
-            <span className="tip">{e.kind === "frozen" ? "◆ " : e.kind === "accept" ? "⇢ " : ""}{e.label} · {relTime(e.at)}<br /><span className="faint">click to view its project version · shift-click to compare</span></span>
+            <span className="tip">{e.kind === "frozen" ? "◆ " : e.kind === "accept" ? "⇢ " : ""}{e.label} · {relTime(e.at)}<br /><span className="faint">click to view its release · shift-click to compare</span></span>
           </div>
         ))}
       </div>

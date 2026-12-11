@@ -1,4 +1,4 @@
-//! M7 + S4 acceptance, ontology v2 (D-059, D-060): project versions are the releases — open
+//! M7 + S4 acceptance, ontology v2 (D-059, D-060): releases are project-level snapshots — open
 //! while work goes in, frozen on the first deployment beyond DEV (or by hand). Deployments carry
 //! one into one environment, one environment up at a time, gated; production waits for a
 //! human. Hotfixes branch from a frozen version and go straight to the environment they fix.
@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use serde_json::{json, Value};
 
-/// A direct write into the current project version (as an accepted proposal would do).
+/// A direct write into the current release (as an accepted proposal would do).
 async fn edit(t: &TestServer, symbol: &str, f: impl Fn(&str) -> String) -> String {
     let d = t.ok("GET", &format!("/api/symbols/{symbol}"), None).await;
     let content = kodehub_core::model::VersionContent {
@@ -29,12 +29,12 @@ async fn deploy(t: &TestServer, pv: &str, env: &str) -> Value {
     t.uok(
         "POST",
         "/api/deployments",
-        Some(json!({"project_version": pv, "environment": env})),
+        Some(json!({"release": pv, "environment": env})),
     )
     .await
 }
 
-/// Project versions running in an environment (succeeded, not superseded).
+/// Releases running in an environment (succeeded, not superseded).
 async fn running(t: &TestServer, env: &str) -> Vec<String> {
     let envs = t.ok("GET", "/api/environments", None).await;
     let e = envs
@@ -48,29 +48,28 @@ async fn running(t: &TestServer, env: &str) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|d| d["project_version"].as_str().unwrap().to_string())
+        .map(|d| d["release"].as_str().unwrap().to_string())
         .collect()
 }
 
-/// The key of a project version id (paths take keys).
+/// The key of a release id (paths take keys).
 fn key(id: &str) -> String {
     id.rsplit('/').next().unwrap().to_string()
 }
 
 async fn version(t: &TestServer, pv: &str) -> Value {
     let pv_k = key(pv);
-    t.ok("GET", &format!("/api/project-versions/{pv_k}"), None)
-        .await
+    t.ok("GET", &format!("/api/releases/{pv_k}"), None).await
 }
 
 async fn current(t: &TestServer) -> String {
-    let all = t.ok("GET", "/api/project-versions", None).await;
+    let all = t.ok("GET", "/api/releases", None).await;
     all.as_array()
         .unwrap()
         .iter()
         .find(|v| v["current"] == true)
         .map(|v| v["_id"].as_str().unwrap().to_string())
-        .expect("a current project version")
+        .expect("a current release")
 }
 
 fn changed_ids(diff: &Value) -> Vec<String> {
@@ -83,14 +82,14 @@ fn changed_ids(diff: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
+async fn releases_deploy_freeze_hotfix_rollback_diff_bisect() {
     let t = TestServer::start("deploy").await;
     t.ok("POST", "/api/seed", Some(json!({"path": seed_path()})))
         .await;
     t.ok("POST", "/api/tests/run", None).await;
 
-    // one open project version, current; five environments, one deployer each
-    let versions = t.ok("GET", "/api/project-versions", None).await;
+    // one open release, current; five environments, one deployer each
+    let versions = t.ok("GET", "/api/releases", None).await;
     assert_eq!(versions.as_array().unwrap().len(), 1, "{versions}");
     let r1 = current(&t).await;
     let r1_k = key(&r1);
@@ -112,7 +111,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
         .req(
             "POST",
             "/api/deployments",
-            Some(json!({"project_version": r1, "environment": "dev"})),
+            Some(json!({"release": r1, "environment": "dev"})),
         )
         .await;
     assert_eq!(s, 403);
@@ -127,7 +126,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
         .ui(
             "POST",
             "/api/deployments",
-            Some(json!({"project_version": r1, "environment": "qa"})),
+            Some(json!({"release": r1, "environment": "qa"})),
         )
         .await;
     assert_eq!(s, 400, "{e}");
@@ -141,11 +140,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
     assert_ne!(r2, r1);
     assert_eq!(version(&t, &r2).await["based_on"], json!(r1));
     let diff = t
-        .ok(
-            "GET",
-            &format!("/api/project-versions/{r1_k}/diff/{r2_k}"),
-            None,
-        )
+        .ok("GET", &format!("/api/releases/{r1_k}/diff/{r2_k}"), None)
         .await;
     assert!(changed_ids(&diff).is_empty(), "{diff}");
     // a frozen version refuses changes: proposals go into an open version
@@ -153,7 +148,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
         .ui(
             "POST",
             "/api/proposals",
-            Some(json!({"title": "x", "project_version": r1})),
+            Some(json!({"title": "x", "release": r1})),
         )
         .await;
     assert_eq!(s, 400, "a frozen version takes no work");
@@ -161,11 +156,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
     // work goes on in r2 without touching r1
     edit(&t, "verify_credentials", |b| format!("// r2\n{b}")).await;
     let diff = t
-        .ok(
-            "GET",
-            &format!("/api/project-versions/{r1_k}/diff/{r2_k}"),
-            None,
-        )
+        .ok("GET", &format!("/api/releases/{r1_k}/diff/{r2_k}"), None)
         .await;
     assert!(
         changed_ids(&diff).contains(&t.q("code/verify_credentials")),
@@ -182,7 +173,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
             ),
         )
         .await;
-    assert_eq!(run["project_version"], json!(r1));
+    assert_eq!(run["release"], json!(r1));
     assert_eq!(run["result"], "invalid_credentials");
 
     // QA, PRE-PROD through their gates
@@ -212,7 +203,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
     // supersedes r1 there (same deploy target)
     t.uok(
         "POST",
-        &format!("/api/project-versions/{r2_k}/freeze"),
+        &format!("/api/releases/{r2_k}/freeze"),
         Some(json!({"reason": "milestone"})),
     )
     .await;
@@ -245,7 +236,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
     let hf = t
         .uok(
             "POST",
-            &format!("/api/project-versions/{r1_k}/hotfix"),
+            &format!("/api/releases/{r1_k}/hotfix"),
             Some(json!({"name": "r1-hotfix"})),
         )
         .await;
@@ -257,7 +248,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
         .ok(
             "POST",
             "/api/proposals",
-            Some(json!({"title": "Fix verify_password", "project_version": hf})),
+            Some(json!({"title": "Fix verify_password", "release": hf})),
         )
         .await;
     let k = wp["_key"].as_str().unwrap().to_string();
@@ -308,11 +299,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
     )
     .await;
     let diff = t
-        .ok(
-            "GET",
-            &format!("/api/project-versions/{r1_k}/diff/{hf_k}"),
-            None,
-        )
+        .ok("GET", &format!("/api/releases/{r1_k}/diff/{hf_k}"), None)
         .await;
     let leaves: Vec<String> = changed_ids(&diff)
         .into_iter()
@@ -329,7 +316,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
         .uok(
             "POST",
             "/api/deployments",
-            Some(json!({"project_version": hf, "environment": "prod", "reason": "hotfix"})),
+            Some(json!({"release": hf, "environment": "prod", "reason": "hotfix"})),
         )
         .await;
     assert_eq!(h["awaiting_approval"], true, "{h}");
@@ -354,17 +341,13 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
         "let _ = (password, hash);\nfalse".into()
     })
     .await;
-    t.uok(
-        "POST",
-        &format!("/api/project-versions/{r3_k}/freeze"),
-        None,
-    )
-    .await;
+    t.uok("POST", &format!("/api/releases/{r3_k}/freeze"), None)
+        .await;
     let r4 = current(&t).await;
     let b = t
         .ok(
             "POST",
-            "/api/project-versions/bisect",
+            "/api/releases/bisect",
             Some(json!({"good": r2, "bad": r4})),
         )
         .await;
@@ -373,7 +356,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
     let (s, _) = t
         .ui(
             "POST",
-            "/api/project-versions/bisect",
+            "/api/releases/bisect",
             Some(json!({"good": hf, "bad": r4})),
         )
         .await;
@@ -407,7 +390,7 @@ async fn project_versions_deploy_freeze_hotfix_rollback_diff_bisect() {
     assert_eq!(frozen, 4, "{tl}");
     // the map of an older version shows what changed since
     let m = t.ok("GET", &format!("/api/map?at={r1}"), None).await;
-    assert_eq!(m["project_version"]["current"], false);
+    assert_eq!(m["release"]["current"], false);
     assert!(m["nodes"]
         .as_array()
         .unwrap()

@@ -31,7 +31,7 @@ async fn approvals_agents_schedules_and_chats() {
             .await
             .unwrap();
     assert_eq!(r2["revision"], 1);
-    // a new context waits unplaced: it is in no project version
+    // a new context waits unplaced: it is in no release
     let c = s
         .request_approval(
             "new_context",
@@ -61,7 +61,7 @@ async fn approvals_agents_schedules_and_chats() {
         .unwrap();
     assert!(
         s.tree(None).await.unwrap().version(&ctx).is_some(),
-        "an approved context is placed in the current project version"
+        "an approved context is placed in the current release"
     );
     assert!(s.list_approvals(Some("pending")).await.unwrap().is_empty());
     // rejecting a proposed new requirement leaves it rejected, never accepted

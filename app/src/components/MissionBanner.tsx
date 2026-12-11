@@ -1,8 +1,8 @@
 import type { Json, Requirement } from "../lib/api";
 import { Logo } from "./icons";
 
-export function MissionBanner({ mission, requirements, openChangesets, connected, testsTotal }: {
-  mission: Json; requirements: Requirement[]; openChangesets: number; connected: boolean; testsTotal: number;
+export function MissionBanner({ mission, requirements, openProposals, connected, testsTotal }: {
+  mission: Json; requirements: Requirement[]; openProposals: number; connected: boolean; testsTotal: number;
 }) {
   const passing = requirements.filter((r) => r.status === "pass").length;
   const failing = requirements.filter((r) => r.status === "fail").length;
@@ -32,7 +32,7 @@ export function MissionBanner({ mission, requirements, openChangesets, connected
           <div className="kpi"><span className="dot" style={{ background: "var(--fail)" }} /><b>{failing}</b> failing</div>
         )}
         <div className="kpi"><b>{testsTotal}</b> tests</div>
-        <div className="kpi"><b>{openChangesets}</b> open proposals</div>
+        <div className="kpi"><b>{openProposals}</b> open proposals</div>
       </div>
       <div className="live" title={connected ? "Live updates connected" : "Reconnecting…"}>
         <span className="dot pulse" style={{ background: connected ? "var(--pass)" : "var(--fail)" }} />

@@ -173,7 +173,7 @@ async fn full_seed_scenario_over_http() {
         .unwrap()
         .iter()
         .any(|n| n["id"] == t.q("contexts/authentication") && n["health"] == "pass"));
-    assert_eq!(map["project_version"]["current"], true);
+    assert_eq!(map["release"]["current"], true);
     assert!(map["nodes"]
         .as_array()
         .unwrap()
@@ -230,10 +230,7 @@ async fn full_seed_scenario_over_http() {
     let wi = t.ok("GET", &format!("/api/work-items/{k}"), None).await;
     assert_eq!(wi["agent_type"], "coding");
     assert!(
-        wi["project_version"]
-            .as_str()
-            .unwrap()
-            .contains("project_versions/"),
+        wi["release"].as_str().unwrap().contains("releases/"),
         "{wi}"
     );
     let open = t.ok("GET", "/api/proposals?open=true", None).await;
@@ -277,7 +274,7 @@ async fn full_seed_scenario_over_http() {
     let still = t.ok("GET", "/api/symbols/verify_credentials", None).await;
     assert_eq!(
         still["version"]["_key"], cur["version"]["_key"],
-        "nothing changes in the project version until acceptance"
+        "nothing changes in the release until acceptance"
     );
     t.uok(
         "POST",

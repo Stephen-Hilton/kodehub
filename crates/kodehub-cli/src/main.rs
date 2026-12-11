@@ -60,18 +60,15 @@ enum Cmd {
         #[arg(long)]
         open: bool,
     },
-    /// Project versions (the releases): new | list | freeze KEY | diff A B
-    Version {
+    /// Releases: new | list | show R | verify R | freeze R | diff A B (R: a key or a label)
+    Release {
         #[command(subcommand)]
-        cmd: VersionCmd,
+        cmd: ReleaseCmd,
     },
-    /// Deploy a project version into an environment (production waits for a human approval
+    /// Deploy a release into an environment (production waits for a human approval
     /// in the app).
-    Deploy {
-        project_version: String,
-        env: String,
-    },
-    /// Roll an environment back to the project version it ran before.
+    Deploy { release: String, env: String },
+    /// Roll an environment back to the release it ran before.
     Rollback { env: String },
     /// Call any graph API tool: kodehub tool coverage '{}'
     Tool {
@@ -94,14 +91,36 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum VersionCmd {
-    /// Open a new project version from the current one and make it current.
+enum ReleaseCmd {
+    /// Open a new release from the current one and make it current. Numbers left out are
+    /// filled from the previous release (patch plus one).
     New {
         #[arg(long)]
         name: Option<String>,
+        #[arg(long)]
+        major: Option<u64>,
+        #[arg(long)]
+        minor: Option<u64>,
+        #[arg(long)]
+        patch: Option<u64>,
+        /// Such as beta.1 (orders before the plain number).
+        #[arg(long)]
+        prerelease: Option<String>,
+        /// Such as win (ignored when ordering).
+        #[arg(long)]
+        build_metadata: Option<String>,
     },
+    /// Every release, newest first.
     List,
-    /// Freeze a project version (it never changes again).
+    /// One release: label, state, root hash, candidate, complete.
+    Show {
+        release: String,
+    },
+    /// Recompute the root hash from the tree and compare it with the stored one.
+    Verify {
+        release: String,
+    },
+    /// Freeze a release (it never changes again).
     Freeze {
         key: String,
         #[arg(long)]
@@ -279,37 +298,51 @@ async fn real_main() -> anyhow::Result<()> {
         Cmd::Duplicates => pretty(&c.tool("duplicates", &json!({})).await?),
         Cmd::Requirements => pretty(&c.tool("list_requirements", &json!({})).await?),
         Cmd::Proposals { open } => pretty(&c.tool("list_proposals", &json!({"open": open})).await?),
-        Cmd::Version { cmd } => match cmd {
-            VersionCmd::New { name } => pretty(
-                &c.tool("new_project_version", &json!({"name": name}))
+        Cmd::Release { cmd } => match cmd {
+            ReleaseCmd::New {
+                name,
+                major,
+                minor,
+                patch,
+                prerelease,
+                build_metadata,
+            } => {
+                // only what was given is sent: the server fills the rest
+                let mut args = serde_json::Map::new();
+                for (k, v) in [
+                    ("name", json!(name)),
+                    ("major", json!(major)),
+                    ("minor", json!(minor)),
+                    ("patch", json!(patch)),
+                    ("prerelease", json!(prerelease)),
+                    ("build_metadata", json!(build_metadata)),
+                ] {
+                    if !v.is_null() {
+                        args.insert(k.into(), v);
+                    }
+                }
+                pretty(&c.tool("new_release", &Value::Object(args)).await?)
+            }
+            ReleaseCmd::List => pretty(&c.tool("list_releases", &json!({})).await?),
+            ReleaseCmd::Show { release } => {
+                pretty(&c.tool("get_release", &json!({"release": release})).await?)
+            }
+            ReleaseCmd::Verify { release } => pretty(
+                &c.tool("verify_release", &json!({"release": release}))
                     .await?,
             ),
-            VersionCmd::List => pretty(&c.tool("list_project_versions", &json!({})).await?),
-            VersionCmd::Freeze { key, reason } => pretty(
-                &c.tool(
-                    "freeze_project_version",
-                    &json!({"project_version": key, "reason": reason}),
-                )
-                .await?,
+            ReleaseCmd::Freeze { key, reason } => pretty(
+                &c.tool("freeze_release", &json!({"release": key, "reason": reason}))
+                    .await?,
             ),
-            VersionCmd::Diff { from, to } => pretty(
-                &c.call(
-                    "GET",
-                    &format!("/api/project-versions/{from}/diff/{to}"),
-                    None,
-                )
-                .await?,
+            ReleaseCmd::Diff { from, to } => pretty(
+                &c.call("GET", &format!("/api/releases/{from}/diff/{to}"), None)
+                    .await?,
             ),
         },
-        Cmd::Deploy {
-            project_version,
-            env,
-        } => pretty(
-            &c.tool(
-                "deploy",
-                &json!({"project_version": project_version, "environment": env}),
-            )
-            .await?,
+        Cmd::Deploy { release, env } => pretty(
+            &c.tool("deploy", &json!({"release": release, "environment": env}))
+                .await?,
         ),
         Cmd::Rollback { env } => pretty(&c.tool("rollback", &json!({"environment": env})).await?),
         Cmd::Tool { name, args } => {

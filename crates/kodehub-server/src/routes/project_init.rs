@@ -50,7 +50,7 @@ pub async fn copy_template(s: &AppState, from: &str, to: &str) -> Result<Value, 
         Some((c, k)) => format!("{c}/{}", rekey(k)),
         None => id.to_string(),
     };
-    // contexts are placed under the target's project node (into its current project version)
+    // contexts are placed under the target's project node (into its current release)
     let root = dst.project_node()?;
     for mut d in src
         .aql(

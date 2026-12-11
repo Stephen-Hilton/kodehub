@@ -82,7 +82,7 @@ async fn second_run_is_a_cache_hit_under_one_second_and_helpers_rebuild_only_dep
         symbol: s.db.pkey(sym).unwrap(),
         args,
         environment: "dev".into(),
-        project_version: None,
+        release: None,
     };
     let store_args = json!({"store": {"users": {}}, "username": "bob", "password": "x"});
 
@@ -194,7 +194,7 @@ async fn runaway_functions_are_killed_after_ten_seconds() {
                 symbol: s.db.pkey("spin").unwrap(),
                 args: json!({}),
                 environment: "dev".into(),
-                project_version: None,
+                release: None,
             },
             None,
         )
@@ -219,7 +219,7 @@ async fn methods_and_unsupported_params_are_not_runnable() {
                 symbol: s.db.pkey("UserStore-find_user").unwrap(),
                 args: json!({}),
                 environment: "dev".into(),
-                project_version: None,
+                release: None,
             },
             None,
         )

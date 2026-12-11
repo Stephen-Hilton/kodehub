@@ -1,7 +1,7 @@
 //! Git import (spec §13.1): the import container's code units are staged in the project (the
 //! `import_staging` system collection, not graph data); the import agent maps them onto
 //! contexts, containers and components; the mapping becomes the proposal of the agent's work
-//! item, whose acceptance makes the code versions in the current project version.
+//! item, whose acceptance makes the code versions in the current release.
 //!
 //! Imported code arrives without Kodehub requirements, so every component gets a generated
 //! requirement — "preserve the behaviour of the imported code" — that applies to it. That keeps
@@ -279,7 +279,7 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
     )
     .await?;
     Ok(
-        json!({"changeset": key, "imported": proposed, "opaque": opaque,
+        json!({"work_item": key, "imported": proposed, "opaque": opaque,
               "components": components.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "nodes": made}),
     )
 }

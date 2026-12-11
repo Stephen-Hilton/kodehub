@@ -1,4 +1,4 @@
-//! M1 acceptance (graph core) on the ontology model: closure hashes per project version,
+//! M1 acceptance (graph core) on the ontology model: closure hashes per release,
 //! requirement versions, invariants. Seeding, re-import and one-change-one-version-per-level
 //! are covered by `o3_version_tree`.
 
@@ -61,7 +61,7 @@ async fn changing_a_dependency_changes_exactly_the_dependents_closure_hashes() {
 }
 
 #[tokio::test]
-async fn a_node_appears_once_per_project_version() {
+async fn a_node_appears_once_per_release() {
     let s = seeded("invariant").await;
     assert!(s.check_invariants().await.unwrap().is_empty());
     // the generic edge API refuses the protected collections outright

@@ -150,15 +150,20 @@ seaweed_check() {
 deploy() {
   db
   storage_profile
-  $K apply -f "$ROOT/deploy/k8s/" >/dev/null
-  # pick up a freshly loaded image
+  # Schedulers from the previous image must not work against a database the new server has
+  # migrated (D-082): stop them, and wait until their pods are gone, before the server restarts.
+  if $K -n $NS get deployment/kodehub-scheduler >/dev/null 2>&1; then
+    $K -n $NS scale deployment/kodehub-scheduler --replicas=0 >/dev/null
+    $K -n $NS wait --for=delete pod -l app=kodehub-scheduler --timeout=120s >/dev/null
+  fi
+  # the server and storage pick up a freshly loaded image (both are Recreate: no overlap)
+  $K apply -f "$ROOT/deploy/k8s/20-storage.yaml" -f "$ROOT/deploy/k8s/30-server.yaml" >/dev/null
   $K -n $NS rollout restart deployment/storage deployment/kodehub-server >/dev/null
   $K -n $NS rollout status deployment/storage --timeout=180s >/dev/null
   $K -n $NS rollout status deployment/kodehub-server --timeout=300s >/dev/null
-  if $K -n $NS get deployment/kodehub-scheduler >/dev/null 2>&1; then
-    $K -n $NS rollout restart deployment/kodehub-scheduler >/dev/null
-    $K -n $NS rollout status deployment/kodehub-scheduler --timeout=180s >/dev/null
-  fi
+  # everything else, the schedulers included, starts on the new image after the server is up
+  $K apply -f "$ROOT/deploy/k8s/" >/dev/null
+  $K -n $NS rollout status deployment/kodehub-scheduler --timeout=180s >/dev/null
 }
 
 smoke() {

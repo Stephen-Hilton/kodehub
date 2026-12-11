@@ -4,6 +4,169 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-082 Deploy order: no scheduler from the previous image against a migrated database
+- **Context:** The first `make check` with the release rename failed in the cluster smoke. The
+  new server migrated the live database at start-up (D-076: 29 releases, 3051 edges). The
+  scheduler deployment was restarted only after the server, as a rolling update, so a scheduler
+  pod from the previous image was still running for some seconds. It claimed the smoke's
+  *Test now* trigger, marked it fired, and never created the work item (its code expects the
+  old names). The smoke waited ten minutes for a test run that did not exist. Repeating the
+  same steps by hand after the old pods were gone passed.
+- **Decision:** `scripts/k8s.sh deploy` now scales the schedulers to zero and waits until their
+  pods are deleted, then restarts storage and the server (both `Recreate`), then applies the
+  rest, which starts the schedulers on the new image. No test or smoke step was changed.
+- **Consequence:** A deploy has a short time with no scheduler; schedules and triggers wait in
+  the database and fire when it returns. Noted, not changed here: `fire_triggers` marks a
+  trigger fired before it creates the work item, so a scheduler that dies between the two
+  loses that trigger. One such trigger (project `smoke_10`) is left in the live database; it is
+  harmless. The next free number is D-083.
+
+## D-081 The retired-terms check: what it looks for, what it skips, and CLAUDE.md
+- **Context:** Build spec Part B and plan step S1 (criterion 12) ask for a check in `make check`
+  that fails when a retired term comes back: the old name of the releases collection, the old
+  word for a proposal, validity timestamps deciding release membership, and release membership
+  by `supports` edges. Some files must keep the old words: the decision log, the historical
+  design documents, the specs themselves, and the check.
+- **Decision:**
+  - `scripts/check-terms.sh` (Makefile target `terms`, part of `check`) scans every tracked and
+    untracked-but-not-ignored file for four patterns. With a directory argument it scans that
+    directory with no allow-list; `crates/kodehub-core/tests/terms_check.rs` uses that to plant
+    each term in a temporary directory and see the check fail.
+  - Allow-list: `docs/decisions.md`, `docs/00-…` to `docs/10-…`, the plan
+    `docs/11-build-spec-audit-and-plan.md`, the specs (`docs/Kodehub *`, `docs/Claude Code
+    prompt*`), `docs/reviews/*`, `docs/STATUS.md` (the v0.1 status, history), `CLAUDE.md`, the
+    check itself, lock files and generated Tauri files.
+  - The migration (`crates/kodehub-store/src/migrate.rs`), the check's test and the Playwright
+    spec are **not** on the allow-list: they assemble the old words from pieces, so the literal
+    never appears in code.
+  - The old word for a proposal is also gone from the wire: the agents' JSON key is `work_item`,
+    the chat action is `open_proposal`, the requirement status is `no_work_item`.
+  - `CLAUDE.md` is not edited by a build step (a step may not change the project's instruction
+    file). Its hard rule 1 already describes the rename ("being renamed `releases`").
+- **Consequence:** **For Stephen:** hard rule 1 in `CLAUDE.md` can now read "A **release**
+  (collection `releases`)". Short local variable names such as `pv` remain in Rust code; they
+  are not on the wire and the check does not look for them. `m5_live_claude_code.rs` (the live
+  test that needs a model credential) was updated to the current routes but cannot run here.
+
+## D-080 Build targets, `platform` on builds, and when a release is complete
+- **Context:** H-28 and B4.10: a platform is a build target, not a branch. One release may be
+  built for several platforms; a component declares its targets or inherits them from its
+  container; an interpreted component has none. The spec does not say where the list lives, how
+  a platform is written, or exactly what "complete" means. N-11 (the general inheritance
+  resolver) belongs to S2.
+- **Decision:**
+  - `build_targets` is a property of the **identity** node of a container or a component (it is
+    lifecycle/presentation, not content, so it does not make a new version): a lowercase,
+    sorted, de-duplicated list of platform names (`linux`, `macos`, `windows`, or any name with
+    letters, digits, `-`, `_`, `/`, `.`). A context refuses it. `null` clears it.
+  - Inheritance is resolved at read time: the component's own list, else its container's, else
+    none (`GET /api/build-targets?node=` reports the list, its source and whether it is
+    inherited). S2 replaces this plain fallback with the ontology's resolver.
+  - A component is interpreted when it says `language: python` or all its code is Python
+    (`INTERPRETED_LANGUAGES`). An interpreted component has no build targets whatever its
+    container declares.
+  - `builds` documents carry `platform`. It is part of the build's key and of the unique index
+    (`project, closure_hash, target, platform`), so one closure can have one build per platform.
+    The platform is recorded only when the component has declared targets; other builds are as
+    before (no `platform` field, never stored as null). In a cluster the platform is the job's
+    (`linux`); in-process it is the host's.
+  - `complete` = every test in the release has passed at its current closure hash, and every
+    live use case has tests that all pass, and every (component × declared target) has a build
+    that did not fail with that `platform` and its tests passed on that platform. A release with
+    no declared targets is complete when its tests and use cases pass.
+  - "All tests passed" is true for a release with no tests, and "all use cases passed" is true
+    for a release with no live use case; a live use case with no test has not passed.
+- **Consequence:** Results for platforms that Kind cannot run (Windows, macOS) come from outside
+  through the API (S7, O-7); until they arrive such a release reports `complete: false`, which
+  is the truth. The release-level sync (S8) reads `complete`.
+
+## D-079 Candidate, open and frozen: two kinds of state, reconciled
+- **Context:** B4.9 and N-12: the spec speaks of a "candidate release", while the ontology has
+  version states `candidate | live | retired | discarded` (D-057) and release states
+  `open | frozen` (D-059).
+- **Decision:**
+  - A **release** has exactly two stored states, `open` and `frozen`. "Candidate" is not a
+    third state: it is computed, `candidate = open and not all tests have passed`, and returned
+    by `GET /api/releases/{key}` with `tests_passed`, `use_cases_passed` and `complete`.
+  - A **node version** keeps its four states. They say how one version fared at its gates
+    (candidate: proposed and waiting; live: accepted into a release; retired: replaced by a
+    newer accepted version; discarded: refused). They never decide which version belongs to a
+    release: the release's tree does (hard rule 1).
+  - Freezing is unchanged: the first deployment beyond the lowest environment, or by hand. A
+    frozen release refuses every edit, including its label and name. A fix is a hotfix: a new
+    release `based_on` (and `hotfix_of`) the frozen one.
+  - The status fields are computed for one release at a time, not in the list (the list stays
+    one cheap query).
+- **Consequence:** The UI shows a `candidate` badge on a release's overlay; a frozen release is
+  never a candidate, whatever its tests say.
+
+## D-078 The root hash of a release
+- **Context:** H-29, B4.8: every release carries a Merkle-style hash of all it contains, in its
+  own field, so a release can be verified and two releases compared without walking both.
+- **Decision:**
+  - Every node version already has a `tree_hash` that covers its own content hash and the tree
+    hashes of its children. `root_hash` = BLAKE3 of `"kodehub-release-v1\n"` followed by one
+    line `<identity node id>\t<tree_hash>\n` per root context version, sorted by node id.
+  - It is a `sys` field: written in the same transaction as the compare-and-set that moves the
+    release's tree, never accepted from a client (400).
+  - It covers the tree only. The label, name, state and timestamps are not part of it, so two
+    releases with identical trees have equal root hashes, and freezing or relabelling does not
+    change it.
+  - `GET /api/releases/{key}/verify` (MCP `verify_release`, CLI `kodehub release verify`)
+    recomputes every hash from the leaves up and compares.
+- **Consequence:** An empty release has the hash of the prefix alone. The prefix carries a
+  version so the construction can change later without ambiguity.
+
+## D-077 Release labels: numbers, saved defaults, ordering, hotfixes
+- **Context:** H-17, B4.5 to B4.7, N-10, A12 question 1: labels follow semantic versioning;
+  numbers the user leaves out are filled and **saved**; `1.2.3a` must sort before `1.2.3b`.
+  Open points: the first label, what a new minor does to patch, uniqueness, and the hotfix label.
+- **Decision:**
+  - Stored fields: `major`, `minor`, `patch` (integers, filled), `prerelease`,
+    `build_metadata`, `name` (optional; absent when not given, never null). `label` is computed
+    and stored by the server as `major.minor.patch[-prerelease][+build_metadata]`; a client
+    cannot set it. The document key stays `r<number>` (creation order); every route also accepts
+    the label.
+  - Ordering is one function, `kodehub_core::semver::ReleaseLabel::precedence` (semantic
+    versioning 2.0.0 precedence; build metadata ignored). Lists are newest first by it.
+  - Lenient input: `1.2.3a` is read as prerelease `a` and written `1.2.3-a`, so it sorts before
+    `1.2.3b` and before `1.2.3`.
+  - Fill rule, relative to the highest existing release: major = given, else the previous
+    major; minor = given, else the previous minor when the major is the same, else 0; patch =
+    given, else one more than the highest patch on that major.minor, else 0. So giving only a
+    new `minor` starts patch at 0. The first release of a project is `0.1.0`.
+  - A label (without build metadata) is used once per project; a second use is a conflict.
+  - The filled numbers are saved on the release. Relabelling an earlier release later does not
+    change them. A release can be relabelled or renamed only while it is open.
+  - A hotfix takes the frozen release's major and minor and the next free patch on that line.
+- **Consequence:** The UI previews the next label with the same rule
+  (`app/src/lib/releases.ts`); the server remains the authority. Deployments store
+  `release_label`.
+
+## D-076 `releases` and `has_release`: the rename and the start-up migration
+- **Context:** B1, B5.1, N-9: the project-level snapshot is called a release everywhere. The
+  code had the collection, the project's edge, the project's pointer, the routes, the MCP tools
+  and the CLI under the old name. CLAUDE.md's pilot rule says no migration of v0.05 data, but
+  the live Kind database was created by the previous build and plan criterion 1 asks for a
+  migration.
+- **Decision:**
+  - Collection `releases`; the project's edge `has_release` (identity nodes keep
+    `has_version` for their own versions); project field `default_release`; routes
+    `/api/releases…`; MCP tools `list_releases`, `get_release`, `new_release`, `freeze_release`,
+    `verify_release`; CLI `kodehub release new|list|show|verify|freeze|diff`; event
+    `release.changed`; timeline stops of kind `release`.
+  - `migrate_releases` runs at bootstrap, before the schema is ensured, and only when the old
+    collection exists. It drops the named graph definition (not the data), copies each old
+    document to `releases` under the same key with a label `0.1.N` in creation order, rewrites
+    `_from` / `_to` of every edge and every stored reference to the old ids, moves the
+    project's edges to `has_release`, computes root hashes, drops the old collection, and lets
+    bootstrap re-create the graph. It is idempotent: a second start finds nothing to do.
+  - The old collection name appears in code only inside the migration, assembled with
+    `concat!`.
+- **Consequence:** The live hub database in Kind is migrated the first time the new server
+  starts (during `make check`'s cluster step). Releases created before this build are labelled
+  `0.1.0`, `0.1.1`, … in creation order; their old free-text names are kept in `name`.
+
 ## D-075 N-22 (plural hub to singular member type): where it came from and how it is planned
 - **Context:** While step S0 was being verified, the build spec gained N-22 in A10.4 and the
   drawing `docs/img/ontology-drawing-2026-11.png` appeared (both last written Dec 10, 20:20

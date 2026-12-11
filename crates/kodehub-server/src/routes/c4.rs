@@ -86,8 +86,8 @@ pub async fn requirement_counts(State(s): State<AppState>) -> ApiResult<Value> {
 }
 
 /// Every version of a node (C4, code or test), newest first: `accepted` (written into a
-/// project version), `candidate` (a work item's proposal) or `discarded`; `current` marks the
-/// one in the current project version, `project_versions` names every version holding it.
+/// release), `candidate` (a work item's proposal) or `discarded`; `current` marks the
+/// one in the current release, `releases` names every version holding it.
 pub async fn versions(State(s): State<AppState>, Query(q): Query<NodeQ>) -> ApiResult<Value> {
     let node = s.store.db.qid(&q.node)?;
     let mut rows = s
@@ -103,19 +103,18 @@ pub async fn versions(State(s): State<AppState>, Query(q): Query<NodeQ>) -> ApiR
         .await?;
     let cur = s.store.tree(None).await?.version(&node).map(str::to_string);
     let mut holding: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
-    for pv in s.store.list_project_versions().await? {
+    for pv in s.store.list_releases().await? {
         let id = pv["_id"].as_str().unwrap_or_default().to_string();
         if let Some(v) = s.store.tree(Some(&id)).await?.version(&node) {
-            holding
-                .entry(v.to_string())
-                .or_default()
-                .push(json!({"id": id, "name": pv["name"], "state": pv["state"]}));
+            holding.entry(v.to_string()).or_default().push(
+                json!({"id": id, "label": pv["label"], "name": pv["name"], "state": pv["state"]}),
+            );
         }
     }
     for r in rows.iter_mut() {
         let id = r["id"].as_str().unwrap_or_default().to_string();
         r["current"] = json!(cur.as_deref() == Some(id.as_str()));
-        r["project_versions"] = json!(holding.get(&id).cloned().unwrap_or_default());
+        r["releases"] = json!(holding.get(&id).cloned().unwrap_or_default());
     }
     Ok(Json(json!(rows)))
 }

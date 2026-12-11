@@ -142,7 +142,7 @@ function Shell({ me }: { me: Json }) {
   useEffect(() => {
     if (!at || !compareAt) { setCompare(null); return; }
     Promise.all([api.map(at), api.map(compareAt)]).then(([a, b]) => {
-      // the version of each code node in either project version (the live map has no version_at)
+      // the version of each code node in either release (the live map has no version_at)
       const ver = (n: MapNode) => n.version_at ?? n.version ?? null;
       const va = new Map(a.nodes.filter((n) => n.level === "symbol" && !n.ghost).map((n) => [n.id, ver(n)]));
       const names = b.nodes.filter((n) => n.level === "symbol" && !n.ghost && va.get(n.id) !== ver(n)).map((n) => n.label);
@@ -184,9 +184,9 @@ function Shell({ me }: { me: Json }) {
   const contexts = (data.map?.nodes ?? []).filter((n) => n.level === "context" && !n.ghost).length;
   const testsTotal = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).length, [data.map]);
   const tests = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).map((n) => ({ id: n.id, label: n.label })), [data.map]);
-  // `at` is a project version id; its stop on the time slider names it
-  const atLabel = data.timeline.find((e) => e.project_version === at && e.kind !== "accept")
-    ?? data.timeline.find((e) => e.project_version === at);
+  // `at` is a release id; its stop on the time slider names it
+  const atLabel = data.timeline.find((e) => e.release === at && e.kind !== "accept")
+    ?? data.timeline.find((e) => e.release === at);
 
   const runAll = async () => {
     setTestsRunning(true);
@@ -208,7 +208,7 @@ function Shell({ me }: { me: Json }) {
   return (
     <div className="app v01" style={{ gridTemplateRows: terminalOpen ? "auto auto minmax(0,1fr) auto auto auto" : undefined }}>
       <MissionBanner mission={data.map?.mission} requirements={data.requirements} connected={data.connected}
-        openChangesets={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} />
+        openProposals={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} />
       <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} me={me} projects={projects}
         project={project} onProject={openProject} attention={attention} />
       <div className="main single">
@@ -231,7 +231,7 @@ function Shell({ me }: { me: Json }) {
               {at && (
                 <div className="history-banner glass" data-testid="history-banner">
                   <Eye size={14} />
-                  <span>Viewing project version <b>{data.map?.project_version?.name ?? atLabel?.label ?? at}</b>{atLabel?.at ? <> · {relTime(atLabel.at)}</> : null}</span>
+                  <span>Viewing release <b>{data.map?.release?.label ?? atLabel?.label ?? at}</b>{atLabel?.at ? <> · {relTime(atLabel.at)}</> : null}</span>
                   {compare && <span className="badge ghost">{compare.names.length} changed between points{compare.names.length ? `: ${compare.names.slice(0, 4).join(", ")}${compare.names.length > 4 ? "…" : ""}` : ""}</span>}
                   <button className="btn sm" onClick={() => { setAt(null); setCompareAt(null); }}>Back to live</button>
                 </div>

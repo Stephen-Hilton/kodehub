@@ -82,14 +82,14 @@ impl Runner {
         Ok(ids.into_iter().collect())
     }
 
-    /// Run tests (by symbol id) against graph `g`; store results. `changeset` tags the runs.
+    /// Run tests (by symbol id) against graph `g`; store results. `work_item` tags the runs.
     pub async fn run_tests(
         &self,
         store: &Store,
         g: &CodeGraph,
         tests: &[String],
         force: bool,
-        changeset: Option<&str>,
+        work_item: Option<&str>,
         stream: Option<UnboundedSender<OutputLine>>,
     ) -> Result<Vec<TestOutcome>> {
         let mut outcomes = Vec::new();
@@ -132,9 +132,7 @@ impl Runner {
         for (lang, ids) in todo {
             let results = self.run_batch(g, lang, &ids, stream.clone()).await?;
             for o in results {
-                store
-                    .record_test_log(
-                        json!({
+                let mut doc = json!({
                             "test": o.test,
                             "test_name": o.name,
                             "test_version": o.version,
@@ -143,11 +141,19 @@ impl Runner {
                             "output": o.output,
                             "duration_ms": o.duration_ms,
                             "ran_at": now_iso(),
-                            "work_item": changeset,
-                        }),
-                        None,
+                            "work_item": work_item,
+                });
+                // the operating system the test ran on, when its component has build targets
+                if let Some(p) = store
+                    .platform_if_targeted(
+                        std::slice::from_ref(&o.version),
+                        kodehub_store::releases::host_platform(),
                     )
-                    .await?;
+                    .await?
+                {
+                    doc["platform"] = json!(p);
+                }
+                store.record_test_log(doc, None).await?;
                 outcomes.push(o);
             }
         }

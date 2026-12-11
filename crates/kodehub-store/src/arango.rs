@@ -586,6 +586,34 @@ impl Arango {
         self.cursor(&q, b, trx).await
     }
 
+    /// Like `aql`, also returning ArangoDB's execution statistics for the query
+    /// (`scannedFull`, `scannedIndex`, …): what the read cost.
+    pub async fn aql_with_stats(&self, query: &str, bind: Value) -> Result<(Vec<Value>, Value)> {
+        let (q, b) = self.aql_prepare(query, &bind)?;
+        let body = json!({"query": q, "bindVars": b, "batchSize": 1000});
+        let mut v = self
+            .send_raw(Method::POST, self.db_url("/_api/cursor"), Some(&body), None)
+            .await?;
+        let mut out: Vec<Value> = v["result"].as_array().cloned().unwrap_or_default();
+        let mut stats = v["extra"]["stats"].clone();
+        while v["hasMore"].as_bool() == Some(true) {
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            v = self
+                .send_raw(
+                    Method::POST,
+                    self.db_url(&format!("/_api/cursor/{id}")),
+                    None,
+                    None,
+                )
+                .await?;
+            out.extend(v["result"].as_array().cloned().unwrap_or_default());
+            if v["extra"]["stats"].is_object() {
+                stats = v["extra"]["stats"].clone();
+            }
+        }
+        Ok((out, stats))
+    }
+
     pub async fn begin(&self, write: &[&str], read: &[&str]) -> Result<String> {
         let body = json!({"collections": {"write": write, "read": read}, "waitForSync": false});
         let v = self

@@ -20,7 +20,7 @@ export interface MapNode {
   ghost?: boolean;
   /** Ghost nodes: the work item whose proposal adds them. */
   work_item?: string;
-  /** C4 nodes awaiting a human approval (not yet in any project version). */
+  /** C4 nodes awaiting a human approval (not yet in any release). */
   planned?: boolean;
   action?: string;
   proposed_in?: string[];
@@ -59,8 +59,8 @@ export interface MapData {
   nodes: MapNode[];
   edges: MapEdge[];
   at: string | null;
-  /** The project version shown (the current one unless `at` names another). */
-  project_version?: { id: string; name: string; state: string; current: boolean };
+  /** The release shown (the current one unless `at` names another). */
+  release?: { id: string; label: string; name?: string; state: string; current: boolean };
 }
 
 export interface Requirement {
@@ -98,11 +98,11 @@ export interface TagCoverage {
   members: string[];
 }
 
-/** A work item's proposal (D-058; v0.1 changesets). `_key` is the work item key. */
+/** A work item's proposal (D-058). `_key` is the work item key. */
 export interface Proposal {
   _key: string;
   work_item: string;
-  project_version?: string;
+  release?: string;
   agent_type?: string;
   work_state?: string;
   title: string;
@@ -125,12 +125,31 @@ export interface Proposal {
   checks?: Json;
 }
 
-/** A project version: the release (D-059). */
-export interface ProjectVersion {
+/** A release: the project-level snapshot (D-059, D-076). `label` is computed by the server
+ *  from the saved numbers; `candidate`, `tests_passed`, `use_cases_passed` and `complete` come
+ *  with a single release (`api.release`), not with the list. */
+export interface Release {
   _key: string;
   _id: string;
-  name: string;
+  /** major.minor.patch[-prerelease][+build_metadata] */
+  label: string;
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease?: string;
+  build_metadata?: string;
+  /** An optional human name. */
+  name?: string;
+  /** Merkle-style hash of everything in the release. */
+  root_hash: string;
   number: number;
+  candidate?: boolean;
+  tests?: number;
+  tests_passed?: boolean;
+  tests_not_passed?: string[];
+  use_cases_passed?: boolean;
+  complete?: boolean;
+  build_targets?: Json[];
   state: "open" | "frozen";
   based_on: string | null;
   hotfix_of?: string | null;
@@ -140,8 +159,8 @@ export interface ProjectVersion {
   frozen_at?: string;
 }
 
-/** The key of a project version id (paths take keys). */
-export const pvKey = (id: string) => id.split("/").pop() ?? id;
+/** The key of a release id (paths take keys). */
+export const releaseKey = (id: string) => id.split("/").pop() ?? id;
 
 /** A node key without its project prefix (`<project>.<local>` → `<local>`), for display. */
 export const localKey = (idOrKey: string) => {
@@ -349,17 +368,22 @@ export const api = {
   nearDuplicates: (t: number) => call<{ exact: Json[]; near: Json[] }>("GET", `/api/duplicates?near=${t}`),
   settings: () => call<Json>("GET", "/api/settings"),
   patchAgents: (p: Json) => call<Json>("PATCH", "/api/settings/agents", p),
-  // project versions are the releases; deployments carry them into environments (D-059, D-060)
-  projectVersions: () => call<ProjectVersion[]>("GET", "/api/project-versions"),
-  newProjectVersion: (name: string, based_on?: string) => call<ProjectVersion>("POST", "/api/project-versions", { name, based_on }),
-  freezeVersion: (id: string, reason: string) => call<ProjectVersion>("POST", `/api/project-versions/${pvKey(id)}/freeze`, { reason }),
-  makeCurrent: (id: string) => call<ProjectVersion>("POST", `/api/project-versions/${pvKey(id)}/current`),
-  hotfix: (id: string, name?: string) => call<ProjectVersion>("POST", `/api/project-versions/${pvKey(id)}/hotfix`, { name }),
-  diff: (a: string, b: string) => call<Json>("GET", `/api/project-versions/${pvKey(a)}/diff/${pvKey(b)}`),
+  // releases are project-level snapshots; deployments carry them into environments (D-059, D-060)
+  releases: () => call<Release[]>("GET", "/api/releases"),
+  /** One release with whether it is the candidate release and whether everything passed. */
+  release: (id: string) => call<Release>("GET", `/api/releases/${releaseKey(id)}`),
+  /** Numbers left out are filled by the server from the previous release (patch plus one). */
+  newRelease: (r: { name?: string; major?: number; minor?: number; patch?: number; prerelease?: string; build_metadata?: string; based_on?: string }) =>
+    call<Release>("POST", "/api/releases", r),
+  verifyRelease: (id: string) => call<Json>("GET", `/api/releases/${releaseKey(id)}/verify`),
+  freezeRelease: (id: string, reason: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/freeze`, { reason }),
+  makeCurrent: (id: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/current`),
+  hotfix: (id: string, name?: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/hotfix`, { name }),
+  diff: (a: string, b: string) => call<Json>("GET", `/api/releases/${releaseKey(a)}/diff/${releaseKey(b)}`),
   environments: () => call<Json[]>("GET", "/api/environments"),
   deployments: (environment?: string) => call<Json[]>("GET", `/api/deployments${environment ? `?environment=${environment}` : ""}`),
-  deploy: (project_version: string, environment: string, reason = "promote") =>
-    call<Json>("POST", "/api/deployments", { project_version, environment, reason }),
+  deploy: (release: string, environment: string, reason = "promote") =>
+    call<Json>("POST", "/api/deployments", { release, environment, reason }),
   approveDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/approve`),
   retryDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/retry`),
   rollback: (env: string) => call<Json>("POST", `/api/environments/${env}/rollback`),

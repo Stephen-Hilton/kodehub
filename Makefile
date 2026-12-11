@@ -12,7 +12,7 @@ export KODEHUB_DB ?= kodehub
 -include local.mk
 export KODEHUB_ENV_FILE ?=
 
-.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint test test-unit test-integration app-check ui-test live-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
+.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms test test-unit test-integration app-check ui-test live-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
 
 help:
 	@echo "make up       the whole stack in Kind (server + UI on http://127.0.0.1:17878)"
@@ -21,7 +21,7 @@ help:
 	@echo "make seed     import examples/auth-poc (server must be running)"
 	@echo "make desktop  Tauri desktop app (with make dev running)"
 	@echo "make live-test  live agent tests on the Claude Code backend (DEV#_TOKEN by name)"
-	@echo "make check    fmt, clippy -D warnings, unit + integration tests, UI typecheck/unit + Playwright e2e"
+	@echo "make check    fmt, clippy -D warnings, retired-terms check, unit + integration tests, UI typecheck/unit + Playwright e2e"
 	@echo "make ui-test  Playwright end-to-end tests of the desktop UI (web build)"
 
 # ArangoDB in the Kind cluster (creates the cluster on first use)
@@ -92,7 +92,11 @@ test: test-unit test-integration
 app-check:
 	@if [ -d app/node_modules ]; then cd app && npm run --silent typecheck && npm run --silent test:unit; else echo "app/node_modules missing: run 'cd app && npm install'"; exit 1; fi
 
-check: fmt lint test app-check ui-test k8s-check
+# Retired terms must not come back (build spec Part B; docs/decisions.md D-081)
+terms:
+	scripts/check-terms.sh
+
+check: fmt lint terms test app-check ui-test k8s-check
 	@echo "make check: all green"
 
 # Live tests with real Claude Code agents (subscription token chosen by env var NAME).

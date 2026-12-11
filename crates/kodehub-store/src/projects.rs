@@ -228,11 +228,11 @@ impl Store {
     }
 
     /// A project's starting data (idempotent): its environments with a deployer for the
-    /// default deploy target in each, its first open project version (`r1`, current), the
+    /// default deploy target in each, its first open release (`r1`, current), the
     /// built-in agent types and the default test images. Needs a project-bound store.
     pub async fn bootstrap_project(&self) -> Result<()> {
         self.env_defs().await?;
-        self.current_version().await?;
+        self.current_release().await?;
         self.ensure_agents().await?;
         self.ensure_test_container_types().await?;
         Ok(())

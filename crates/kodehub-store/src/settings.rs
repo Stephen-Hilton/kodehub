@@ -42,7 +42,7 @@ pub fn registry() -> Vec<SettingDef> {
             key: "blind_review",
             default: || json!(true),
             per_actor: false,
-            description: "Require a passing blind review before a changeset promotes.",
+            description: "Require a passing blind review before a proposal promotes.",
         },
         SettingDef {
             key: "test_cadence",
@@ -120,7 +120,7 @@ pub fn registry() -> Vec<SettingDef> {
                 ])
             },
             per_actor: false,
-            description: "Ordered environments, lowest first. A deployment supersedes earlier ones serving the same deploy targets; max_releases optionally caps how many project versions an environment holds (D-060).",
+            description: "Ordered environments, lowest first. A deployment supersedes earlier ones serving the same deploy targets; max_releases optionally caps how many releases an environment holds (D-060).",
         },
         SettingDef {
             key: "lease_secs",

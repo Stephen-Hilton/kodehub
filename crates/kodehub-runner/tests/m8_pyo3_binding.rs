@@ -80,7 +80,7 @@ async fn python_login_calls_rust_through_generated_extension() {
                 symbol: q(&s, "py-login"),
                 args: json!({"username": "alice", "password": "wonderland"}),
                 environment: "dev".into(),
-                project_version: None,
+                release: None,
             },
             None,
         )
@@ -95,7 +95,7 @@ async fn python_login_calls_rust_through_generated_extension() {
                 symbol: q(&s, "py-login"),
                 args: json!({"username": "alice", "password": "wonderland"}),
                 environment: "dev".into(),
-                project_version: None,
+                release: None,
             },
             None,
         )
@@ -109,7 +109,7 @@ async fn python_login_calls_rust_through_generated_extension() {
                 symbol: q(&s, "py-login"),
                 args: json!({"username": "alice", "password": "nope"}),
                 environment: "dev".into(),
-                project_version: None,
+                release: None,
             },
             None,
         )

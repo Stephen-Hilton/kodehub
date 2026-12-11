@@ -67,10 +67,10 @@ pub struct NewWorkItem {
     pub retry_count: i64,
     #[serde(default)]
     pub retry_of: Option<String>,
-    /// The open project version the work's accepted changes go into (default: the project's
+    /// The open release the work's accepted changes go into (default: the project's
     /// current version).
     #[serde(default)]
-    pub project_version: Option<String>,
+    pub release: Option<String>,
 }
 
 fn normal() -> i64 {
@@ -116,14 +116,14 @@ impl Store {
         doc["created_at"] = json!(now);
         doc["updated_at"] = json!(now);
         doc["combined_with"] = json!([]);
-        // the open project version this work goes into (`has_work_item`, docs/ontology.md)
+        // the open release this work goes into (`has_work_item`, docs/ontology.md)
         let ps = self.for_project(&w.project);
-        let pv = match &w.project_version {
-            Some(v) => Some(ps.pv_id(v)?),
-            None if self.project_registered(&w.project).await? => Some(ps.current_version().await?),
+        let pv = match &w.release {
+            Some(v) => Some(ps.release_id(v)?),
+            None if self.project_registered(&w.project).await? => Some(ps.current_release().await?),
             None => None,
         };
-        doc["project_version"] = json!(pv);
+        doc["release"] = json!(pv);
         let created = self.g_insert(WORK_ITEMS, &doc).await?;
         if let Some(pv) = pv {
             let wid = format!("{WORK_ITEMS}/{key}");
@@ -430,7 +430,7 @@ impl Store {
                 w["kind"].as_str().unwrap_or_default().into()
             },
             target: w["target"].as_str().map(str::to_string),
-            project_version: w["project_version"].as_str().map(str::to_string),
+            release: w["release"].as_str().map(str::to_string),
             priority: PRIORITY_HIGH,
             task: if escalate {
                 json!({"escalated_from": key, "original": w["task"], "reason": reason,

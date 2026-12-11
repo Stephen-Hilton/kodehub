@@ -43,7 +43,7 @@ pub async fn handle(client: &Client, opts: &McpOptions, msg: &Value) -> Option<V
                 "protocolVersion": v,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "kodehub", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Kodehub graph API: code lives as code/test nodes with immutable versions, organised in C4 and project versions, linked to requirements and tests. Use list_requirements, coverage, get_symbol, impact, traverse to read; proposal tools (on a work item) to propose changes.",
+                "instructions": "Kodehub graph API: code lives as code/test nodes with immutable versions, organised in C4 and releases, linked to requirements and tests. Use list_requirements, coverage, get_symbol, impact, traverse to read; proposal tools (on a work item) to propose changes.",
             }))
         }
         "ping" => Ok(json!({})),

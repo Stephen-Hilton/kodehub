@@ -1,6 +1,6 @@
 // App data: loads every slice the UI shows and refreshes the right ones on server events.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Json, type MapData, type Proposal, type ProjectVersion, type Requirement, type TagCoverage } from "./api";
+import { api, type Json, type MapData, type Proposal, type Release, type Requirement, type TagCoverage } from "./api";
 import { useEvents, type KodehubEvent } from "./events";
 
 type Listener = (e: KodehubEvent) => void;
@@ -23,8 +23,8 @@ export interface KodehubData {
   settings: Json;
   timeline: Json[];
   environments: Json[];
-  /** Project versions: the releases. */
-  versions: ProjectVersion[];
+  /** Releases. */
+  versions: Release[];
   connected: boolean;
   error: string | null;
   loading: boolean;
@@ -54,7 +54,7 @@ export function useKodehub(at: string | null) {
         case "settings": return { settings: await api.settings() };
         case "timeline": return { timeline: (await api.timeline()).events };
         case "environments": return { environments: await api.environments() };
-        case "versions": return { versions: await api.projectVersions() };
+        case "versions": return { versions: await api.releases() };
       }
     });
     const results = await Promise.allSettled(tasks);
@@ -113,7 +113,7 @@ export function useKodehub(at: string | null) {
       case "env.deployed":
         schedule(["environments", "versions", "timeline", "map"]);
         break;
-      case "project_version.changed":
+      case "release.changed":
         schedule(["versions", "timeline", "map"]);
         break;
     }

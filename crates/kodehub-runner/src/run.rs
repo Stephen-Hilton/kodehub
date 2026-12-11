@@ -20,8 +20,8 @@ pub struct RunRequest {
     pub symbol: String,
     pub args: Value,
     pub environment: String,
-    /// Project version the code came from (non-dev environments).
-    pub project_version: Option<String>,
+    /// Release the code came from (non-dev environments).
+    pub release: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +33,7 @@ pub struct RunRecord {
     pub version: String,
     pub closure_hash: String,
     pub environment: String,
-    pub project_version: Option<String>,
+    pub release: Option<String>,
     pub args: Value,
     pub result: Value,
     pub ok: bool,
@@ -71,7 +71,7 @@ impl Runner {
             version: sym.version.clone(),
             closure_hash: b.closure_hash.clone(),
             environment: req.environment.clone(),
-            project_version: req.project_version.clone(),
+            release: req.release.clone(),
             args: req.args.clone(),
             result: Value::Null,
             ok: false,

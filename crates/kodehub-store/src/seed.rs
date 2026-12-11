@@ -6,7 +6,7 @@
 //! `tests.yaml` (code and test nodes with their content); `edges.yaml`, a map from an edge
 //! collection to `[from, to]` or `[from, to, {data}]` pairs of local ids (`code/x`,
 //! `requirements/y`; `project` is the project's own node). After the edges, every placed node
-//! is put into the current project version (`Store::sync_tree`).
+//! is put into the current release (`Store::sync_tree`).
 
 use std::path::Path;
 
@@ -308,7 +308,7 @@ pub async fn import_dir(store: &Store, dir: &Path) -> Result<SeedReport> {
             }
         }
     }
-    // every placed node into the current project version
+    // every placed node into the current release
     store.sync_tree("seed").await?;
     // Union inferred references into the declared edges so a closure always contains every
     // symbol its code mentions (hand-written edges can be incomplete — review finding).

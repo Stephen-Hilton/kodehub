@@ -12,6 +12,13 @@ SeaweedFS in the cluster.
 The plan and acceptance criteria are in `docs/09-v0.1-audit-and-plan.md`; every decision is in
 `docs/decisions.md` (D-041 … D-054 for v0.1).
 
+**Build spec step S1 (Part B, releases)** is built on top of the state described below: the
+project-level snapshot is a *release* (collection `releases`, edge `has_release`, routes
+`/api/releases`), labelled by semantic versioning with saved defaults, carrying a `root_hash`;
+build targets and `platform` on builds; a start-up migration; a retired-terms check in
+`make check` (D-076 to D-081, plan `docs/11-build-spec-audit-and-plan.md`). The paragraphs below
+are the v0.1 status as written then and keep the names used then.
+
 **Ontology v2** (`docs/ontology.md`, plan `docs/10-ontology-plan.md`, D-055 … D-063) is in
 place: shared collections, project-version trees, proposals on work items, project versions as
 releases with deployments, requirement versions with tags, per-project agent types. The Kind

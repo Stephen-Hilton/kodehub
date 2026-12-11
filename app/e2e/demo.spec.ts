@@ -150,36 +150,38 @@ test("doc 08 demo, entirely in the desktop UI", async ({ page, request }) => {
   await page.getByTestId("tab-requirements").click();
   await expect(page.getByTestId("req-r1-generic-failure")).toContainText("Passing", { timeout: 240_000 });
 
-  // 9. open a named project version (the release), deploy it to dev and promote it to test:
-  // the first deployment beyond dev freezes it
-  // releases are nodes on the Configuration graph; each opens an overlay next to it
+  // 9. open a release, deploy it to dev and promote it to test: the first deployment beyond
+  // dev freezes it. Releases are nodes on the Configuration graph, shown by label; each opens
+  // an overlay next to it. The seed's release is 0.1.0, so the next one is 0.1.1.
   const openCfg = async (name: string) => {
-    await page.locator(".config-index button", { hasText: new RegExp(`^${name}$`) }).first().focus();
+    await page.locator(".config-index button", { hasText: new RegExp(`^${name.replace(/\./g, "\\.")}$`) }).first().focus();
     await page.keyboard.press("Enter");
   };
   await page.getByTestId("tab-configuration").click();
   await openCfg("Releases");
+  await expect(page.getByTestId("next-release-label")).toHaveText("0.1.1");
   await page.getByTestId("release-name").fill("demo-1");
   await page.getByTestId("cut-release").click();
-  await expect(page.getByTestId("release-state-demo-1")).toHaveText("open");
+  await expect(page.getByTestId("release-state-0.1.1")).toHaveText("open");
+  await expect(page.getByTestId("release-name-0.1.1")).toHaveText("demo-1");
   await page.keyboard.press("Escape");
-  await openCfg("demo-1");
-  await page.getByTestId("deploy-demo-1").click();
+  await openCfg("0.1.1");
+  await page.getByTestId("deploy-0.1.1").click();
   await page.keyboard.press("Escape");
   await openCfg("DEV");
-  await expect(page.getByTestId("env-dev-release")).toHaveText("demo-1", { timeout: 60_000 });
+  await expect(page.getByTestId("env-dev-release")).toHaveText("0.1.1", { timeout: 60_000 });
   await page.keyboard.press("Escape");
   await openCfg("TEST");
   await page.getByTestId("promote-test").click();
-  await expect(page.getByTestId("env-test-release")).toHaveText("demo-1", { timeout: 120_000 });
+  await expect(page.getByTestId("env-test-release")).toHaveText("0.1.1", { timeout: 120_000 });
   await expect(page.getByTestId("gate-report")).toContainText("passed");
   await page.keyboard.press("Escape");
-  await openCfg("demo-1");
-  await expect(page.getByTestId("release-state-demo-1")).toHaveText("frozen");
+  await openCfg("0.1.1");
+  await expect(page.getByTestId("release-state-0.1.1")).toHaveText("frozen");
   await shot(page, "06-release-promoted");
   await page.getByTestId("tab-map").click();
 
-  // time slider: view the first project version (open since the seed) — every seed symbol, no ghosts
+  // time slider: view the first release (open since the seed) — every seed symbol, no ghosts
   await page.getByTestId("time-stop-0").click();
   await expect(page.getByTestId("history-banner")).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__kodehubCy.nodes(".symbol").length)).toBeGreaterThanOrEqual(10);

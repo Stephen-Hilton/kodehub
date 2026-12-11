@@ -370,6 +370,14 @@ impl Orchestrator {
         let (mut passed, mut failed, mut built, mut reused) = (0usize, 0usize, 0usize, 0usize);
         let mut regressions = Vec::new();
         let mut bundles = Vec::new();
+        // where a job ran: a Kubernetes Job is a Linux container, a local job is this machine
+        let job_platform = |out: &Value| -> &'static str {
+            if out["job"]["runtime"] == "local" {
+                kodehub_store::releases::host_platform()
+            } else {
+                "linux"
+            }
+        };
         for (lang, ids) in by_lang {
             let bkey = self.runner.bundle_key(&g, lang, &ids)?;
             let akey = artifact_key(project, &bkey, &format!("{}-test", lang.as_str()));
@@ -387,7 +395,10 @@ impl Orchestrator {
                     .await?;
                 if out["ok"] == true {
                     built += 1;
-                    self.record_artifact(&bkey, lang, &akey, &out["manifest"], &g, &ids)
+                    // where the build ran travels with its manifest
+                    let mut manifest = out["manifest"].clone();
+                    manifest["ran_on"] = json!(job_platform(&out));
+                    self.record_artifact(&bkey, lang, &akey, &manifest, &g, &ids)
                         .await?;
                 } else {
                     build_log = Some(
@@ -399,6 +410,7 @@ impl Orchestrator {
                     );
                 }
             }
+            let mut ran_on = kodehub_store::releases::host_platform();
             let results: Vec<Value> = match &build_log {
                 Some(log) => ids
                     .iter()
@@ -421,6 +433,7 @@ impl Orchestrator {
                     if out["ok"] != true {
                         anyhow::bail!("test job failed: {}", out["error"]);
                     }
+                    ran_on = job_platform(&out);
                     out["results"].as_array().cloned().unwrap_or_default()
                 }
             };
@@ -437,27 +450,37 @@ impl Orchestrator {
                         regressions.push(r["id"].clone());
                     }
                 }
-                let build = self
-                    .store
-                    .db
-                    .pkey(
-                        &blake3::hash(format!("{bkey}|{}-test", lang.as_str()).as_bytes()).to_hex()
-                            [..24],
-                    )
-                    .map(|k| format!("builds/{k}"))
-                    .ok();
-                self.store
-                    .record_test_log(
-                        json!({
-                            "test": r["id"], "test_name": r["name"], "test_version": r["version"],
-                            "closure_hash": r["closure_hash"], "status": r["status"],
-                            "output": r["output"], "duration_ms": r["duration_ms"], "ran_at": now_iso(),
-                            "formal": true, "run_by": "test-container", "work_item": work_item,
-                            "bundle": bkey, "scope": target,
-                        }),
-                        build.as_deref(),
-                    )
-                    .await?;
+                // the operating system the test ran on, when its component has build targets
+                let platform = match r["version"].as_str() {
+                    Some(v) => {
+                        self.store
+                            .platform_if_targeted(&[v.to_string()], ran_on)
+                            .await?
+                    }
+                    None => None,
+                };
+                // the bundle's build: recorded with or without a platform
+                let target_name = format!("{}-test", lang.as_str());
+                let mut build = None;
+                for p in [platform.as_deref(), None] {
+                    let k = kodehub_store::deploy::build_local_key(&bkey, &target_name, p);
+                    let id = format!("builds/{}", self.store.db.pkey(&k)?);
+                    if self.store.get_node(&id).await.is_ok() {
+                        build = Some(id);
+                        break;
+                    }
+                }
+                let mut doc = json!({
+                    "test": r["id"], "test_name": r["name"], "test_version": r["version"],
+                    "closure_hash": r["closure_hash"], "status": r["status"],
+                    "output": r["output"], "duration_ms": r["duration_ms"], "ran_at": now_iso(),
+                    "formal": true, "run_by": "test-container", "work_item": work_item,
+                    "bundle": bkey, "scope": target,
+                });
+                if let Some(p) = &platform {
+                    doc["platform"] = json!(p);
+                }
+                self.store.record_test_log(doc, build.as_deref()).await?;
             }
         }
         // failures at any tier become high-priority rework (spec §5.6, §5.7)
@@ -560,12 +583,17 @@ impl Orchestrator {
             .closure(ids, false)
             .map(|m| m.into_values().collect())
             .unwrap_or_default();
+        // a build of a component with declared build targets says which platform it is (H-28)
+        let ran_on = manifest["ran_on"]
+            .as_str()
+            .unwrap_or_else(|| kodehub_store::releases::host_platform());
+        let platform = self.store.platform_if_targeted(&members, ran_on).await?;
         self.store
             .record_build(
                 bkey,
                 &target,
                 json!({"status": "ok", "storage_key": akey, "tests": manifest["tests"].as_array().map(|a| a.len()),
-                       "toolchain": manifest["toolchain"], "path": akey}),
+                       "toolchain": manifest["toolchain"], "path": akey, "platform": platform}),
                 &members,
                 None,
             )
@@ -679,7 +707,7 @@ impl Orchestrator {
 
 /// The agent side of the orchestrator (spec §4): claim agent work items (caps enforced by the
 /// claim), register the intent, run one ephemeral agent task per step, apply its results, and
-/// close, retry, escalate or block the item. Coding work goes through the changeset engine.
+/// close, retry, escalate or block the item. Coding work goes through the proposal engine.
 #[derive(Clone)]
 pub struct AgentDispatcher {
     pub store: Store,
