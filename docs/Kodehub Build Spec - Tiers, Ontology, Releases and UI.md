@@ -289,7 +289,7 @@ Anyone reading a Kubernetes manifest should see at once what a container is for.
 | `hosted-ops`        | hosted  | The orchestration agent, module switching, metering, budgets and billing                                               |
 | `hosted-agent`      | hosted  | The one small base image that runs as planning, architect, coding, test author, design, documentation, review or security agents |
 
-**The persistent core (decided).** Five containers to start: `core-gateway`, the coordination service (`core-coordination`, which holds the deterministic coordination of O-3 and, in the first build, the rules-based orchestration actions of O-12), ArangoDB (the graph database, a stock image the prefix does not apply to), storage, and `core-web`. Storage is an S3-compatible object store. It holds built artifacts, large source files and backups, while the graph holds only the hash and location. The customer chooses in the web app's settings whether it is a local object store, such as SeaweedFS, or their own S3 bucket.
+**The persistent core (decided).** Five containers to start: `core-gateway`, the orchestrator (`core-orchestrator`, which holds the deterministic coordination of O-3 and, in the first build, the rules-based cluster-care actions of O-12 that make up the orchestration agent of O-2, kept to its narrower access), ArangoDB (the graph database, a stock image the prefix does not apply to), storage, and `core-web`. Storage is an S3-compatible object store. It holds built artifacts, large source files and backups, while the graph holds only the hash and location. The customer chooses in the web app's settings whether it is a local object store, such as SeaweedFS, or their own S3 bucket.
 
 **The ephemeral containers** map to agent roles: a coding container, a test container, a deploy container, and others as needed. They are all started from the one small base image with a role, are easy to add later, and are not listed up front. The local worker (`core-worker`) starts and manages them.
 
@@ -299,7 +299,7 @@ These names are examples. The real container list is chosen during the build and
 
 Where this section conflicts with v0.1, this spec wins.
 
-- The orchestrator is no longer the brain that owns the agents. The core is a coordination service that agents plug into, in every offering. The orchestration agent looks after the cluster only and cannot see the coding agents' work. Agents that use a language model run on whichever side holds the model credentials (A1.1).
+- The orchestrator is no longer the brain that owns the agents. It keeps the name orchestrator, but now only coordinates: the core is a hub that agents plug into, in every offering. The orchestration agent looks after the cluster only and cannot see the coding agents' work. Agents that use a language model run on whichever side holds the model credentials (A1.1).
 - Agents being ephemeral and stateless applies to the agents Kodehub runs. A customer's agent can run for hours, so heartbeats, lease renewal and lock expiry provide the crash safety instead.
 - Git: v0.1 said import once, export one way, and defer reverse sync. That is replaced. Bidirectional GitHub sync is a decided requirement and in scope from day one, run from the CLI (C-4). It is a sync with GitHub, not a backup. Backup is a separate database dump (H-30).
 - Branches stay out. There is one stream, and releases are fixed marks on it (Part B).

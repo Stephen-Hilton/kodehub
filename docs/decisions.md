@@ -52,6 +52,9 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   product exactly; this entry is the record of the difference.
 
 ## D-072 Core container list (spec update, 2026-12-10)
+- **Addendum:** The "coordination service" is named the orchestrator (`core-orchestrator`), matching the repo's
+  existing name and Stephen's wording. The orchestration agent of O-2 is its cluster-care role, with narrower access.
+
 - **Decision:** The persistent core starts as five containers: gateway, coordination service, ArangoDB,
   storage and web app. Storage is S3-compatible, either a local object store (SeaweedFS is a candidate) or
   the customer's own S3 bucket, set in the web app. Ephemeral containers map to agent roles (coding, test,
