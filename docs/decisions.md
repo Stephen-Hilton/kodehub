@@ -51,6 +51,13 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-073 Outage reservoir (spec update, 2026-12-10)
+- **Decision:** The reservoir logic in O-10 is decided and built after version one. Items come from the bottom of
+  the priority list with no dependencies either way, only when the work ahead would outlast the window,
+  allowing for parallel agents (my refinement, accepted). Buffered changes replay on reconnect and conflicts
+  become normal work items.
+- **Consequence:** Build spec O-10 rewritten; open question closed.
+
 ## D-072 Core container list (spec update, 2026-12-10)
 - **Addendum:** The "coordination service" is named the orchestrator (`core-orchestrator`), matching the repo's
   existing name and Stephen's wording. The orchestration agent of O-2 is its cluster-care role, with narrower access.
