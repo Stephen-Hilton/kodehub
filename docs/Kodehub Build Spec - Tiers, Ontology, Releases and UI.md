@@ -262,8 +262,8 @@ Between the two ends there are many options: the core plus Testing, the core plu
 - **F-3** The customer chooses the model for each role they hand over, and any compute level they want. Tokens and compute are passed through to the customer.
 - **F-4** Pricing has three parts: an entry price for the core, the cost of each module's compute and tokens, and a markup on that cost, such as 20% (an example, not decided). The markup must be set high enough to cover all of Kodehub's costs, including compute, tokens, network, storage and the human work of keeping the environment running. The entry price is the baseline for the whole Hosted family. It has to cover the core, and the orchestration agent is probably the largest part of that cost, with data storage and a fair amount of network on top. Keep the entry price as low as possible, so it does not scare off customers, while it stays revenue positive. If customers still come at a higher margin, better. Modules are the upsell. Moving testing, security testing or compile and release to Kodehub saves the customer human work and compute, and Kodehub's own human work stays mostly the upkeep of the environment, which scales well.
 - **F-5** Budget cap. The customer may give a budget, such as 50,000 dollars of development a month, and Kodehub scales the work to meet it, using the budget handling of v0.1 section 12.2: when the cap is reached, the project stops claiming new work and running agents finish. If the customer wants to go faster, they buy more budget, and the ephemeral side scales up by raising the number of ephemeral containers allowed at one time, probably on a public cloud. Kodehub does not promise to keep capacity running that is not being paid for.
-- **F-6** Hosted with every module needs no software knowledge. The interface is the whole product, and the CLI is optional, for customers who want to sync to GitHub or work with files themselves.
-- **F-7** When a build is done in the hands-off case, the customer chooses where it goes: downloaded, or deployed to a target they name. This is a detail to design later (A12).
+- **F-6** Hosted with every module needs no software knowledge. The interface is the whole product, and the CLI is optional, for customers who want to sync to GitHub or work with files themselves. Deployment to the customer's own target is an extra service (F-7).
+- **F-7** (decided) Delivery. By default Kodehub hands everything back to the customer: the built artifacts and the release, to download. Deploying to a target the customer names, such as a particular server, is an additional paid service. It is set by the customer, and Kodehub does it only when the customer provides credentials for that target. Those credentials follow the credential rules in `CLAUDE.md`: stored encrypted, never logged, never written to the graph in plain text, and handed to a container only for the duration of its work.
 - **F-8** Everything else about the factory agents' behaviour, including kickoff, testing cadence, escalation to architect agents and use cases, stays as in the v0.1 layered spec.
 - **F-9** Future, not now: a marketplace inside Kodehub where trusted third parties, such as a cybersecurity firm, build their own agents with their own expertise and sell them to hosted customers. It would work especially well where the third party already has a relationship with the enterprise. It needs an agent packaging, review and revenue-sharing design, and the public agent profiles (C-5) are a starting point.
 
@@ -809,11 +809,10 @@ Each project gets user documentation that is part of the graph, in the same way 
 2.  Pricing: the core fee, the markup (20% is an example), and the free limit for Local (A9).
 3.  The Local license limit: how many projects or nodes are free, and the price beyond.
 4.  The gateway when forwarding to a hosted core (O-5, O-10): the buffering and reservoir design, what is safe to buffer, and how leases interact with an outage. Not for version one.
-5.  Hosted everything: where a finished build goes and how the customer picks it (F-7).
-6.  Federation, discovery, and whether any free hosted offering for public projects exists (A9).
-7.  The exact container list (roughly gateway, coordination service, ArangoDB, storage and the web app in core), the `core-` and `hosted-` prefixes (P-1), and the bundles in A6.
-8.  The orchestration agent (O-2): whether it is a decision model or an LLM, and the exact list of cluster actions and metadata it may use.
-9.  The agent marketplace (F-9), later.
+5.  Federation, discovery, and whether any free hosted offering for public projects exists (A9).
+6.  The exact container list (roughly gateway, coordination service, ArangoDB, storage and the web app in core), the `core-` and `hosted-` prefixes (P-1), and the bundles in A6.
+7.  The orchestration agent (O-2): whether it is a decision model or an LLM, and the exact list of cluster actions and metadata it may use.
+8.  The agent marketplace (F-9), later.
 
 ---
 

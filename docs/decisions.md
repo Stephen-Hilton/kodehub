@@ -51,6 +51,11 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-070 Delivery of hosted builds (spec update, 2026-12-10)
+- **Decision:** By default Kodehub hands the finished build back to the customer to download. Deploying to
+  a server the customer names is an additional paid service, done only with credentials the customer provides.
+- **Consequence:** Build spec F-7 and F-6 updated; the delivery open question is closed.
+
 ## D-069 What the orchestration agent may see (spec update, 2026-12-10)
 - **Decision:** The orchestration agent sees operational metadata only (health, resource use, queue depth,
   lock and lease counts, error rates), never code, diffs, prompts, documents or test output, and acts only
