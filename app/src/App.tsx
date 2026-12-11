@@ -1,5 +1,5 @@
 import type { Core } from "cytoscape";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./theme.css";
 import { Eye, Logo, X } from "./components/icons";
 import { MissionBanner } from "./components/MissionBanner";
@@ -15,18 +15,21 @@ import { SystemMap } from "./components/SystemMap";
 import { TerminalDock } from "./components/TerminalDock";
 import { TimeSlider } from "./components/TimeSlider";
 import { ToastProvider, useToast } from "./components/Toasts";
-import { api, session, type Json, type MapNode } from "./lib/api";
+import { api, session, type DocStatus, type Json, type MapNode } from "./lib/api";
+import { docHash } from "./lib/docs";
 import { relTime } from "./lib/health";
-import { useKodehub } from "./lib/useKodehub";
+import { onKodehubEvent, useKodehub } from "./lib/useKodehub";
 import { CONFIGURATION_LABEL, DESIGN_LABEL } from "./lib/labels";
 import { ConfigurationScreen } from "./screens/ConfigurationScreen";
+import { ProjectPage } from "./screens/ProjectPage";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { RequirementsScreen } from "./screens/RequirementsScreen";
 import { WorkScreen } from "./screens/WorkScreen";
 
 
 // Use cases live on the Design graph and releases on the Configuration graph (UI review 2.3–2.4)
-type Screen = "map" | "requirements" | "work" | "configuration" | "projects";
+// The project page (its README) is the front page of a project, not a tab (build spec C6.1).
+type Screen = "page" | "map" | "requirements" | "work" | "configuration" | "projects";
 const TABS: { id: Screen; label: string }[] = [
   { id: "map", label: DESIGN_LABEL },
   { id: "requirements", label: "Requirements" },
@@ -40,6 +43,8 @@ function TopNav({ screen, setScreen, me, projects, project, onProject, attention
 }) {
   return (
     <nav className="topnav" data-testid="topnav">
+      <button className={`btn sm ghost-btn home-btn ${screen === "page" ? "on" : ""}`} onClick={() => { if (window.location.hash) window.location.hash = ""; setScreen("page"); }} data-testid="project-home"
+        title="The project page: what this project is, its releases and its documents" aria-label="Project page"><Logo size={16} /></button>
       <select className="input project-switch" value={project ?? ""} onChange={(e) => (e.target.value === "__all" ? setScreen("projects") : onProject(e.target.value))}
         data-testid="project-switch" aria-label="Project">
         {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -63,11 +68,20 @@ function Shell({ me }: { me: Json }) {
   const toast = useToast();
   const [project, setProject] = useState<string | null>(session.project());
   const [projects, setProjects] = useState<Json[]>([]);
-  const [screen, setScreen] = useState<Screen>(session.project() ? "map" : "projects");
+  const [screen, setScreen] = useState<Screen>(session.project() ? "page" : "projects");
+  // The project page asks for its document alone; everything else waits until that text is on
+  // the page, or until the person goes somewhere else first (C6.4).
+  const [pageRendered, setPageRendered] = useState(false);
+  const live = screen !== "page" || pageRendered;
+  // the Design graph is created the first time it is shown (a hidden canvas has no size to
+  // lay out in), then stays mounted and keeps its layout
+  const [mapSeen, setMapSeen] = useState(false);
+  useEffect(() => { if (screen === "map") setMapSeen(true); }, [screen]);
+  const [docStatus, setDocStatus] = useState<Record<string, DocStatus>>({});
   const [at, setAt] = useState<string | null>(null);
   const [compareAt, setCompareAt] = useState<string | null>(null);
   const [compare, setCompare] = useState<{ names: string[] } | null>(null);
-  const data = useKodehub(at);
+  const data = useKodehub(at, live);
   const [selected, setSelected] = useState<{ id: string; x: number; y: number; nodeLeft?: number } | null>(null);
   const [highlight, setHighlight] = useState<Set<string> | null>(null);
   const [selectedReq, setSelectedReq] = useState<string | null>(null);
@@ -88,9 +102,9 @@ function Shell({ me }: { me: Json }) {
 
   const loadProjects = useCallback(() => api.projects().then(setProjects).catch(() => {}), []);
   useEffect(() => {
-    if (!project) return;
+    if (!project || !live) return;
     api.workItems().then((w) => setStarted(w.some((x: Json) => x.task?.kickoff))).catch(() => setStarted(null));
-  }, [project]);
+  }, [project, live]);
   const startBuild = async () => {
     if (!project) return;
     setStarting(true);
@@ -105,19 +119,32 @@ function Shell({ me }: { me: Json }) {
     } finally { setStarting(false); }
   };
   const refreshDesign = useCallback(() => data.refresh(["map", "requirements"]), [data]);
-  useEffect(() => { loadProjects(); api.health().then(setHealth).catch(() => {}); }, [loadProjects]);
+  useEffect(() => { loadProjects(); }, [loadProjects]);
+  useEffect(() => { if (live) api.health().then(setHealth).catch(() => {}); }, [live]);
+  // which nodes have a document, and whether it is stale: the buttons on the Design graph
+  const loadDocStatus = useCallback(() => api.documentStatus().then(setDocStatus).catch(() => {}), []);
+  useEffect(() => { if (mapSeen && project) loadDocStatus(); }, [mapSeen, project, data.map, loadDocStatus]);
+  useEffect(() => onKodehubEvent((e) => { if (e.type === "document.changed" && mapSeen) loadDocStatus(); }), [mapSeen, loadDocStatus]);
+  const openDocPage = useCallback((node: string, release?: string | null) => {
+    setBadge(null); setSelected(null);
+    window.location.hash = docHash(node, release);
+    setScreen("page");
+  }, []);
   useEffect(() => {
+    if (!live) return;
     const poll = () => Promise.all([api.approvals().catch(() => []), api.notifications().catch(() => [])])
       .then(([a, n]) => setAttention(a.length + n.length));
     poll();
     const t = window.setInterval(poll, 8000);
     return () => window.clearInterval(t);
-  }, [project]);
+  }, [project, live]);
 
   const openProject = (id: string) => {
     session.setProject(id);
     api.openProject(id).catch(() => {});
     setProject(id);
+    // a document page of the project being left is not a page of the new one
+    if (window.location.hash) window.history.replaceState(null, "", window.location.pathname + window.location.search);
     // every view re-reads for the new project
     window.location.reload();
   };
@@ -167,7 +194,7 @@ function Shell({ me }: { me: Json }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setScreen("map"); window.setTimeout(() => document.getElementById("map-search")?.focus(), 0); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setScreen("map"); window.setTimeout(() => document.getElementById("map-search")?.focus(), 80); }
       if (e.ctrlKey && e.key === "`") { e.preventDefault(); setTerminalOpen((t) => !t); }
       if (e.key === "Escape" && !editor) { setSelected(null); setBadge(null); setSelectedReq(null); }
     };
@@ -196,13 +223,24 @@ function Shell({ me }: { me: Json }) {
     } catch (e) { toast("error", String((e as Error).message)); } finally { setTestsRunning(false); }
   };
 
+  const cyRef = useRef<Core | null>(null);
+  cyRef.current = cy;
+  const anchorRef = useRef(anchorOf);
+  anchorRef.current = anchorOf;
   const goToNode = (id: string) => {
     setScreen("map");
-    window.setTimeout(() => {
-      const n = cy?.getElementById(id);
-      if (n && !n.empty()) cy?.animate({ center: { eles: n }, zoom: Math.max(cy.zoom(), 1) } as never, { duration: 250 });
-      setSelected({ id, ...anchorOf(id) });
-    }, 50);
+    // the graph may be shown for the first time by this very click: wait until the node is drawn
+    let tries = 0;
+    const go = () => {
+      const c = cyRef.current;
+      const n = c?.getElementById(id);
+      if (c && n && !n.empty()) {
+        c.animate({ center: { eles: n }, zoom: Math.max(c.zoom(), 1) } as never, { duration: 250 });
+        setSelected({ id, ...anchorRef.current(id) });
+      } else if (tries++ < 40) window.setTimeout(go, 75);
+      else setSelected({ id, ...anchorRef.current(id) });
+    };
+    window.setTimeout(go, 50);
   };
 
   return (
@@ -212,12 +250,16 @@ function Shell({ me }: { me: Json }) {
       <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} me={me} projects={projects}
         project={project} onProject={openProject} attention={attention} />
       <div className="main single">
-        {/* the map stays mounted (and keeps its layout) while other screens are shown */}
-        {(
+        {screen === "page" && project && (
+          <ProjectPage project={project} name={projects.find((p) => p.id === project)?.name} onRendered={() => setPageRendered(true)}
+            onDesign={() => setScreen("map")} onConfiguration={() => setScreen("configuration")} />
+        )}
+        {/* once shown, the map stays mounted (and keeps its layout) while other screens are shown */}
+        {mapSeen && (
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
             <SystemMap data={data.map} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
-              <NodeBadges cy={cy} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
+              <NodeBadges cy={cy} docs={at ? undefined : docStatus} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
                 onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f); }}
                 onConnectChange={setConnecting} />}
@@ -262,7 +304,7 @@ function Shell({ me }: { me: Json }) {
               </div>
             )}
             {badge && screen === "map" && <NodeOverlay node={badge.node} kind={badge.kind} x={badge.x} y={badge.y} nodeLeft={badge.nodeLeft} onClose={() => setBadge(null)}
-              onOpenRequirement={(k) => setEditor({ key: k, edge: false })} onChanged={refreshDesign} />}
+              onOpenRequirement={(k) => setEditor({ key: k, edge: false })} onChanged={refreshDesign} onOpenDocPage={openDocPage} onDocChanged={loadDocStatus} />}
             {form && screen === "map" && <DesignForm f={form} onClose={() => setForm(null)} onDone={refreshDesign}
               onOpenRequirement={(k) => { setForm(null); setEditor({ key: k, edge: false }); }} />}
             {useCaseKey && selected && screen === "map" && (
@@ -292,7 +334,7 @@ function Shell({ me }: { me: Json }) {
         )}
         {screen === "work" && <WorkScreen agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
         {screen === "configuration" && project && <ConfigurationScreen project={project} me={me} versions={data.versions} environments={data.environments}
-          onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} />}
+          onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} onOpenDocPage={openDocPage} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
       <TimeSlider events={data.timeline} at={at} compareAt={compareAt}

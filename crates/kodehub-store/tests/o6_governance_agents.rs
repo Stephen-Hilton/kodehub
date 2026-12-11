@@ -82,7 +82,13 @@ async fn approvals_agents_schedules_and_chats() {
 
     // agent types are project data with permissions; defaults are wide but separate
     let agents = s.list_agents().await.unwrap();
-    assert_eq!(agents.len(), 8);
+    // the eight of v0.1 and the documentation agent (DOC-5)
+    assert_eq!(agents.len(), 9);
+    assert!(s
+        .agent_may("documentation", "write_documents")
+        .await
+        .unwrap());
+    assert!(!s.agent_may("coding", "write_documents").await.unwrap());
     assert!(s.agent_may("coding", "author_new_code").await.unwrap());
     assert!(s.agent_may("coding", "deploy").await.unwrap());
     assert!(!s.agent_may("coding", "review_code").await.unwrap());
@@ -121,7 +127,8 @@ async fn approvals_agents_schedules_and_chats() {
         )
         .await
         .unwrap();
-    assert_eq!(owns[0], 9, "the project owns every agent type");
+    // the nine default types (documentation among them) and the custom one
+    assert_eq!(owns[0], 10, "the project owns every agent type");
 
     // schedules are project data and point at what they act on
     let comp = s.db.qid("components/password-hashing").unwrap();

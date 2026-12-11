@@ -71,7 +71,8 @@ pub fn registry() -> Vec<SettingDef> {
             key: "agent_caps",
             default: || {
                 json!({"coding": 3, "test_author": 2, "review": 2, "planning": 2,
-                       "architect": 1, "import": 1, "design": 1, "sysadmin": 1})
+                       "architect": 1, "import": 1, "design": 1, "sysadmin": 1,
+                       "documentation": 1})
             },
             per_actor: false,
             description: "Concurrency cap per agent type (the sysadmin agent tunes these).",
@@ -163,6 +164,18 @@ pub fn registry() -> Vec<SettingDef> {
             default: || json!("claude-sonnet-5-5"),
             per_actor: false,
             description: "Model for agents (per-type overrides in agent types).",
+        },
+        SettingDef {
+            key: "documentation_depth",
+            default: || json!("components"),
+            per_actor: false,
+            description: "How deep documents go: `contexts`, `containers`, `components` (every context, container and component gets a document; code nodes do not) or `code`.",
+        },
+        SettingDef {
+            key: "documentation_model",
+            default: || json!("claude-haiku-5-5"),
+            per_actor: false,
+            description: "Model for the documentation agent: a lightweight, cheap one (it reads one node at a time).",
         },
         SettingDef {
             key: "db_backup_hours",
@@ -441,6 +454,14 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
                 bad("must be true or false")
             }
         }
+        "documentation_depth" => match v.as_str() {
+            Some(d) if crate::docs::DOC_DEPTHS.contains(&d) => Ok(()),
+            _ => bad("must be one of contexts, containers, components, code"),
+        },
+        "documentation_model" => match v.as_str() {
+            Some(m) if !m.trim().is_empty() => Ok(()),
+            _ => bad("must be a model name"),
+        },
         "overlap_absorb_threshold" => match v.as_f64() {
             Some(x) if (0.0..=1.0).contains(&x) => Ok(()),
             _ => bad("must be between 0 and 1"),

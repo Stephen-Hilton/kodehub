@@ -169,7 +169,7 @@ This reverses decision D-056 ("the collection is the hub"): see D-086.
 | `contexts`, `containers`, `components` | the unversioned C4 nodes. A container or component may carry `build_targets` (see [Build targets](#build-targets)) | yes (presentation and lifecycle only) |
 | `code` | an unversioned code node: a function, class, trait or enum | yes (presentation only) |
 | `tests` | an unversioned test | yes (presentation only) |
-| `docs` | a document: user documentation for a node, a release or the project. Defined in the ontology now; written from plan step S4 | yes (presentation only; content lives in versions) |
+| `docs` | a document: user documentation for a node, a release or the project (build spec A11, D-089). Its key is derived from the node it documents, so a node has one document and reading it is one read by key; it carries the rendered HTML of its current revision | yes (presentation only; content lives in versions) |
 | `doc_versions` | one revision of a document | no |
 | `releases` | a release of the project: the root of the whole C4 version tree (see [Releases](#releases)) | while **open** its tree moves; once **frozen**, never |
 | `context_versions`, `container_versions`, `component_versions` | an immutable C4 node version: its definition plus the exact child versions it holds | no |
@@ -245,6 +245,15 @@ built or read: the version of the target reachable from that release's root.
 | `summarizes` | `docs` → `docs` | M:M | a parent document is built from its children's documents |
 
 `has_version` also joins `docs` → `doc_versions`, and `owns` joins `projects` → `docs`.
+
+**Documents (build spec A11, D-089).** A revision records `written_against`, the version of the
+node it was written from; whether a document is stale is computed when it is read (the node's
+version in the current release differs) and is never stored. A revision an agent writes over a
+person's is joined by `has_version` in state `candidate` (a proposal) until a person accepts or
+discards it. A release's document is frozen with the release: its last revision carries `pins`,
+the revision of every child document at that moment, and reading through the frozen release
+returns those. A parent's body never copies its children: they are found from the graph, and
+`summarizes` records which child documents a parent document was built from.
 
 ### Agents and conversation
 
@@ -961,6 +970,11 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `kind` | enum readme\|node_doc\|release_doc | `req` |  | readme for the project, release_doc for a release, node_doc otherwise. |
 | `title` | text | `fill` | computed just after creation | Copied from the thing it documents. |
 | `state` | enum active\|retired | `fill` | `"active"` |  |
+| `node` | ref | `sys` |  | added. The node, release or project it documents (also the documents edge). The key is derived from it, so a node has one document. |
+| `current` | ref doc_versions | `sys` |  | added. Its current revision: the newest accepted one. A read by key needs no walk (DOC-9). |
+| `rendered` | document | `sys` |  | added. Cache of the current revision: its sanitised HTML with who wrote it, when, and against which version. Replaced whenever a revision becomes current. |
+| `frozen` | boolean | `sys` |  | added. True once the release it documents is frozen: it takes no more revisions (DOC-3). |
+| `updated_at` | time | `sys` |  | added |
 
 #### `doc_version` (collection `doc_versions`)
 
@@ -973,6 +987,11 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `written_against` | ref | `sys` |  | The exact version of the documented node it was written from. |
 | `written_by` | ref | `sys` |  | The documentation agent, a coding agent, or a human. |
 | `content_hash` | hash | `sys` |  | Key. |
+| `doc` | ref docs | `sys` |  | added. The document it is a revision of. |
+| `human` | boolean | `sys` |  | added. True when a person wrote it. The documentation agent never replaces such a revision; it proposes on top (C6.5). |
+| `work_item` | ref | `sys` |  | added. The work item whose change it describes. |
+| `reason` | text | `sys` |  | added. Why it was written: the work item's change log, as the documentation agent was given it. |
+| `pins` | document | `sys` |  | added. Only on the revision written when a release is frozen: documented node to the exact revision the release shows (DOC-15). |
 
 #### `release` (collection `releases`)
 

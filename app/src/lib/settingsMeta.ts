@@ -56,6 +56,37 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
     ],
   },
   {
+    key: "documentation_depth",
+    label: "Documentation depth",
+    kind: "select",
+    options: [
+      { value: "contexts", label: "Contexts only" },
+      { value: "containers", label: "Contexts and containers" },
+      { value: "components", label: "Down to components" },
+      { value: "code", label: "Down to code nodes" },
+    ],
+    help: [
+      "How deep the documentation agent writes documents. Default: down to components, so every context, container and component gets a short document and code nodes do not.",
+      "Deeper (code nodes) documents every function and type: more to read and more model spend after each change. Higher (containers or contexts) keeps only the overview.",
+      "Change it when the documents are too thin to be useful, or cost more than they are worth.",
+    ],
+  },
+  {
+    key: "documentation_model",
+    label: "Documentation agent model",
+    kind: "select",
+    options: [
+      { value: "claude-haiku-5-5", label: "Claude Haiku 5.5 (cheapest)" },
+      { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+      { value: "claude-opus-5-5", label: "Claude Opus 5.5" },
+    ],
+    advanced: true,
+    help: [
+      "The model the documentation agent uses. It reads one node at a time and writes a short document, so a lightweight, cheap model is enough. Default: Claude Haiku 5.5.",
+      "A larger model writes better prose for more spend; the coding agents are not affected. A model set on the documentation agent type itself wins over this.",
+    ],
+  },
+  {
     key: "budget_usd",
     label: "Model spend budget (USD)",
     kind: "number",

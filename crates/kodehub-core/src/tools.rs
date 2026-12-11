@@ -91,6 +91,12 @@ pub fn catalog() -> Vec<ToolDef> {
             method: "POST", path: "/api/deployments", read_only: false },
         ToolDef { name: "list_deployments", description: "Deployments (newest first), optionally of one environment, with state and logs.",
             input_schema: obj(json!({"environment": s("optional environment")}), &[]), method: "GET", path: "/api/deployments?environment={environment}", read_only: true },
+        ToolDef { name: "get_document", description: "The document of a node (a context, container, component or code node), of a release, or of the project (node `project`): its sanitised HTML, who wrote it, whether it is stale (the version it was written against and the node's current version) and the titles of its children. With a frozen release, the revision that release pinned.",
+            input_schema: obj(json!({"node": s("collection/key, or `project`"), "release": s("optional release key or label")}), &["node"]), method: "GET", path: "/api/documents?node={node}&release={release}", read_only: true },
+        ToolDef { name: "write_document", description: "Write a revision of a node's document in Markdown (raw HTML is removed). Needs the `write_documents` permission: the documentation agent has it, the coding agent does not. A person's revision is never replaced: a revision written over it is kept as a proposal.",
+            input_schema: obj(json!({"node": s("collection/key, or `project`"), "body": s("Markdown; a line `::children` marks where the children appear"),
+                                     "written_against": s("optional: the node version the text was written from"), "reason": s("optional: why, from the work item's change log")}), &["node", "body"]),
+            method: "PUT", path: "/api/documents", read_only: false },
         ToolDef { name: "rollback", description: "Roll an environment back to the release it previously ran.",
             input_schema: obj(json!({"environment": s("environment")}), &["environment"]), method: "POST", path: "/api/environments/{environment}/rollback", read_only: false },
     ]

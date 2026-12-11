@@ -151,6 +151,8 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   const ref = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
+  /** The node and edge ids last built into the canvas ("" for an empty canvas). */
+  const lastIds = useRef("");
   const fitZoom = useRef(1);
   // programmatic fits/pans must not drive semantic zoom (only the user's zooming does)
   const auto = useRef(false);
@@ -207,7 +209,9 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       }, 120);
     });
     if (ref.current) ro.observe(ref.current);
-    return () => { ro.disconnect(); c.destroy(); };
+    // a new canvas starts empty: the elements effect below must build it again, also when the
+    // data was already here at mount (the graph is first shown after the project page)
+    return () => { ro.disconnect(); c.destroy(); lastIds.current = ""; };
   }, []);
 
   // Pinch and ⌘/Ctrl-scroll anywhere over the map zoom the map, never the browser page. Over the
@@ -248,7 +252,6 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     + "#" + (data?.edges ?? []).map((e) => e.id).sort().join("|") + `|t${showTests}`, [data, showTests]);
 
   // (re)build elements when the node set changes; otherwise patch classes in place
-  const lastIds = useRef("");
   useEffect(() => {
     const c = cy.current;
     if (!c || !data) return;

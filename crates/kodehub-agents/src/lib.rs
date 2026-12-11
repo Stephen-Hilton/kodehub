@@ -27,6 +27,8 @@ pub enum Role {
     Reviewer,
     Tester,
     Environment,
+    /// Writes one node's document (DOC-5). Never the coder.
+    Documentation,
 }
 
 impl Role {
@@ -37,6 +39,7 @@ impl Role {
             Role::Reviewer => "reviewer",
             Role::Tester => "tester",
             Role::Environment => "environment",
+            Role::Documentation => "documentation",
         }
     }
     pub const ALL: [Role; 4] = [
@@ -71,6 +74,8 @@ impl Role {
             Role::Reviewer => &["list_requirements"],
             Role::Tester => &["list_requirements"],
             Role::Environment => &["coverage", "orphans"],
+            // everything it needs is in its input; it may look the node up, nothing more
+            Role::Documentation => &["get_node"],
         }
     }
 }

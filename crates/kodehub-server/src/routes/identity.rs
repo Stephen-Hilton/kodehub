@@ -298,11 +298,13 @@ pub async fn patch_project(
     Json(b): Json<PatchProject>,
 ) -> ApiResult<Value> {
     require_admin(&s, &p, &id).await?;
-    Ok(Json(
-        s.store
-            .update_project(&id, b.name.as_deref(), b.description.as_deref())
-            .await?,
-    ))
+    let out = s
+        .store
+        .update_project(&id, b.name.as_deref(), b.description.as_deref())
+        .await?;
+    // the project document carries the name and description (DOC-2)
+    s.store.for_project(&id).refresh_project_document().await?;
+    Ok(Json(out))
 }
 
 pub async fn delete_project(

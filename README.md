@@ -151,6 +151,13 @@ migration, the retired-terms check): `kodehub-core/src/semver.rs`,
 `kodehub-core/tests/terms_check.rs`, `app/e2e/releases.spec.ts`. The CLI: `kodehub release
 new|list|show|verify|freeze|diff`.
 
+Build spec A11 and C6 (documentation: one document per node, computed staleness, the
+documentation agent, release documents, the project page and the documentation buttons):
+`kodehub-core/src/markdown.rs`, `kodehub-store/tests/a11_documentation.rs`,
+`kodehub-server/tests/a11_documentation_api.rs`, `app/src/lib/docs.test.ts`,
+`app/e2e/docs.spec.ts`. Opening a project shows its project page (its README, kept in the
+graph); the Kodehub mark at the left of the top bar returns to it.
+
 | Milestone | Acceptance tests |
 | --- | --- |
 | M0 | `/health` (server + DB), `make check` |

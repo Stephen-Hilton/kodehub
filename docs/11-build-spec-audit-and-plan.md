@@ -408,6 +408,17 @@ Playwright test in `app/e2e/`.
 
 Covers: DOC-1 – DOC-16, C6.1 – C6.9.
 
+**Status: built** (decisions D-089 and D-090). Tests: `kodehub-core/src/markdown.rs` (unit:
+rendering, sanitising, child directives), `kodehub-store/tests/a11_documentation.rs` (criteria
+1, 2, 4, 5, 6, 7), `kodehub-server/tests/a11_documentation_api.rs` (criteria 3, 4, 5, 8, 9, 10
+at the API and the agent dispatcher, in recorded mode), `app/src/lib/docs.test.ts` (the
+browser's allow-list), `app/e2e/docs.spec.ts` (criteria 9 to 13 in the UI, with the speed
+measurement recorded in `docs/STATUS.md`). The audit row for DOC-1 – DOC-16 above is closed by
+this step. Left to the steps the plan already names: the signed delivery of the documentation
+profile (S6) and exporting documents to a repository README (S8). Not built: uploading images
+into object storage for documents (DOC-10 allows images "as references"; documents can link
+images, nothing uploads them yet).
+
 **Accept:**
 1. (DOC-1) `docs` and `doc_versions` with `documents`, `summarizes` and `has_version`; a
    node has at most one active document (a second is refused); revisions are immutable.

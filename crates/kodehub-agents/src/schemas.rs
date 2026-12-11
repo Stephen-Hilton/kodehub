@@ -78,3 +78,15 @@ pub fn chat() -> Value {
         "statement": s(),
     }))
 }
+
+/// The documentation agent's answer: one node's document.
+pub fn document() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "body": {"type": "string", "description": "The node's document, in Markdown. Brief."}
+        },
+        "required": ["body"],
+        "additionalProperties": false
+    })
+}

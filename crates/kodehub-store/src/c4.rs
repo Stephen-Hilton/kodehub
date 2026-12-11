@@ -149,6 +149,21 @@ impl Store {
         title: Option<&str>,
         raw_transcript: Option<&str>,
     ) -> Result<Value> {
+        let out = self
+            .set_philosophy_inner(text, by, title, raw_transcript)
+            .await?;
+        // the project document is drawn from the philosophy (DOC-2)
+        self.refresh_project_document().await?;
+        Ok(out)
+    }
+
+    async fn set_philosophy_inner(
+        &self,
+        text: &str,
+        by: &str,
+        title: Option<&str>,
+        raw_transcript: Option<&str>,
+    ) -> Result<Value> {
         let now = now_iso();
         match self.get_philosophy().await? {
             Some(cur) => {

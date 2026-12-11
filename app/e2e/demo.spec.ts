@@ -25,6 +25,9 @@ test("doc 08 demo, entirely in the desktop UI", async ({ page, request }) => {
 
   await page.goto("/");
   await expect(page.getByTestId("mission-banner")).toContainText("never leaks information");
+  // the app opens on the project page (build spec C6.1); the demo is performed on the graph
+  await expect(page.getByTestId("project-page")).toBeVisible();
+  await page.getByTestId("tab-map").click();
   await page.getByTestId("tab-requirements").click();
   await expect(page.locator(".req").first()).toBeVisible();
 

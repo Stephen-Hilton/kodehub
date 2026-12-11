@@ -33,15 +33,19 @@ export interface KodehubData {
 const SLICES = ["map", "requirements", "proposals", "agents", "settings", "timeline", "environments", "versions"] as const;
 type Slice = (typeof SLICES)[number];
 
-export function useKodehub(at: string | null) {
+/** `enabled` false holds every load back (the project page renders its document first, C6.4). */
+export function useKodehub(at: string | null, enabled = true) {
   const [d, setD] = useState<Omit<KodehubData, "connected">>({
     map: null, requirements: [], tags: [], summary: {}, proposals: [], agents: { agents: [] }, settings: null,
     timeline: [], environments: [], versions: [], error: null, loading: true,
   });
   const atRef = useRef(at);
   atRef.current = at;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   const load = useCallback(async (which: readonly Slice[]) => {
+    if (!enabledRef.current) return;
     const tasks: Promise<Partial<KodehubData>>[] = which.map(async (s): Promise<Partial<KodehubData>> => {
       switch (s) {
         case "map": return { map: await api.map(atRef.current) };
@@ -70,9 +74,13 @@ export function useKodehub(at: string | null) {
   }, []);
 
   useEffect(() => {
-    load(SLICES);
-  }, [load]);
+    if (enabled) load(SLICES);
+  }, [load, enabled]);
+  const lastAt = useRef(at);
   useEffect(() => {
+    // another release is being viewed: only the map changes (the first load covers the rest)
+    if (lastAt.current === at) return;
+    lastAt.current = at;
     load(["map"]);
   }, [at, load]);
 
@@ -115,6 +123,9 @@ export function useKodehub(at: string | null) {
         break;
       case "release.changed":
         schedule(["versions", "timeline", "map"]);
+        break;
+      case "document.changed":
+        // nothing here holds documents: whoever shows one listens through onKodehubEvent
         break;
     }
   });

@@ -350,6 +350,8 @@ impl Store {
         match res {
             Ok(d) => {
                 self.db.commit(&trx).await?;
+                // a release gets its document when it is created (DOC-3)
+                Box::pin(self.refresh_release_document(&id)).await?;
                 Ok(d)
             }
             Err(e) => {
@@ -368,6 +370,8 @@ impl Store {
         if doc["state"] == "frozen" {
             return Ok(doc);
         }
+        // the release document is frozen with its release, pinning every child revision (DOC-15)
+        self.freeze_release_document(&pv, by).await?;
         let frozen = self
             .db
             .patch(

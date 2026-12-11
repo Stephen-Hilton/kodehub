@@ -16,6 +16,31 @@ pub struct RecordedBackend {
     queues: Mutex<BTreeMap<Role, VecDeque<Value>>>,
     calls: Mutex<Vec<AgentTask>>,
     pub scenario: String,
+    /// The recording has documentation answers of its own: when they run out it fails
+    /// loudly, like every other role.
+    scripted_documentation: bool,
+}
+
+/// The built-in recorded answer of the documentation agent: one sentence naming the node the
+/// task is about (read from the `- title:` and `- level:` lines of the task input).
+pub fn recorded_document(task: &AgentTask) -> Value {
+    let field = |name: &str| {
+        task.input
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("- {name}: ")))
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let (title, level, mode) = (field("title"), field("level"), field("mode"));
+    let mut body = format!(
+        "**{title}** is a {level} of this project. This text is the recorded answer of the \
+         documentation agent: no model was called."
+    );
+    if mode == "rollup" {
+        body.push_str("\n\n::children");
+    }
+    json!({ "body": body })
 }
 
 impl RecordedBackend {
@@ -29,10 +54,12 @@ impl RecordedBackend {
                 .or_default()
                 .push_back(r["output"].clone());
         }
+        let scripted_documentation = queues.contains_key(&Role::Documentation);
         Ok(RecordedBackend {
             queues: Mutex::new(queues),
             calls: Mutex::new(Vec::new()),
             scenario: v["scenario"].as_str().unwrap_or("recorded").into(),
+            scripted_documentation,
         })
     }
 
@@ -58,19 +85,26 @@ impl RecordedBackend {
     /// hands each container its answer.
     pub fn next_output(&self, task: &AgentTask) -> Result<Value> {
         self.calls.lock().unwrap().push(task.clone());
-        self.queues
+        let next = self
+            .queues
             .lock()
             .unwrap()
             .get_mut(&task.role)
-            .and_then(|q| q.pop_front())
-            .ok_or_else(|| {
-                AgentError::Backend(format!(
-                    "recording '{}' has no more {} responses (task: {})",
-                    self.scenario,
-                    task.role.as_str(),
-                    task.label
-                ))
-            })
+            .and_then(|q| q.pop_front());
+        // A recording that scripts no documentation answers (the doc 08 demo, most tests)
+        // still documents: the recorded backend answers with a fixed sentence about the node
+        // named in the task. No model is called either way (D-089).
+        if next.is_none() && task.role == Role::Documentation && !self.scripted_documentation {
+            return Ok(recorded_document(task));
+        }
+        next.ok_or_else(|| {
+            AgentError::Backend(format!(
+                "recording '{}' has no more {} responses (task: {})",
+                self.scenario,
+                task.role.as_str(),
+                task.label
+            ))
+        })
     }
 
     /// A one-answer recording (what an agent container replays).
@@ -81,6 +115,7 @@ impl RecordedBackend {
             queues: Mutex::new(queues),
             calls: Mutex::new(Vec::new()),
             scenario: scenario.into(),
+            scripted_documentation: true,
         }
     }
 }

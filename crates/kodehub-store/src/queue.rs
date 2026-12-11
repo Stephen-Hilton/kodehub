@@ -32,6 +32,7 @@ pub const AGENT_TYPES: &[&str] = &[
     "import",
     "design",
     "sysadmin",
+    "documentation",
 ];
 /// Work done by deterministic containers, not agents (no cap, no LLM).
 pub const CONTAINER_TYPES: &[&str] = &["build", "test_run", "git_import", "git_export", "backup"];

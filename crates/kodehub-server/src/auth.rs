@@ -59,6 +59,8 @@ const REMOTE_AGENT_WRITES: &[&str] = &[
     "/api/test-now",
     "/api/run",
     "/api/chat",
+    // a customer's own agents write documents under the same rules (DOC-8)
+    "/api/documents",
     "/api/query",
     "/api/traverse",
     "/api/auth/logout",
@@ -220,7 +222,7 @@ pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next)
         // reading endpoints that use POST for a query body
         let read_post = matches!(
             path.as_str(),
-            "/api/query" | "/api/traverse" | "/api/releases/bisect"
+            "/api/query" | "/api/traverse" | "/api/releases/bisect" | "/api/documents/render"
         );
         if perm < need && !(read_post && perm >= Permission::Read) {
             return forbidden(&format!(
@@ -292,6 +294,7 @@ mod tests {
         assert!(remote_agent_may_write("/api/requirements/r1/edge_cases"));
         assert!(!remote_agent_may_write("/api/work-items/x/proposal/accept"));
         assert!(!remote_agent_may_write("/api/requirementsx"));
+        assert!(remote_agent_may_write("/api/documents"));
         assert!(!remote_agent_may_write("/api/environments/prod/promote"));
         assert!(!remote_agent_may_write("/api/deployments"));
         assert!(!remote_agent_may_write(

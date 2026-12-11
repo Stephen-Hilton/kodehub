@@ -4,6 +4,135 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-090 Documentation in the UI (build spec C6): the page, the buttons, and what "fast" was measured as
+- **Context:** C6 makes the project document the project's front page, puts a documentation
+  button on every documentable node, asks for children as accordions that load one at a time,
+  and sets a speed target that must be measured (C6.4). C6.9 forbids new tabs and side panels.
+  Several points needed a choice.
+- **Decision:**
+  1. **Front page, not a tab.** Opening a project (or the app with a project selected) shows
+     the project page. It is a screen reached by the Kodehub mark at the left of the top bar
+     (`project-home`), not a fifth tab; the tabs are still Design, Requirements, Work and
+     Configuration. The page links to both graphs. Existing Playwright tests that assumed the
+     app opens on the Design graph now click the Design tab first; nothing else about them
+     changed.
+  2. **Text before graphs.** The page asks for one thing: `GET /api/projects/{id}/document`.
+     Every other load of the app (the graph, requirements, work, releases, health, polling) is
+     held back until that text is in the DOM, or until the person leaves the page first. The
+     Design graph's canvas is created the first time the graph is shown (a hidden canvas has
+     no size to lay out in) and stays mounted afterwards, as before.
+  3. **Children.** The project page reads the project document only, so the list of contexts
+     is behind an "Explore the code" control that asks for it when opened (one request for the
+     titles of one level). Every other document arrives with the titles of its children in the
+     same response; opening a child is exactly one request for that child. Where a body has a
+     `::children` line the list stands there; otherwise it stands after the text. "Open as
+     page" gives the document its own address (`#/doc/<node>`, with `@<release>` when read
+     through a release), which survives a reload.
+  4. **Releases on the page** are listed newest first in the order the API returns (semantic
+     versioning). Each opens in place like a child. An open release's document is marked "not
+     final"; a frozen one is marked frozen, is not editable, and its children are read through
+     the release, so they show the revisions it pinned.
+  5. **Buttons.** On the Design graph the button is one more badge in the node's badge row
+     (contexts, containers, components; code nodes too when `documentation_depth` is `code`).
+     On the Configuration graph, whose nodes are canvas-drawn, an HTML layer puts the same
+     button on the project node and each release node. Current: quiet. Stale: amber with a
+     dot. None: greyed. One click opens the same overlay as requirements, beside the node.
+  6. **Editing** is in the overlay or on the page: Markdown, a preview rendered by the server
+     (`POST /api/documents/render`, the same renderer and sanitiser as a saved document), Save
+     writes a revision by the signed-in person. A revision an agent wrote over a person's is
+     shown under the text as a proposal with "Use this" and "Discard".
+  7. **Safety twice.** The server removes raw HTML when a body is written and sanitises what
+     it renders (D-089). The browser then passes the HTML through its own allow-list
+     (`app/src/lib/docs.ts`) before inserting it. Mermaid runs with `securityLevel: "strict"`
+     and is fetched only when a document has a diagram.
+  8. **The measurement.** `app/e2e/docs.spec.ts` loads the project page five times and takes
+     the time from the start of navigation to the document being in the DOM
+     (`performance.mark("kodehub:project-page-rendered")`). The slowest of the five must be
+     under 1000 ms. It also holds the graph's data back by 1.5 s and checks the text is shown
+     meanwhile, and checks in the browser's resource timeline that only sign-in, the project
+     list and the document were requested before the mark. The numbers are in
+     `docs/STATUS.md`.
+- **Consequence:** The measurement is on this machine, against the Vite development server and
+  a local hub: it shows the page does not wait for the graph and costs one small request, not
+  what a remote user on a slow link sees. A production build is one bundle and would add its
+  download time. Mermaid is built as separate, lazily loaded chunks (about ninety files, one
+  set per diagram type), so a document without a diagram downloads none of it.
+  Images in documents are links only: uploading an image into object storage (DOC-10) has no
+  UI or API yet and is left for the storage work in S5/S8. A defect found on the way: in a
+  development build (React StrictMode) a Design graph mounted with its data already loaded
+  stayed empty, because the "already built" marker outlived the canvas; the marker is now
+  cleared with the canvas (`SystemMap.tsx`). The drawing itself is unchanged.
+
+---
+
+## D-089 Documentation in the graph (build spec A11): one document per node, computed staleness, a separate agent
+- **Context:** A11 (DOC-1 to DOC-16) adds documents as graph data: `docs` and `doc_versions`,
+  `documents` and `summarizes` edges, staleness, a documentation agent, roll-up, a depth
+  setting, release documents frozen with their release, Markdown with a child directive, and a
+  project document that must be readable by key. The spec leaves the mechanics open.
+- **Decision:**
+  1. **One document per node, by key.** A document's key is derived from the node it
+     documents: `readme` for the project, `rel-<release key>` for a release, `d-<hash of the
+     node id>` otherwise. So a node cannot have two documents (creating a second is refused
+     with 409), and any document is one primary-key read. A retired document is made active
+     again by writing it again.
+  2. **Revisions are `doc_versions`,** immutable, joined by `has_version`. The `docs` node
+     carries only presentation: `node`, `current` (the current revision), `rendered` (the
+     sanitised HTML of the current revision with who wrote it and what it was written
+     against), `frozen`, `updated_at`. `rendered` is the cache C6.4 asks for: it is replaced in
+     the same write that makes a revision current, so it cannot be stale. A second, in-memory
+     cache keyed by revision id serves proposals and pinned revisions.
+  3. **Staleness is never stored.** A revision records `written_against` (the node version it
+     was written from). Reading compares it with the node's version in the current release.
+     Because versions are a Merkle tree, a code change gives new versions to the component,
+     container and context above it, so their documents become stale too. The project document
+     and release documents are never stale.
+  4. **A proposed revision** is a `has_version` edge in state `candidate` (the API says
+     `proposed`). An agent's revision written over a person's becomes one; a person accepts or
+     discards it. The system's own regenerated project document never replaces a person's.
+  5. **Markdown only.** Raw HTML is removed when a body is written, dropped again at render,
+     and the output passes an allow-list (ammonia): no script, iframe, style, event handler or
+     non-http link survives. Tables, fenced code and Mermaid blocks (as
+     `<code class="language-mermaid">`) do. The child directive is a line `::children` (all
+     children, from the graph) or `::child[<collection>/<key>]` (one); they render as empty
+     marker elements the UI fills.
+  6. **The documentation agent** is a ninth default agent type, `documentation`, with one
+     permission that no other type has, `write_documents`. The API refuses a document written
+     by an internal agent without it, so the coding agent cannot document its own code. It has
+     its own model setting, `documentation_model` (default `claude-haiku-5-5`), and a cap of 1.
+     After a work item is accepted (its tests have passed by then) one work item
+     `document_node` is queued per node whose document is missing or stale, deepest first, and
+     each run documents exactly one node. Its input is the node, the work item's change log,
+     the current document, and either the code beneath it (the lowest documented level) or its
+     children's documents and no code (roll-up through `summarizes`). Acceptances that bypass
+     the gates (imports, the seed) queue nothing; `POST /api/documents/refresh` queues the
+     backlog on request.
+  7. **`documentation_depth`** is a layered setting: `contexts`, `containers`, `components`
+     (default) or `code`.
+  8. **Release documents are written by the hub,** not a model: the label, what it is based
+     on, the accepted work items ("what was done") and a `::children` line. They are refreshed
+     when the release is created and after each acceptance. Freezing writes a last revision
+     that pins every child's current revision (`pins`: node id to revision id) and marks the
+     document frozen; reading through a frozen release returns the pinned revisions.
+  9. **Recorded mode.** A recording that scripts no documentation answers gets a fixed,
+     built-in document that names the node, so existing recordings and the demo keep working
+     with no credential. A recording that does script them fails loudly when it runs out.
+  10. **API and MCP.** `/api/documents` (read, create, write, retire), `/children`,
+      `/revisions`, `/status`, `/render`, `/proposals/decide`, `/refresh`, and
+      `GET /api/projects/{id}/document`. Remote agents may write documents (DOC-8) under the
+      same rule as everyone: over a person's revision they propose. MCP tools `get_document`
+      and `write_document` are in the single catalogue.
+- **Consequence:** Two existing tests changed because the data changed, not to make them pass:
+  `b1_releases::a_database_from_the_previous_build_is_migrated` compares edge counts before
+  and after migration and now leaves out the new project document's own `has_version` edge;
+  `o6_governance_agents` counts nine default agent types (ten with its custom one). Not built
+  here, as the plan says: exporting documents to a Git repository's README (DOC-10, step S8)
+  and the signed delivery of the public documentation profile (DOC-8, step S6); the profile
+  itself is the built-in `documentation` prompt (`crates/kodehub-agents/prompts/documentation.md`).
+  The hub still calls no model: the agent runs through the same backends as every other agent.
+
+---
+
 ## D-088 A run that waited for a build under way is not a cache hit
 - **Context:** `make check` failed at `m5_agents_demo` on `duration_ms < 1000` for a run reported
   as a cache hit (about two runs in three on this machine). The run had asked for a build while

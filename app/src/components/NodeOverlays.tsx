@@ -6,6 +6,7 @@ import { api, localKey, type Json, type MapNode } from "../lib/api";
 import { relTime } from "../lib/health";
 import { X } from "./icons";
 import { AddRequirement } from "./DesignMenu";
+import { DocBody, type OpenPage } from "./DocView";
 import { LIFECYCLE_LABEL, type BadgeKind } from "./NodeBadges";
 import { useToast } from "./Toasts";
 
@@ -204,15 +205,18 @@ function WorkBody({ node }: { node: MapNode }) {
   );
 }
 
-export function NodeOverlay({ node, kind, x, y, nodeLeft, onClose, onOpenRequirement, onChanged }: {
+export function NodeOverlay({ node, kind, x, y, nodeLeft, onClose, onOpenRequirement, onChanged, onOpenDocPage, onDocChanged }: {
   node: MapNode; kind: BadgeKind; x: number; y: number; nodeLeft?: number; onClose: () => void; onOpenRequirement: (k: string) => void; onChanged?: () => void;
+  onOpenDocPage?: OpenPage; onDocChanged?: () => void;
 }) {
   // the philosophy opens in its own overlay beside the requirements, never inside them (C3.2)
   const [philosophy, setPhilosophy] = useState<string | null>(null);
   const beside = x + 380 + 12 + 420 <= window.innerWidth - 8 ? x + 380 + 12 : Math.max(8, x - 420 - 12);
   return (
     <>
-      <Popover x={x} y={y} nodeLeft={nodeLeft} onClose={onClose} testid={`overlay-${kind}`}>
+      <Popover x={x} y={y} nodeLeft={nodeLeft} onClose={onClose} testid={`overlay-${kind}`} width={kind === "doc" ? 480 : 380}>
+        {/* the node's document, next to the node like its requirements (C6.3) */}
+        {kind === "doc" && <DocBody node={node.id} heading onOpenPage={onOpenDocPage} onChanged={onDocChanged} />}
         {kind === "tests" && <TestsBody node={node} />}
         {kind === "requirements" && <RequirementsBody node={node} onOpenRequirement={onOpenRequirement} onChanged={onChanged} onPhilosophy={setPhilosophy} />}
         {kind === "lifecycle" && <LifecycleBody node={node} />}

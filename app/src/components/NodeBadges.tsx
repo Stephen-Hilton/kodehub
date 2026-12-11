@@ -5,9 +5,28 @@
 // pan, zoom and layout. Clicking a badge opens an overlay next to the node.
 import type { Core, NodeSingular } from "cytoscape";
 import { useEffect, useRef, useState } from "react";
-import { localId, type MapNode } from "../lib/api";
+import { localId, type DocStatus, type MapNode } from "../lib/api";
+import { DocIcon } from "./icons";
 
-export type BadgeKind = "tests" | "requirements" | "lifecycle" | "work";
+export type BadgeKind = "tests" | "requirements" | "lifecycle" | "work" | "doc";
+
+const DOC_TITLE: Record<string, string> = {
+  current: "Documentation",
+  stale: "Documentation: stale (the node changed since it was written)",
+  none: "Documentation: none yet",
+};
+
+/** The documentation button on a node (build spec C6.8): quiet when the document is current,
+ *  a stale marker when it is stale, greyed when there is none. One click opens it. */
+export function DocButton({ state, onClick, testid, style }: {
+  state: "current" | "stale" | "none"; onClick: (e: React.MouseEvent) => void; testid: string; style?: React.CSSProperties;
+}) {
+  return (
+    <button className={`nb doc ${state}`} title={DOC_TITLE[state]} aria-label={DOC_TITLE[state]} data-doc-state={state} onClick={onClick} data-testid={testid} style={style}>
+      <DocIcon size={11} />{state === "stale" && <span className="doc-mark" data-testid={`${testid}-stale`} />}
+    </button>
+  );
+}
 
 export interface BadgeClick {
   node: MapNode;
@@ -49,7 +68,11 @@ function testTone(t?: { passed: number; failed: number; total: number }): string
   return "pass";
 }
 
-export function NodeBadges({ cy, onOpen }: { cy: Core | null; onOpen: (c: BadgeClick) => void }) {
+export function NodeBadges({ cy, onOpen, docs }: {
+  cy: Core | null; onOpen: (c: BadgeClick) => void;
+  /** Documentation state per node id; a node without an entry cannot have a document. */
+  docs?: Record<string, DocStatus>;
+}) {
   const [placed, setPlaced] = useState<Placed[]>([]);
   const frame = useRef<number | null>(null);
   useEffect(() => {
@@ -137,6 +160,7 @@ export function NodeBadges({ cy, onOpen }: { cy: Core | null; onOpen: (c: BadgeC
               <button className="nb work" onClick={(e) => click(e, n, "work")} title={`${n.in_progress} work item(s) on this node`}
                 data-testid={`badge-work-${localId(n.id)}`}>⚙{n.in_progress}</button>
             )}
+            {docs?.[n.id] && <DocButton state={docs[n.id].state} onClick={(e) => click(e, n, "doc")} testid={`badge-doc-${localId(n.id)}`} />}
             {(n.candidates ?? 0) > 0 && <span className="nb cand" title="A candidate version is waiting for its gates">◆</span>}
             {t && t.total > 0 && (
               <span className={`nb build ${t.built === t.total ? "ok" : t.built > 0 ? "part" : "none"}`}

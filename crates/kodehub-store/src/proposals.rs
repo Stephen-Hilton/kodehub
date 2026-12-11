@@ -1237,6 +1237,16 @@ impl Store {
                         }
                     }
                 }
+                // the release document says what was done; and once a work item's tests have
+                // passed, the documentation agent is queued for the nodes it made stale (DOC-5)
+                if let Err(e) = self.refresh_release_document(&pv).await {
+                    tracing::warn!("work item {wi}: release document not updated: {e}");
+                }
+                if !bypass_gates {
+                    if let Err(e) = self.queue_documentation(Some(&wi)).await {
+                        tracing::warn!("work item {wi}: documentation not queued: {e}");
+                    }
+                }
                 Ok(checks)
             }
             Err(e) => {

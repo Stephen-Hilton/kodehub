@@ -588,6 +588,148 @@ impl Engine {
         self.run_task(task, agent_type).await
     }
 
+    /// The documentation agent for one node (DOC-5, DOC-6): build its input (the code beneath
+    /// the node read cold, or its children's documents for a roll-up, plus the work item's
+    /// change log as the reason), run it on its own cheap model, and write the node's
+    /// document. A person's revision is never replaced: the agent's is kept as a proposal on
+    /// top. Returns what was written, or why nothing was.
+    pub async fn document_node(&self, w: &Value) -> Result<Value> {
+        let project = w["project"].as_str().unwrap_or_default().to_string();
+        let Some(node) = w["target"].as_str().map(str::to_string) else {
+            return Ok(json!({"change_log": "no node to document", "skipped": true}));
+        };
+        if !self
+            .may(
+                kodehub_store::docs::DOC_AGENT,
+                kodehub_store::docs::WRITE_DOCUMENTS,
+            )
+            .await
+        {
+            return Err(AgentError::Workflow(
+                "the documentation agent may not write documents in this project".into(),
+            ));
+        }
+        // only stale (or missing) documents are written
+        let backlog = self.store.documentation_backlog().await?;
+        if !backlog.iter().any(|b| b["node"] == json!(node)) {
+            return Ok(json!({
+                "change_log": format!("{node} needs no documentation now"), "skipped": true,
+            }));
+        }
+        let input = self.store.documentation_input(&node).await?;
+        let doc = crate::roles::agent_type(&self.store, kodehub_store::docs::DOC_AGENT).await?;
+        let change_log = w["task"]["change_log"].as_str().unwrap_or("").trim();
+        let mut text = format!(
+            "## Node\n- id: {node}\n- level: {}\n- title: {}\n- mode: {}\n- description: {}\n\n\
+             ## Why it changed (the change log of work item {})\n{}\n\n\
+             ## Current document\n{}\n\n",
+            input["level"].as_str().unwrap_or(""),
+            input["title"].as_str().unwrap_or(""),
+            input["mode"].as_str().unwrap_or(""),
+            input["description"].as_str().unwrap_or("(none)"),
+            w["task"]["source_work_item"].as_str().unwrap_or("(none)"),
+            if change_log.is_empty() {
+                "(no change log: this is the node's first document)"
+            } else {
+                change_log
+            },
+            match input["current_body"].as_str() {
+                Some(b) if input["human_authored"] == true => format!(
+                    "(written by a person: your text will be shown as a proposal, theirs is kept)\n{b}"
+                ),
+                Some(b) => b.to_string(),
+                None => "(none)".to_string(),
+            },
+        );
+        if input["mode"] == "rollup" {
+            text.push_str("## Child documents (build this node's document from them)\n");
+            let kids = input["children"].as_array().cloned().unwrap_or_default();
+            if kids.is_empty() {
+                text.push_str("(no child has a document yet)\n");
+            }
+            for c in kids {
+                text.push_str(&format!(
+                    "### {}\n{}\n\n",
+                    c["title"].as_str().unwrap_or(""),
+                    c["body"].as_str().unwrap_or("")
+                ));
+            }
+        } else {
+            text.push_str("## Code beneath this node (read it cold)\n");
+            let code = input["code"].as_array().cloned().unwrap_or_default();
+            if code.is_empty() {
+                text.push_str("(no code yet)\n");
+            }
+            for c in code {
+                text.push_str(&format!(
+                    "### {} ({} · {})\nsignature: `{}`\n```\n{}\n```\n\n",
+                    c["name"].as_str().unwrap_or(""),
+                    c["kind"].as_str().unwrap_or(""),
+                    c["language"].as_str().unwrap_or(""),
+                    c["signature"].as_str().unwrap_or(""),
+                    c["body"].as_str().unwrap_or("")
+                ));
+            }
+        }
+        text.push_str("## Answer\nReturn JSON with `body` only.");
+        // its own cheap model: the agent type's, else the `documentation_model` setting
+        let model = match doc["model"].as_str().filter(|m| !m.is_empty()) {
+            Some(m) => m.to_string(),
+            None => self
+                .store
+                .setting(&project, "documentation_model")
+                .await?
+                .as_str()
+                .unwrap_or("claude-haiku-5-5")
+                .to_string(),
+        };
+        let task = AgentTask {
+            role: Role::Documentation,
+            system: crate::roles::system_for(&doc),
+            input: text,
+            schema: schemas::document(),
+            model,
+            work_item: None,
+            label: format!("document {node}"),
+            api_token: None,
+            project: None,
+        };
+        let out = self.run_task(task, kodehub_store::docs::DOC_AGENT).await?;
+        let body = out.json["body"]
+            .as_str()
+            .filter(|b| !b.trim().is_empty())
+            .ok_or_else(|| AgentError::Output("the documentation agent returned no body".into()))?;
+        let view = self
+            .store
+            .write_document(
+                &node,
+                &kodehub_store::docs::DocWrite {
+                    body: body.to_string(),
+                    by: doc["_id"].as_str().unwrap_or("agents/documentation").into(),
+                    human: false,
+                    // the version it read, even if the node moved on while it wrote
+                    written_against: input["version"].as_str().map(str::to_string),
+                    work_item: w["task"]["source_work_item"]
+                        .as_str()
+                        .or(w["_key"].as_str())
+                        .map(str::to_string),
+                    reason: (!change_log.is_empty()).then(|| change_log.to_string()),
+                },
+            )
+            .await?;
+        let proposed = view["proposals"].as_array().is_some_and(|p| !p.is_empty());
+        (self.emit)("document.changed", json!({"node": node}));
+        Ok(json!({
+            "change_log": if proposed {
+                format!("proposed a new document for {node} on top of a person's revision")
+            } else {
+                format!("documented {node}")
+            },
+            "document": view["id"], "version": view["version"], "proposed": proposed,
+            "mode": input["mode"], "backend": out.backend, "model": out.model,
+        }))
+    }
+
     async fn decisions_md(&self, symbols: &BTreeSet<String>) -> Result<String> {
         // decisions are requirements of kind `decision` applying to the code (docs/ontology.md)
         let ids: Vec<String> = symbols

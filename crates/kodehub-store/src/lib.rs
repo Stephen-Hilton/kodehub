@@ -7,6 +7,7 @@ pub mod backups;
 pub mod c4;
 pub mod credentials;
 pub mod deploy;
+pub mod docs;
 pub mod governance;
 pub mod hubs;
 pub mod identity;

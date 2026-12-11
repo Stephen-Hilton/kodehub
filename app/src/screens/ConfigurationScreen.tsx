@@ -8,9 +8,12 @@ import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Help } from "../components/Help";
 import { OntologyView } from "../components/OntologyView";
+import { DocBody, type OpenPage } from "../components/DocView";
+import { DocButton } from "../components/NodeBadges";
 import { Popover } from "../components/NodeOverlays";
+import { onKodehubEvent } from "../lib/useKodehub";
 import { useToast } from "../components/Toasts";
-import { api, releaseKey, type Json, type Release } from "../lib/api";
+import { api, releaseKey, type DocStatus, type Json, type Release } from "../lib/api";
 import { CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
@@ -58,8 +61,53 @@ function style(): StylesheetJson {
   ];
 }
 
-export function ConfigurationScreen({ project, me, versions, environments, onReleasesChanged }: {
-  project: string; me: Json; versions: Release[]; environments: Json[]; onReleasesChanged?: () => void;
+/** Documentation buttons over the nodes that can have a document on this graph: the project
+ *  and each release (build spec C6.8). The nodes are canvas-drawn, so the buttons are an HTML
+ *  layer that follows pan, zoom and layout, like the badges on the Design graph. */
+function DocButtons({ cy, targets, status, onOpen }: {
+  cy: Core | null; targets: { id: string; node: string; name: string }[]; status: Record<string, DocStatus>;
+  onOpen: (t: { node: string; x: number; y: number; nodeLeft: number }) => void;
+}) {
+  const [placed, setPlaced] = useState<{ id: string; node: string; name: string; left: number; top: number }[]>([]);
+  const frame = useRef<number | null>(null);
+  const key = targets.map((t) => t.id).join("|");
+  useEffect(() => {
+    if (!cy) return;
+    const update = () => {
+      frame.current = null;
+      const out: typeof placed = [];
+      for (const t of targets) {
+        const n = cy.getElementById(t.id);
+        if (n.empty()) continue;
+        const bb = n.renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+        if (bb.x2 - bb.x1 < 40) continue;
+        out.push({ ...t, left: bb.x2 - 4, top: bb.y1 + 2 });
+      }
+      setPlaced(out);
+    };
+    const schedule = () => { if (frame.current == null) frame.current = requestAnimationFrame(update); };
+    cy.on("render pan zoom position add remove layoutstop", schedule);
+    schedule();
+    return () => { cy.off("render pan zoom position add remove layoutstop", schedule); if (frame.current != null) cancelAnimationFrame(frame.current); };
+  }, [cy, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="cfg-doc-layer">
+      {placed.map((p) => (
+        <DocButton key={p.id} state={status[p.node]?.state ?? "none"} testid={`cfg-doc-${p.name}`} style={{ left: p.left, top: p.top }}
+          onClick={(e) => {
+            e.stopPropagation();
+            const n = cy!.getElementById(p.id);
+            const bb = n.renderedBoundingBox({});
+            const box = (cy!.container() as HTMLElement).getBoundingClientRect();
+            onOpen({ node: p.node, x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0), nodeLeft: box.left + bb.x1 });
+          }} />
+      ))}
+    </div>
+  );
+}
+
+export function ConfigurationScreen({ project, me, versions, environments, onReleasesChanged, onOpenDocPage }: {
+  project: string; me: Json; versions: Release[]; environments: Json[]; onReleasesChanged?: () => void; onOpenDocPage?: OpenPage;
 }) {
   const toast = useToast();
   const scope = `project:${project}`;
@@ -73,6 +121,17 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
   const [open, setOpen] = useState<{ id: string; x: number; y: number; nodeLeft: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
+  const [graph, setGraph] = useState<Core | null>(null);
+  // documents of the project and its releases: a button on each node, the document beside it
+  const [docStatus, setDocStatus] = useState<Record<string, DocStatus>>({});
+  const [docOpen, setDocOpen] = useState<{ node: string; x: number; y: number; nodeLeft: number } | null>(null);
+  const loadDocStatus = useCallback(() => api.documentStatus().then(setDocStatus).catch(() => {}), []);
+  useEffect(() => { loadDocStatus(); }, [loadDocStatus, versions]);
+  useEffect(() => onKodehubEvent((e) => { if (e.type === "document.changed") loadDocStatus(); }), [loadDocStatus]);
+  const docTargets = useMemo(() => [
+    { id: "project", node: `projects/${project}`, name: "project" },
+    ...versions.map((v) => ({ id: v._id, node: v._id, name: v.label })),
+  ], [project, versions]);
 
   const loadSettings = useCallback(() => api.scopeSettings(scope).then(setS).catch((e) => toast("error", e.message)), [scope, toast]);
   const loadAgents = useCallback(() => api.agentTypes().then((r) => { setAgents(r.agents); setCatalogue(r.permissions); }).catch(() => {}), []);
@@ -136,10 +195,11 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     if (!ref.current) return;
     const c = cytoscape({ container: ref.current, style: style(), wheelSensitivity: 0.25, minZoom: 0.2, maxZoom: 2.5, boxSelectionEnabled: false });
     cy.current = c;
+    setGraph(c);
     (window as unknown as { __kodehubConfigCy: Core }).__kodehubConfigCy = c;
     const ro = new ResizeObserver(() => c.resize());
     ro.observe(ref.current);
-    return () => { ro.disconnect(); c.destroy(); };
+    return () => { ro.disconnect(); setGraph(null); c.destroy(); };
   }, []);
   const shape = useMemo(() => nodes.map((n) => n.id).join("|") + "#" + edges.map((e) => `${e.source}>${e.target}`).join("|"), [nodes, edges]);
   const lastShape = useRef("");
@@ -177,9 +237,10 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       const n = e.target as cytoscape.NodeSingular;
       const bb = n.renderedBoundingBox({});
       const box = (c.container() as HTMLElement).getBoundingClientRect();
+      setDocOpen(null);
       setOpen({ id: n.id(), x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0), nodeLeft: box.left + bb.x1 });
     };
-    const bg = (e: cytoscape.EventObject) => { if (e.target === c) setOpen(null); };
+    const bg = (e: cytoscape.EventObject) => { if (e.target === c) { setOpen(null); setDocOpen(null); } };
     c.on("tap", "node", tap);
     c.on("tap", bg);
     return () => { c.off("tap", "node", tap); c.off("tap", bg); };
@@ -204,6 +265,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       {ontology && <OntologyView onClose={() => setOntology(false)} />}
       <div className="config-graph glass" data-testid="config-graph">
         <div className="config-canvas" ref={ref} />
+        <DocButtons cy={graph} targets={docTargets} status={docStatus} onOpen={(t) => { setOpen(null); setDocOpen(t); }} />
         {editable && <AddAgentType onAdded={loadAgents} />}
         <div className="config-legend">
           {(["agent", "schedules", "release", "env", "credentials"] as Kind[]).map((k) => (
@@ -222,6 +284,11 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
           }}>{n.label}</button>
         ))}
       </div>
+      {docOpen && (
+        <Popover x={docOpen.x} y={docOpen.y} nodeLeft={docOpen.nodeLeft} width={480} onClose={() => setDocOpen(null)} testid="cfg-overlay-doc">
+          <DocBody key={docOpen.node} node={docOpen.node} heading onOpenPage={onOpenDocPage} onChanged={loadDocStatus} />
+        </Popover>
+      )}
       {open && node && (
         <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" || node.kind === "project" || node.kind === "schedules" ? 480 : 400} onClose={close} testid={`cfg-overlay-${node.kind}`}>
           {node.kind === "project" && (

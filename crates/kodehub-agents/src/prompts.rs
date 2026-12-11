@@ -12,6 +12,7 @@ fn builtin(role: Role) -> &'static str {
         Role::Reviewer => include_str!("../prompts/reviewer.md"),
         Role::Tester => include_str!("../prompts/tester.md"),
         Role::Environment => include_str!("../prompts/environment.md"),
+        Role::Documentation => include_str!("../prompts/documentation.md"),
     }
 }
 

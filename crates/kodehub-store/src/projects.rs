@@ -228,6 +228,8 @@ impl Store {
         self.current_release().await?;
         self.ensure_agents().await?;
         self.ensure_test_container_types().await?;
+        // the project document exists from project creation (DOC-2)
+        self.ensure_project_document().await?;
         Ok(())
     }
 

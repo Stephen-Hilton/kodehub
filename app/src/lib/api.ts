@@ -394,4 +394,45 @@ export const api = {
   retryDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/retry`),
   rollback: (env: string) => call<Json>("POST", `/api/environments/${env}/rollback`),
   mcpCommand: () => call<{ command: string }>("GET", "/api/terminal/mcp-command"),
+  // documentation (build spec A11, C6)
+  /** The project page: one document, read by key, with its cached HTML. Nothing else. */
+  projectDocument: (project: string) => call<DocView>("GET", `/api/projects/${encodeURIComponent(project)}/document`),
+  /** One node's (or release's) document with the titles of its children. */
+  document: (node: string, release?: string | null) =>
+    call<DocView>("GET", `/api/documents?node=${encodeURIComponent(node)}${release ? `&release=${encodeURIComponent(release)}` : ""}`),
+  documentChildren: (node: string, release?: string | null) =>
+    call<{ node: string; children: DocChild[] }>("GET", `/api/documents/children?node=${encodeURIComponent(node)}${release ? `&release=${encodeURIComponent(release)}` : ""}`),
+  documentRevisions: (node: string) => call<Json[]>("GET", `/api/documents/revisions?node=${encodeURIComponent(node)}`),
+  /** Documentation state per node id (`current`, `stale` or `none`), for the buttons on the graphs. */
+  documentStatus: () => call<Record<string, DocStatus>>("GET", "/api/documents/status"),
+  writeDocument: (node: string, body: string) => call<DocView>("PUT", "/api/documents", { node, body }),
+  renderDocument: (body: string) => call<{ html: string; body: string }>("POST", "/api/documents/render", { body }),
+  decideDocumentProposal: (version: string, accept: boolean) => call<DocView>("POST", "/api/documents/proposals/decide", { version, accept }),
 };
+
+/** A document as the API serves it: sanitised HTML of the current revision and where it stands. */
+export interface DocView {
+  exists: boolean;
+  node: string;
+  kind?: string;
+  title?: string;
+  html?: string;
+  version?: string;
+  written_by?: string;
+  written_at?: string;
+  human?: boolean;
+  /** The node version the text was written from, and the node's version now. */
+  written_against?: string | null;
+  current_version?: string | null;
+  stale: boolean;
+  frozen?: boolean;
+  pinned?: boolean;
+  /** Release documents: false while the release is open. */
+  final?: boolean;
+  release?: { id: string; label: string; state: string };
+  proposals?: { version: string; written_by: string; written_at: string; reason?: string; html: string }[];
+  children?: DocChild[];
+}
+
+export interface DocChild { node: string; title: string; level: string; has_doc: boolean; stale: boolean }
+export interface DocStatus { state: "current" | "stale" | "none"; written_against?: string | null; current_version?: string | null; proposed?: number }

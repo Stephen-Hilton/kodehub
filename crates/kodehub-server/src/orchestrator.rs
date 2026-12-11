@@ -750,6 +750,38 @@ impl AgentDispatcher {
             "agent.activity",
             json!({"role": agent_type, "work_item": key, "message": format!("claimed {kind} on {target}")}),
         );
+        // the documentation agent changes no code: it declares no intent and negotiates with
+        // nobody; one node, one document, then it moves on (DOC-5)
+        if agent_type == kodehub_store::docs::DOC_AGENT {
+            match self.engine.document_node(w).await {
+                Ok(result) => {
+                    let log = result.get("change_log").cloned().unwrap_or(Value::Null);
+                    self.store
+                        .complete_work_item(&key, &self.owner, log, result)
+                        .await?;
+                    self.events
+                        .emit("document.changed", json!({"node": target}));
+                }
+                Err(kodehub_agents::AgentError::Blocked(msg)) => {
+                    self.store
+                        .notify(
+                            &project,
+                            "external_blocker",
+                            &msg,
+                            json!({"work_item": key, "agent_type": agent_type}),
+                        )
+                        .await?;
+                    self.store.block_work_item(&key, &self.owner, &msg).await?;
+                }
+                Err(e) => {
+                    self.store
+                        .fail_work_item(&key, &self.owner, &e.to_string(), json!({}))
+                        .await?;
+                }
+            }
+            self.events.emit("work.updated", json!({"work_item": key}));
+            return Ok(());
+        }
         // declared intent (spec §10.1): the node it will change
         let d = self
             .store

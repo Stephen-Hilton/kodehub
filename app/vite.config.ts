@@ -8,6 +8,9 @@ export default defineConfig({
   plugins: [react()],
   clearScreen: false,
   build: { target: "es2022", chunkSizeWarningLimit: 1500 },
+  // Mermaid is loaded only by a document that has a diagram; pre-bundling it keeps the dev
+  // server from re-optimising (and reloading the page) the first time one is opened.
+  optimizeDeps: { include: ["mermaid"] },
   server: {
     port: Number(process.env.KODEHUB_UI_PORT ?? 1420),
     strictPort: true,

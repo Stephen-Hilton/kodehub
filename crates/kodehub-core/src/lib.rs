@@ -7,6 +7,7 @@ pub mod canonical;
 pub mod config;
 pub mod graph;
 pub mod infer;
+pub mod markdown;
 pub mod model;
 pub mod ontology;
 pub mod semver;

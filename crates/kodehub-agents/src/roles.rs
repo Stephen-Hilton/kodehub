@@ -25,6 +25,7 @@ pub fn prompt_text(file: &str) -> &'static str {
         "import" => include_str!("../prompts/import.md"),
         "design" => include_str!("../prompts/design.md"),
         "sysadmin" => include_str!("../prompts/sysadmin.md"),
+        "documentation" => include_str!("../prompts/documentation.md"),
         _ => include_str!("../prompts/custom.md"),
     }
 }

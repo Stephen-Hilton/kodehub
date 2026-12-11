@@ -540,6 +540,8 @@ test("C1.7 creating a project starts nothing; a person starts the build", async 
   // it starts once: the bar stays away after a reload, and a second start is refused
   await page.reload();
   await expect(page.getByTestId("topnav")).toBeVisible();
+  // the app opens on the project page (build spec C6.1); the bar lives on the Design graph
+  await page.getByTestId("tab-map").click();
   await expect(page.getByTestId("badge-life-contexts/web-system")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("start-build-bar")).toHaveCount(0);
   const second = await request.post(`/api/projects/${project}/kickoff`, { headers: c.headers });
@@ -849,7 +851,9 @@ test("C2.6 the graph of what is built is called Design",async ({ page, request }
   await expect(page.locator(".tabs .tab")).toHaveText(TABS);
   await expect(page.locator(".tabs")).not.toContainText(/\bMap\b/);
   await expect(page.locator(".tabs")).not.toContainText(/\bSettings\b/);
-  // the same word where the app speaks about the graph
+  // the same word where the app speaks about the graph (the app opens on the project page,
+  // build spec C6.1; the bar is on the graph)
+  await page.getByTestId("tab-map").click();
   await expect(page.getByTestId("start-build-bar")).toContainText("When the Design graph says what you want");
   await designAt(page, "context");
   await rightClickBackground(page);

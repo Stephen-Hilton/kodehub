@@ -1,6 +1,6 @@
 # Kodehub v0.1 — build status
 
-_Last updated by the build agent on 2026-11-25._
+_Last updated by the build agent on 2026-12-11._
 
 `make check` is green: fmt, clippy `-D warnings`, unit and integration tests against ArangoDB in
 a local Kind cluster, UI typecheck and unit tests, the Playwright end-to-end suite, and the
@@ -25,6 +25,29 @@ rows, a new project starts no agents, the tabs are Design, Requirements, Work an
 (the two graph names live in `app/src/lib/labels.ts`), every node of both graphs is edited in an
 overlay beside it, and the Design graph's right-click menu adds children, tests, requirements,
 use cases and edges (D-087; tests in `app/e2e/s3_ui.spec.ts`).
+
+**Build spec step S4 (A11 documentation with C6)** is built: documents are graph data (`docs`,
+`doc_versions`, `documents`, `summarizes`), one per node and read by key; staleness is computed
+from `written_against`; a ninth default agent type, `documentation`, with its own cheap model
+setting, documents one stale node per run after a work item is accepted and never the code it
+wrote itself; a person's revision is never replaced, only proposed on top of; release documents
+are written by the hub and frozen with the release, pinning every child revision. In the UI the
+project page is the front page, with releases newest first and children that load one at a
+time; every context, container, component, the project node and each release node carries a
+documentation button that opens the document beside the node (D-089, D-090; tests in
+`kodehub-core/src/markdown.rs`, `kodehub-store/tests/a11_documentation.rs`,
+`kodehub-server/tests/a11_documentation_api.rs`, `app/src/lib/docs.test.ts`,
+`app/e2e/docs.spec.ts`).
+
+*Project page speed (C6.4), measured by `app/e2e/docs.spec.ts` on 2026-12-11:* time from the
+start of navigation to the project document being rendered, five loads in Chromium against the
+Vite development server and a local hub on this machine: **204, 178, 179, 182, 199 ms (median 182 ms, slowest 204
+ms)**; the test fails if the slowest reaches 1000 ms. Before that moment the browser had
+requested only `/api/me`, `/api/projects` and `/api/projects/{id}/document`; with the graph's
+data held back by 1.5 s the text was on the page while the graph request was still open. The
+server answers the document with one read through the primary index (asserted from the query
+statistics in `a11_documentation_api.rs`). This is a local measurement: it shows the page costs
+one small request and does not wait for the graph, not what a slow remote link would add.
 
 **Ontology v2** (`docs/ontology.md`, plan `docs/10-ontology-plan.md`, D-055 … D-063) is in
 place: shared collections, project-version trees, proposals on work items, project versions as

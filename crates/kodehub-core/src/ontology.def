@@ -333,12 +333,22 @@ node docs doc project | A document: user documentation for a node, a release or 
   kind enum(readme,node_doc,release_doc) req | readme for the project, release_doc for a release, node_doc otherwise.
   title text fill late | Copied from the thing it documents.
   state enum(active,retired) fill ="active"
+  node ref sys + | The node, release or project it documents (also the documents edge). The key is derived from it, so a node has one document.
+  current ref(doc_versions) sys + | Its current revision: the newest accepted one. A read by key needs no walk (DOC-9).
+  rendered document sys + | Cache of the current revision: its sanitised HTML with who wrote it, when, and against which version. Replaced whenever a revision becomes current.
+  frozen boolean sys + | True once the release it documents is frozen: it takes no more revisions (DOC-3).
+  updated_at time sys +
 
 node doc_versions doc_version project immutable | One immutable revision of a document.
   body markdown req | Brief by default.
   written_against ref sys | The exact version of the documented node it was written from.
   written_by ref sys | The documentation agent, a coding agent, or a human.
   content_hash hash sys | Key.
+  doc ref(docs) sys + | The document it is a revision of.
+  human boolean sys + | True when a person wrote it. The documentation agent never replaces such a revision; it proposes on top (C6.5).
+  work_item ref sys + | The work item whose change it describes.
+  reason text sys + | Why it was written: the work item's change log, as the documentation agent was given it.
+  pins document sys + | Only on the revision written when a release is frozen: documented node to the exact revision the release shows (DOC-15).
 
 # ------------------------------------------------------------------ versions and releases
 

@@ -1276,9 +1276,13 @@ async fn a_database_from_the_previous_build_is_migrated() {
         "has_deployment",
         "has_release",
     ] {
+        // opening the project also gives it its project document (DOC-2, step S4): that
+        // document's own `has_version` edge is new data, not a migrated edge, so the edges of
+        // `docs` are left out of the comparison
         let v =
             s.db.aql_raw(
-                "RETURN COUNT(FOR e IN @@c FILTER e.project == 'p1' RETURN 1)",
+                "RETURN COUNT(FOR e IN @@c FILTER e.project == 'p1'
+                                AND NOT STARTS_WITH(e._from, 'docs/') RETURN 1)",
                 json!({"@c": c}),
             )
             .await

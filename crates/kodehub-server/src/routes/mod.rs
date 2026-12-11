@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod c4;
 pub mod deploy;
+pub mod docs;
 pub mod graph;
 pub mod identity;
 pub mod oauth;
@@ -62,6 +63,21 @@ pub fn api() -> Router<AppState> {
             patch(identity::patch_project).delete(identity::delete_project),
         )
         .route("/api/projects/{id}/open", post(identity::open_project))
+        // documentation (build spec A11, C6): the project page first
+        .route("/api/projects/{id}/document", get(docs::project_document))
+        .route(
+            "/api/documents",
+            get(docs::get)
+                .post(docs::create)
+                .put(docs::put)
+                .delete(docs::retire),
+        )
+        .route("/api/documents/children", get(docs::children))
+        .route("/api/documents/revisions", get(docs::revisions))
+        .route("/api/documents/status", get(docs::status))
+        .route("/api/documents/render", post(docs::render))
+        .route("/api/documents/proposals/decide", post(docs::decide))
+        .route("/api/documents/refresh", post(docs::refresh))
         .route("/api/projects/{id}/kickoff", post(identity::kickoff))
         .route(
             "/api/projects/{id}/shares",

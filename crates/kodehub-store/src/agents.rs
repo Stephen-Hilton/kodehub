@@ -42,6 +42,10 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
         "Map an imported repository onto the C4 graph",
     ),
     ("record_decisions", "Record decisions"),
+    (
+        "write_documents",
+        "Write node documents (the documentation agent only by default, DOC-5)",
+    ),
 ];
 
 /// A built-in agent type.
@@ -137,6 +141,13 @@ pub const BUILTIN: &[Builtin] = &[
         tool_role: "orchestrator",
         description: "UI designs that satisfy use cases, handed to coding agents.",
         permissions: &["plan_code", "create_nodes", "create_work_items"],
+    },
+    Builtin {
+        name: "documentation",
+        prompt: "documentation",
+        tool_role: "documentation",
+        description: "Writes one node's document at a time, after a work item's tests pass. Never the coding agent.",
+        permissions: &["write_documents"],
     },
     Builtin {
         name: "sysadmin",

@@ -53,3 +53,4 @@ export function Logo({ size = 26 }: { size?: number }) {
     </svg>
   );
 }
+export const DocIcon = (p: P) => <Svg {...p}><path d="M7 3.5h7l4 4V20.5H7z" /><path d="M14 3.5v4h4M10 12h5M10 16h5" /></Svg>;
