@@ -64,6 +64,8 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   were my recommendations, accepted in conversation.
 - **Consequence:** Build spec O-5, C-23, P-5, A4.5 (C-24 to C-27) and the container table updated.
   Supersedes the naming in D-067.
+- **Addendum:** A direct Claude Code session takes no locks. The gateway refuses lock and claim calls from any
+  session not wrapped by the CLI and tells it to start CLI-wrapped sub-agents, which carry the heartbeat (C-28).
 
 ## D-067 Local gateway for a local ephemeral side with a hosted core (spec update, 2026-12-10)
 - **Context:** A hosted customer who runs their own ephemeral cluster needs the CLI to work unchanged.

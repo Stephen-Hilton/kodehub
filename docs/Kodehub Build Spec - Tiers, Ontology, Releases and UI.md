@@ -215,8 +215,9 @@ Example. At 9, the Kodehub CLI pushes release 1.2.0 from Kodehub to GitHub. At 1
 
 - **C-24** The CLI starts and wraps the agent, so it holds the agent's process id and sends the heartbeat (H-10). An agent started by the CLI talks only to the CLI's small local MCP endpoint, never to the gateway directly. The CLI forwards every call to the gateway under that agent's identity. The same wrapper works on a laptop, on another server or inside a cluster container, so agents can run inside the cluster as containers from the base image or outside it. The heartbeat is always needed, so the CLI is always there.
 - **C-25** On startup the CLI checks whether it is inside the same Kubernetes cluster as the gateway. If so, it uses the cluster's internal address, and its traffic never leaves the cluster. If not, it reads its configuration for the gateway's URL. Being inside the cluster does not make a caller trusted. The gateway authenticates every CLI, using the cluster's own service identity when inside and a token when outside.
-- **C-26** A person may also connect Claude Code directly, with no CLI, by adding Kodehub's MCP tools pointing at the gateway and starting Claude Code the usual way. This is for additive work such as exploring what is in the graph, thinking through next steps, and writing use cases, requirements and tests to the cluster. No heartbeat is needed because the person is defining work, not asking for it. It can also do work, in which case the hub grants locks as it does for any agent. The session authenticates as the person, under the roles and permissions of H-21. A person may instead start Claude Code through the CLI, and then it is plugged in like any other agent, with a heartbeat and the full workflow.
+- **C-26** A person may also connect Claude Code directly, with no CLI, by adding Kodehub's MCP tools pointing at the gateway and starting Claude Code the usual way. This is for additive work such as exploring what is in the graph, thinking through next steps, and writing use cases, requirements and tests to the cluster. No heartbeat is needed because the person is defining work, not asking for it. It does not take locks or claim work itself (C-28). The session authenticates as the person, under the roles and permissions of H-21. A person may instead start Claude Code through the CLI, and then it is plugged in like any other agent, with a heartbeat and the full workflow.
 - **C-27** Humans are not expected to do the automated work. That is the CLI's job. A direct session is the shortcut for people who want to review, steer or define.
+- **C-28** (decided) A direct session is the planner, and CLI-wrapped sub-agents do the work. When the session starts to pick up work like an automated agent, the MCP tells the session to create sub-agents, and those are started through the CLI, so the heartbeat is on the sub-agents and not on the main session. This is enforced by the gateway, not left to the session following the instruction: the gateway refuses lock and claim calls from any session that is not wrapped by the CLI, and the refusal tells the session to start a CLI-wrapped sub-agent. Reading, planning and defining use cases, requirements and tests stay open to the direct session.
 
 ## A5. Hosted: the core Kodehub always runs
 
@@ -810,9 +811,8 @@ Each project gets user documentation that is part of the graph, in the same way 
 5.  Hosted everything: where a finished build goes and how the customer picks it (F-7).
 6.  Federation, discovery, and whether any free hosted offering for public projects exists (A9).
 7.  The exact container list (roughly gateway, coordination service, ArangoDB, storage and the web app in core), the `core-` and `hosted-` prefixes (P-1), and the bundles in A6.
-8.  A person's direct Claude Code session that takes locks (C-26) needs its leases kept alive without the CLI. Proposed: any call renews, or locks go only through the CLI.
-9.  The orchestration agent (O-2): which operational facts it may see, and whether it uses a language model at all.
-10.  The agent marketplace (F-9), later.
+8.  The orchestration agent (O-2): which operational facts it may see, and whether it uses a language model at all.
+9.  The agent marketplace (F-9), later.
 
 ---
 
