@@ -51,6 +51,15 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-072 Core container list (spec update, 2026-12-10)
+- **Decision:** The persistent core starts as five containers: gateway, coordination service, ArangoDB,
+  storage and web app. Storage is S3-compatible, either a local object store (SeaweedFS is a candidate) or
+  the customer's own S3 bucket, set in the web app. Ephemeral containers map to agent roles (coding, test,
+  deploy, others) and are added later. In the first build the coordination service also holds the
+  rules-based orchestration actions; that last point is my reading of "the coordination service is basically
+  the orchestration".
+- **Consequence:** Build spec A7 updated; the container-list open question is closed.
+
 ## D-071 Orchestration agent starts as rules and settings (spec update, 2026-12-10)
 - **Decision:** Actions are scaling ephemeral containers by type, adjusting concurrency caps within the
   budget, restarting unhealthy containers, pausing or resuming new work, triggering backups and raising

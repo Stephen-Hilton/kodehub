@@ -289,6 +289,10 @@ Anyone reading a Kubernetes manifest should see at once what a container is for.
 | `hosted-ops`        | hosted  | The orchestration agent, module switching, metering, budgets and billing                                               |
 | `hosted-agent`      | hosted  | The one small base image that runs as planning, architect, coding, test author, design, documentation, review or security agents |
 
+**The persistent core (decided).** Five containers to start: `core-gateway`, the coordination service (`core-coordination`, which holds the deterministic coordination of O-3 and, in the first build, the rules-based orchestration actions of O-12), ArangoDB (the graph database, a stock image the prefix does not apply to), storage, and `core-web`. Storage is an S3-compatible object store. It holds built artifacts, large source files and backups, while the graph holds only the hash and location. The customer chooses in the web app's settings whether it is a local object store, such as SeaweedFS, or their own S3 bucket.
+
+**The ephemeral containers** map to agent roles: a coding container, a test container, a deploy container, and others as needed. They are all started from the one small base image with a role, are easy to add later, and are not listed up front. The local worker (`core-worker`) starts and manages them.
+
 These names are examples. The real container list is chosen during the build and recorded in the repository.
 
 ## A8. What changes from the v0.1 spec
@@ -811,8 +815,7 @@ Each project gets user documentation that is part of the graph, in the same way 
 3.  The Local license limit: how many projects or nodes are free, and the price beyond.
 4.  The gateway when forwarding to a hosted core (O-5, O-10): the buffering and reservoir design, what is safe to buffer, and how leases interact with an outage. Not for version one.
 5.  Federation, discovery, and whether any free hosted offering for public projects exists (A9).
-6.  The exact container list (roughly gateway, coordination service, ArangoDB, storage and the web app in core), the `core-` and `hosted-` prefixes (P-1), and the bundles in A6.
-7.  The agent marketplace (F-9), later.
+6.  The agent marketplace (F-9), later.
 
 ---
 
