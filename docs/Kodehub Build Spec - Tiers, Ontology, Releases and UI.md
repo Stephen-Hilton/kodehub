@@ -279,7 +279,7 @@ Between the two ends there are many options: the core plus Testing, the core plu
 Anyone reading a Kubernetes manifest should see at once what a container is for. The same containers run in different places in different offerings (A1.1), so the prefix says what the code is for, not where it runs.
 
 - **P-1** Every container image and workload name starts with `core-` or `hosted-`. Each workload also carries a label such as `kodehub/layer: "core"`, so tools can select by layer. `core-` is what every offering needs. `hosted-` is anything Kodehub runs only as part of the hosted service, including its own agents. Hosted is a range of shades, not one place or a binary, so one `hosted-` prefix covers all of it, and which modules a customer has chosen is a setting, not a prefix. (The earlier `t1-`, `t2-` and `t3-` prefixes are retired with the tier names. Chosen when the tiers were renamed; change it if you prefer other names.)
-- **P-2** Code lives in the lowest layer that needs it. The hub, the local worker and the CLI are `core-`, because every offering uses them. Code that exists only to run Kodehub as a hosted service, such as module switching, metering, budgets, billing, the orchestration agent and Kodehub's own agents, is `hosted-`. Where it is natural, all of a layer's own code sits in one container. Do not split or merge containers only to make this tidy.
+- **P-2** Code lives in the lowest layer that needs it. The hub, the local worker and the CLI are `core-`, because every offering uses them. Code that exists only to run Kodehub as a hosted service, such as module switching, metering, budgets, billing and Kodehub's own agents, is `hosted-`. The orchestration agent's cluster-care actions start inside `core-orchestrator` (O-12), with their narrower access. Where it is natural, all of a layer's own code sits in one container. Do not split or merge containers only to make this tidy.
 - **P-3** Manifests are separated by layer: one directory or overlay per layer, so deploying Local means applying only the `core-` files, and hosting adds the `hosted-` files on top, selected by the customer's modules.
 - **P-4** A layer talks to the layer below only through its public API and MCP tools, never by reaching into its database or storage. A simple build check fails if `core-` code depends on `hosted-` code.
 - **P-5** The customer-side CLI and the local worker are `core-` and ship with Local. They are the same in every offering. The CLI keeps its name (C-23).
@@ -292,7 +292,7 @@ Anyone reading a Kubernetes manifest should see at once what a container is for.
 | `core-worker`       | core    | Runs builds and tests in ephemeral containers on the customer's side or Kodehub's, and reports to the hub             |
 | `core-gateway`      | core    | The single entry point: API, MCP routing, authentication and authorization. Routes to the in-cluster services, or forwards to the hosted core (O-5) |
 | `core-web`          | core    | The admin web application: static files, with its own release rhythm, which can be served from a cheap edge when hosted |
-| `hosted-ops`        | hosted  | The orchestration agent, module switching, metering, budgets and billing                                               |
+| `hosted-ops`        | hosted  | Module switching, metering, budgets and billing                                                                        |
 | `hosted-agent`      | hosted  | The one small base image that runs as planning, architect, coding, test author, design, documentation, review or security agents |
 
 **The persistent core (decided).** Five containers to start: `core-gateway`, the orchestrator (`core-orchestrator`, which holds the deterministic coordination of O-3 and, in the first build, the rules-based cluster-care actions of O-12 that make up the orchestration agent of O-2, kept to its narrower access), ArangoDB (the graph database, a stock image the prefix does not apply to), storage, and `core-web`. Storage is an S3-compatible object store. It holds built artifacts, large source files and backups, while the graph holds only the hash and location. The customer chooses in the web app's settings whether it is a local object store, such as SeaweedFS, or their own S3 bucket.
@@ -816,7 +816,7 @@ Each project gets user documentation that is part of the graph, in the same way 
 
 ## A12. Open questions
 
-1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
+1.  Release model. Not a decision: the repo's existing releases (doc 06, `project_versions`) are renamed and extended to match H-17, H-28 and H-29 (labels, root hash, build targets, candidate releases). Claude Code does it in Part B and logs each choice in `docs/decisions.md`.
 2.  Pricing: the core fee, the markup (20% is an example), and the free limit for Local (A9).
 3.  The Local license limit: how many projects or nodes are free, and the price beyond.
 4.  Federation, discovery, and whether any free hosted offering for public projects exists (A9).
