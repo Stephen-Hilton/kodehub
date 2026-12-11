@@ -1,0 +1,273 @@
+//! Workers and externally reported results (build spec A1/A2: O-4, O-6, O-7, O-8).
+//!
+//! A **worker** takes build and test work from the hub through the API, runs it in ephemeral
+//! containers on its own machine or cluster, and hands the artifacts and results back through
+//! the API. It holds no database or object-store credential. Two identities are workers:
+//!
+//! - the installation's own `core-worker` (the hub and the worker share one token), and
+//! - a remote agent flagged `worker` (a customer's worker, or the token a customer's CI uses
+//!   to report results from a platform Kodehub cannot run: a Mac, for example).
+//!
+//! Every result and artifact records the authenticated identity, the platform and the closure
+//! hash (O-8). A project may require results from one named worker before a release is
+//! promoted (`required_worker`).
+
+use serde_json::{json, Value};
+
+use crate::identity::{AuthVia, Permission, Principal, UserKind, REMOTE_AGENTS};
+use crate::{key_of, Result, Store, StoreError};
+
+/// The name of the installation's own worker (`internal/core-worker`).
+pub const CORE_WORKER: &str = "core-worker";
+
+/// The principal of the installation's own worker.
+pub fn core_worker_principal() -> Principal {
+    Principal {
+        user: CORE_WORKER.into(),
+        kind: UserKind::Agent,
+        acts_for: None,
+        via: AuthVia::Internal,
+        scope: None,
+        is_admin: false,
+        display_name: "the installation's worker".into(),
+        token_id: None,
+        session: None,
+    }
+}
+
+/// True for the installation's own worker.
+pub fn is_core_worker(p: &Principal) -> bool {
+    p.kind == UserKind::Agent
+        && p.via == AuthVia::Internal
+        && p.user == CORE_WORKER
+        && p.token_id.is_none()
+}
+
+impl Store {
+    /// The worker behind a call, as `(id, name)`: the installation's worker, or a remote
+    /// agent flagged `worker` using its own token (never an agent session: an agent that
+    /// writes code does not report the formal results of that code).
+    pub async fn worker_identity(&self, p: &Principal) -> Result<Option<(String, String)>> {
+        if is_core_worker(p) {
+            return Ok(Some((p.id(), p.display_name.clone())));
+        }
+        if !p.is_remote_agent() || p.session.is_some() {
+            return Ok(None);
+        }
+        let agent = self.g_get(REMOTE_AGENTS, &p.user).await?;
+        Ok(agent
+            .filter(|a| a["worker"] == true && a["disabled"] != true)
+            .map(|a| {
+                (
+                    p.id(),
+                    a["display_name"].as_str().unwrap_or(&p.user).to_string(),
+                )
+            }))
+    }
+
+    /// Claim the next test run for a worker, among the projects it may write.
+    pub async fn claim_for_worker(
+        &self,
+        by: &Principal,
+        owner: &str,
+        lease_secs: i64,
+    ) -> Result<Option<Value>> {
+        for w in self.claimable(&["test_run".to_string()], 50).await? {
+            let project = w["project"].as_str().unwrap_or_default();
+            if self.project_permission(by, project).await? < Some(Permission::Write) {
+                continue;
+            }
+            if self.project_at_budget(project).await.unwrap_or(false) {
+                continue;
+            }
+            if let Some(claimed) = self.try_claim(&w, owner, lease_secs).await? {
+                return Ok(Some(claimed));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The project's `required_worker` policy as a worker id (`remote_agents/<key>` or
+    /// `internal/core-worker`), or `None` when none is required.
+    pub async fn required_worker(&self, project: &str) -> Result<Option<String>> {
+        let v = self.setting(project, "required_worker").await?;
+        let name = v.as_str().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(if name.contains('/') || name == CORE_WORKER {
+            if name == CORE_WORKER {
+                format!("internal/{CORE_WORKER}")
+            } else {
+                name
+            }
+        } else {
+            format!("{REMOTE_AGENTS}/{name}")
+        }))
+    }
+
+    /// The tests of a release that have no passing formal result from the required worker at
+    /// the version and closure hash they have in that release (O-8). Empty = the policy is
+    /// met (or there is none).
+    pub async fn missing_from_required_worker(&self, release: &str) -> Result<Vec<String>> {
+        let project = self
+            .db
+            .project()
+            .ok_or_else(|| StoreError::Invalid("no project selected".into()))?;
+        let Some(worker) = self.required_worker(&project).await? else {
+            return Ok(vec![]);
+        };
+        let view = self.view(Some(release)).await?;
+        let pairs: Vec<Value> = view
+            .g
+            .symbols
+            .values()
+            .filter(|s| s.kind == kodehub_core::model::Kind::Test)
+            .map(|s| {
+                json!({"t": s.id, "name": s.display_name, "v": s.version,
+                       "c": view.g.closure_hash(&s.id).unwrap_or_default()})
+            })
+            .collect();
+        let missing = self
+            .aql(
+                "FOR p IN @pairs
+                   LET run = FIRST(FOR r IN @@test_logs FILTER r.test_version == p.v
+                       AND r.closure_hash == p.c AND r.worker == @w
+                       AND r.formal != false AND r.kind != 'run'
+                       SORT r.ran_at DESC LIMIT 1 RETURN r.status)
+                   FILTER run != 'pass' RETURN p.name",
+                json!({"pairs": pairs, "w": worker}),
+            )
+            .await?;
+        Ok(missing
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect())
+    }
+
+    /// Refuse a promotion the `required_worker` policy does not allow yet.
+    pub async fn check_required_worker(&self, release: &str) -> Result<()> {
+        let missing = self.missing_from_required_worker(release).await?;
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let project = self.db.project().unwrap_or_default();
+        let worker = self.required_worker(&project).await?.unwrap_or_default();
+        let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();
+        Err(StoreError::Invariant(format!(
+            "this project requires test results from the worker {worker} before a release is \
+             promoted (setting required_worker): {} test(s) have no passing result from it yet \
+             ({}{})",
+            missing.len(),
+            shown.join(", "),
+            if missing.len() > shown.len() {
+                ", …"
+            } else {
+                ""
+            }
+        )))
+    }
+
+    /// Record formal test results reported from outside a test run the hub handed out (a
+    /// customer's CI, a worker on a platform Kodehub cannot run; O-7). Each result is recorded
+    /// against the version and closure hash the test has in the open release: a result that
+    /// says it ran at another closure hash is for other code and is refused. Returns
+    /// `{recorded, refused}`.
+    pub async fn report_external_results(
+        &self,
+        worker: &(String, String),
+        platform: &str,
+        results: &[Value],
+    ) -> Result<Value> {
+        let platform = crate::releases::platform_name(platform)?;
+        let g = self.load_code_graph().await?;
+        let by_name: std::collections::BTreeMap<&str, &str> = g
+            .symbols
+            .values()
+            .filter(|s| s.kind == kodehub_core::model::Kind::Test)
+            .map(|s| (s.display_name.as_str(), s.id.as_str()))
+            .collect();
+        let mut recorded = Vec::new();
+        let mut refused = Vec::new();
+        for r in results {
+            let named = r["test"].as_str().or(r["id"].as_str()).unwrap_or("");
+            let key = key_of(named);
+            let id = if g.symbols.contains_key(key) {
+                Some(key)
+            } else {
+                by_name.get(named).copied()
+            };
+            let Some(sym) = id
+                .and_then(|k| g.symbols.get(k))
+                .filter(|s| s.kind == kodehub_core::model::Kind::Test)
+            else {
+                refused.push(json!({"test": named, "reason": "no such test in the open release"}));
+                continue;
+            };
+            let closure = g.closure_hash(&sym.id).unwrap_or_default();
+            if let Some(c) = r["closure_hash"].as_str() {
+                if c != closure {
+                    refused.push(json!({"test": named, "closure_hash": closure,
+                        "reason": "the result is for other code: the closure hash it names is not the test's closure hash in the open release"}));
+                    continue;
+                }
+            }
+            let status = match r["status"].as_str() {
+                Some("pass" | "passed" | "ok") => "pass",
+                Some("fail" | "failed" | "error") => "fail",
+                _ => {
+                    refused.push(json!({"test": named, "reason": "status is pass or fail"}));
+                    continue;
+                }
+            };
+            let output: String = r["output"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(20_000)
+                .collect();
+            let log = self
+                .record_test_log(
+                    json!({
+                        "test": sym.id, "test_name": sym.display_name, "test_version": sym.version,
+                        "closure_hash": closure, "status": status, "output": output,
+                        "duration_ms": r["duration_ms"].as_i64().unwrap_or(0),
+                        "formal": true, "run_by": "external", "external": true,
+                        "platform": platform, "worker": worker.0, "worker_name": worker.1,
+                    }),
+                    None,
+                )
+                .await?;
+            // the code was built where it was tested: on a platform the component targets,
+            // that build is recorded too (who, where, at which closure hash; no artifact,
+            // it never came to Kodehub), so the target can be seen as built (H-28)
+            if self
+                .platform_if_targeted(std::slice::from_ref(&sym.version), &platform)
+                .await?
+                .is_some()
+            {
+                let members: Vec<String> = g
+                    .closure(std::slice::from_ref(&sym.id), false)
+                    .map(|m| m.into_values().collect())
+                    .unwrap_or_default();
+                self.record_build(
+                    &closure,
+                    &format!("{}-external", sym.language.as_str()),
+                    json!({"status": "external", "platform": platform, "worker": worker.0,
+                           "worker_name": worker.1}),
+                    &members,
+                    None,
+                )
+                .await?;
+            }
+            recorded.push(
+                json!({"test": sym.id, "name": sym.display_name, "status": status,
+                                 "closure_hash": closure, "log": log["_id"]}),
+            );
+        }
+        Ok(
+            json!({"platform": platform, "worker": worker.0, "recorded": recorded,
+                  "refused": refused}),
+        )
+    }
+}

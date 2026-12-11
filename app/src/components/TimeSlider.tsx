@@ -36,7 +36,7 @@ export function TimeSlider({ events, at, compareAt, onPick, onLive }: {
             onClick={(ev) => e.release && onPick(e.release, ev.shiftKey)}
             title=""
           >
-            <span className="tip">{e.kind === "frozen" ? "◆ " : e.kind === "accept" ? "⇢ " : ""}{e.label} · {relTime(e.at)}<br /><span className="faint">click to view its release · shift-click to compare</span></span>
+            <span className="tip">{e.kind === "frozen" ? "◆ " : e.kind === "accept" ? "⇢ " : e.kind === "rollback" ? "↩ " : ""}{e.label}{e.rolled_back ? " (rolled back)" : ""} · {relTime(e.at)}<br /><span className="faint">click to view its release · shift-click to compare</span></span>
           </div>
         ))}
       </div>

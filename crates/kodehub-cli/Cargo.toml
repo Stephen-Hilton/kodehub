@@ -25,6 +25,9 @@ clap.workspace = true
 toml.workspace = true
 # the local MCP endpoint of a wrapped agent (build spec C-24)
 axum.workspace = true
+# backup and restore: the dump's layout and where it is written (build spec H-30)
+kodehub-storage.workspace = true
+bytes.workspace = true
 # the hidden tag that names a checked-out file's node (build spec A4.1)
 xattr = "1"
 

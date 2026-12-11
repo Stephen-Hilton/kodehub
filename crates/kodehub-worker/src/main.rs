@@ -1,4 +1,6 @@
-//! `kodehub-worker <build|test|git-import|git-export> --input <key> --output <key>`
+//! `kodehub-worker <build|test|git-import|git-export> --input <key> --output <key>`: one
+//! deterministic container job; or `kodehub-worker serve`: the long-running worker that takes
+//! build and test work from the hub through the API and starts those jobs (build spec O-4).
 
 use clap::Parser;
 use kodehub_runner::Runner;
@@ -8,12 +10,15 @@ use serde_json::json;
 #[derive(Parser)]
 #[command(name = "kodehub-worker", about = "Kodehub deterministic container job")]
 struct Args {
-    /// build | test | git-import | git-export
+    /// build | test | git-import | git-export | serve
     kind: String,
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     input: String,
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     output: String,
+    /// With `serve`: stop when there is no work left (for tests and one-off runs).
+    #[arg(long)]
+    once: bool,
 }
 
 #[tokio::main]
@@ -25,6 +30,15 @@ async fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let a = Args::parse();
+    if a.kind == "serve" {
+        return kodehub_worker::serve::Service::from_env()
+            .await?
+            .run(a.once)
+            .await;
+    }
+    if a.input.is_empty() || a.output.is_empty() {
+        anyhow::bail!("--input and --output are required for a {} job", a.kind);
+    }
     let runner = Runner::from_env();
     std::fs::create_dir_all(&runner.home)?;
     let s = StorageClient::from_env_or_local(&runner.home);

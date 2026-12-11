@@ -93,6 +93,9 @@ spec:
             - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc,core-orchestrator,core-orchestrator.kodehub,core-orchestrator.kodehub.svc" }
             - { name: KODEHUB_UI_ORIGINS, value: "http://127.0.0.1:17878,http://localhost:17878" }
             - { name: KODEHUB_RUNTIME, value: kubernetes }
+            # build and test work is left to core-worker, which takes it through the API (O-4);
+            # the orchestrator still starts Git, transcription and agent containers itself
+            - { name: KODEHUB_BUILDS, value: worker }
             - { name: KODEHUB_NAMESPACE, value: kodehub }
             # cargo's registry cache must be writable by the non-root user
             - { name: CARGO_HOME, value: /data/cargo-home }

@@ -28,13 +28,140 @@ pub struct Orchestrator {
     pub events: Events,
 }
 
+/// One planned test: what the hub will record a result against.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PlannedTest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub closure_hash: String,
+}
+
+/// The tests of one language, built once into one artifact keyed by their closure hash.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BundlePlan {
+    pub language: Language,
+    /// The bundle key: the closure hash of everything the tests reach.
+    pub bundle: String,
+    pub artifact_key: String,
+    /// The artifact is already in the object store (built once, tested many times).
+    pub exists: bool,
+    pub tests: Vec<PlannedTest>,
+}
+
+/// What a test run of one target needs.
+#[derive(Debug, Clone)]
+pub struct TestPlan {
+    pub target: String,
+    pub tests: usize,
+    pub bundles: Vec<BundlePlan>,
+    pub graph: CodeGraph,
+}
+
+/// What came back for one bundle.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct BundleReport {
+    /// The build's manifest, when this run built the artifact.
+    #[serde(default)]
+    pub built: Option<Value>,
+    /// The build's log, when it failed (every test of the bundle then fails).
+    #[serde(default)]
+    pub build_log: Option<String>,
+    /// `[{id, status, output, duration_ms}]`.
+    #[serde(default)]
+    pub results: Vec<Value>,
+    /// The operating system the bundle was built and tested on.
+    #[serde(default)]
+    pub platform: String,
+}
+
+/// Who ran the tests: recorded on every result and build (build spec O-8).
+#[derive(Debug, Clone)]
+pub struct Reporter {
+    /// The authenticated identity (`remote_agents/<key>`, `users/<key>`, `internal/…`).
+    pub id: String,
+    pub name: String,
+    pub run_by: String,
+    /// Reported from outside a test run the hub handed out (a customer's CI, a Mac).
+    pub external: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BundleTally {
+    pub passed: usize,
+    pub failed: usize,
+    pub regressions: Vec<Value>,
+}
+
+impl BundleTally {
+    pub fn add(&mut self, o: BundleTally) {
+        self.passed += o.passed;
+        self.failed += o.failed;
+        self.regressions.extend(o.regressions);
+    }
+}
+
 /// Container work types this loop runs.
 pub const CONTAINER_WORK: &[&str] = &["test_run", "git_import", "git_export", "backup"];
 
+/// The container work this process runs itself. With `KODEHUB_BUILDS=worker` build and test
+/// work is left to workers, which take it through the API (build spec O-4): the orchestrator
+/// then never runs a build or a test.
+pub fn container_work() -> Vec<String> {
+    let to_workers = std::env::var("KODEHUB_BUILDS").as_deref() == Ok("worker");
+    CONTAINER_WORK
+        .iter()
+        .filter(|t| !(to_workers && **t == "test_run"))
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// The operating system the hub's own build and test jobs run on: Linux for Kubernetes Jobs
+/// (Kind is Linux only), this machine for local jobs.
+pub fn hub_platform() -> String {
+    if std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes") {
+        "linux".into()
+    } else {
+        kodehub_store::releases::host_platform().into()
+    }
+}
+
+/// Where the artifact of a test bundle is kept: by closure hash, per language, and per
+/// platform when it is not the hub's own.
+pub fn bundle_artifact_key(
+    project: &str,
+    bundle: &str,
+    language: Language,
+    platform: &str,
+) -> String {
+    let target = if platform == hub_platform() {
+        format!("{}-test", language.as_str())
+    } else {
+        format!("{}-test-{platform}", language.as_str())
+    };
+    artifact_key(project, bundle, &target)
+}
+
 impl Orchestrator {
+    /// The orchestrator's planning and recording, for the API routes a worker calls. It
+    /// never starts a job from there.
+    pub fn for_api(s: &crate::AppState) -> Orchestrator {
+        Orchestrator {
+            store: s.store.clone(),
+            runner: s.runner.clone(),
+            storage: kodehub_storage::StorageClient::from_env_or_local(&s.runner.home),
+            jobs: JobRuntime::Local {
+                worker: "kodehub-worker".into(),
+                env: vec![],
+            },
+            owner: "api".into(),
+            events: s.events.clone(),
+        }
+    }
+
     /// Claim and run one container work item. `Ok(false)` when there was nothing to do.
     pub async fn tick(&self) -> anyhow::Result<bool> {
-        let types: Vec<String> = CONTAINER_WORK.iter().map(|s| s.to_string()).collect();
+        let types = container_work();
         let Some(w) = self.store.claim_next(&self.owner, &types, 1800).await? else {
             return Ok(false);
         };
@@ -204,7 +331,19 @@ impl Orchestrator {
         );
         let bytes = serde_json::to_vec(&dump)?;
         self.storage.put(BUCKET, &key, bytes.clone()).await?;
-        Ok(json!({"key": key, "bytes": bytes.len()}))
+        let mut out = json!({"key": key, "bytes": bytes.len()});
+        // the `backup` schedule also drives the backup of the whole hub (database and object
+        // store) when a destination is set for it (H-30). Every project has its own schedule;
+        // one whole-hub backup per half hour is enough for all of them.
+        match self.store.backup_hub_if_due(30).await {
+            Ok(Some(hub)) => out["hub"] = hub,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("whole-hub backup failed: {e}");
+                out["hub_error"] = json!(e.to_string());
+            }
+        }
+        Ok(out)
     }
 
     /// The project as files: one rendered crate / package per language (tests included) and a
@@ -352,13 +491,20 @@ impl Orchestrator {
         Ok(out)
     }
 
-    /// Run the formal tests for a target in containers and record them.
-    pub async fn test_target(
+    /// What a test run of `target` needs: per language one bundle of tests, keyed by the
+    /// closure hash of everything the tests reach. The plan is the hub's own statement of
+    /// what is to be tested: results are later recorded against the versions and closure
+    /// hashes named here, never against what a worker says it ran (build spec O-8).
+    ///
+    /// `platform`: the operating system the bundles are built and run on. An artifact built
+    /// on one platform is not the artifact of another, so only the hub's own platform uses
+    /// the plain artifact key.
+    pub async fn plan_test_run(
         &self,
         project: &str,
         target: &str,
-        work_item: Option<&str>,
-    ) -> anyhow::Result<Value> {
+        platform: &str,
+    ) -> anyhow::Result<TestPlan> {
         let g = self.store.load_code_graph().await?;
         let tests = self.tests_for_target(&g, target).await?;
         let mut by_lang: BTreeMap<Language, Vec<String>> = BTreeMap::new();
@@ -367,9 +513,206 @@ impl Orchestrator {
                 by_lang.entry(s.language).or_default().push(t.clone());
             }
         }
-        let (mut passed, mut failed, mut built, mut reused) = (0usize, 0usize, 0usize, 0usize);
-        let mut regressions = Vec::new();
         let mut bundles = Vec::new();
+        for (language, ids) in by_lang {
+            let bundle = self.runner.bundle_key(&g, language, &ids)?;
+            let artifact = bundle_artifact_key(project, &bundle, language, platform);
+            let tests = ids
+                .iter()
+                .map(|t| {
+                    let s = &g.symbols[t];
+                    PlannedTest {
+                        id: t.clone(),
+                        name: s.display_name.clone(),
+                        version: s.version.clone(),
+                        closure_hash: g.closure_hash(t).unwrap_or_default(),
+                    }
+                })
+                .collect();
+            bundles.push(BundlePlan {
+                language,
+                exists: self.storage.exists(BUCKET, &artifact).await?,
+                bundle,
+                artifact_key: artifact,
+                tests,
+            });
+        }
+        Ok(TestPlan {
+            target: target.to_string(),
+            tests: tests.len(),
+            bundles,
+            graph: g,
+        })
+    }
+
+    /// Record what happened to one bundle of a test run: the build (when one was made) and
+    /// one formal `test_logs` entry per planned test, each with the platform it ran on, the
+    /// closure hash it ran at and the authenticated identity that ran it (O-7, O-8).
+    pub async fn record_bundle(
+        &self,
+        target: &str,
+        work_item: Option<&str>,
+        g: &CodeGraph,
+        b: &BundlePlan,
+        report: &BundleReport,
+        by: &Reporter,
+    ) -> anyhow::Result<BundleTally> {
+        let lang = b.language;
+        let ids: Vec<String> = b.tests.iter().map(|t| t.id.clone()).collect();
+        let platform = kodehub_store::releases::platform_name(&report.platform)?;
+        if let Some(manifest) = &report.built {
+            // where the build ran travels with its manifest
+            let mut manifest = manifest.clone();
+            manifest["ran_on"] = json!(platform);
+            self.record_artifact(&b.bundle, lang, &b.artifact_key, &manifest, g, &ids, by)
+                .await?;
+        }
+        let mut tally = BundleTally::default();
+        let reported: BTreeMap<&str, &Value> = report
+            .results
+            .iter()
+            .filter_map(|r| Some((r["id"].as_str()?, r)))
+            .collect();
+        for t in &b.tests {
+            // a failed build fails every test of the bundle; a test the worker did not
+            // report on has not passed
+            let (status, output, duration) = match (&report.build_log, reported.get(t.id.as_str()))
+            {
+                (Some(log), _) => ("fail", format!("build failed:\n{log}"), json!(0)),
+                (None, Some(r)) => (
+                    if r["status"] == "pass" || r["status"] == "passed" {
+                        "pass"
+                    } else {
+                        "fail"
+                    },
+                    r["output"].as_str().unwrap_or("").to_string(),
+                    r["duration_ms"].clone(),
+                ),
+                (None, None) => (
+                    "fail",
+                    "the worker reported no result for this test".into(),
+                    json!(0),
+                ),
+            };
+            if status == "pass" {
+                tally.passed += 1;
+            } else {
+                tally.failed += 1;
+                if self.is_new_failure(&t.id).await? {
+                    tally.regressions.push(json!(t.id));
+                }
+            }
+            // the bundle's build: recorded with or without a platform
+            let targeted = self
+                .store
+                .platform_if_targeted(std::slice::from_ref(&t.version), &platform)
+                .await?;
+            let target_name = format!("{}-test", lang.as_str());
+            let mut build = None;
+            for p in [targeted.as_deref(), None] {
+                let k = kodehub_store::deploy::build_local_key(&b.bundle, &target_name, p);
+                let id = format!("builds/{}", self.store.db.pkey(&k)?);
+                if self.store.get_node(&id).await.is_ok() {
+                    build = Some(id);
+                    break;
+                }
+            }
+            let doc = json!({
+                "test": t.id, "test_name": t.name, "test_version": t.version,
+                "closure_hash": t.closure_hash, "status": status,
+                "output": output, "duration_ms": duration, "ran_at": now_iso(),
+                "formal": true, "run_by": by.run_by, "work_item": work_item,
+                "bundle": b.bundle, "scope": target,
+                "platform": platform, "worker": by.id, "worker_name": by.name,
+                "external": by.external,
+            });
+            self.store.record_test_log(doc, build.as_deref()).await?;
+        }
+        Ok(tally)
+    }
+
+    /// Close a test run: new failures become high-priority rework (spec §5.6, §5.7), and a
+    /// new failure of code an agent handed in counts against that agent (H-23).
+    pub async fn finish_test_run(
+        &self,
+        project: &str,
+        plan: &TestPlan,
+        tally: &BundleTally,
+        built: usize,
+        reused: usize,
+        runtime: &str,
+    ) -> anyhow::Result<Value> {
+        let mut rework = Vec::new();
+        for t in &tally.regressions {
+            let test = t.as_str().unwrap_or_default();
+            if let Some(k) = self.queue_rework(project, &plan.graph, test).await? {
+                rework.push(k);
+            }
+            if let Err(e) = self.blame_regression(project, &plan.graph, test).await {
+                tracing::warn!("regression of {test}: not counted against an agent: {e:#}");
+            }
+        }
+        let bundles: Vec<Value> = plan
+            .bundles
+            .iter()
+            .map(|b| json!({"language": b.language, "bundle": b.bundle, "artifact": b.artifact_key, "tests": b.tests.len()}))
+            .collect();
+        Ok(
+            json!({"target": plan.target, "tests": plan.tests, "passed": tally.passed, "failed": tally.failed,
+                  "bundles_built": built, "bundles_reused": reused, "bundles": bundles,
+                  "regressions": tally.regressions, "rework": rework, "runtime": runtime}),
+        )
+    }
+
+    /// A formal test newly fails: when the code it exercises was last changed by work an
+    /// agent handed in through the CLI, that is a failed round of that agent's change.
+    async fn blame_regression(
+        &self,
+        project: &str,
+        g: &CodeGraph,
+        test: &str,
+    ) -> anyhow::Result<()> {
+        let closure: Vec<String> = g
+            .closure(&[test.to_string()], false)
+            .map(|m| m.into_keys().collect())
+            .unwrap_or_default();
+        let rows = self
+            .store
+            .aql(
+                "FOR w IN work_items FILTER w.project == @p AND w.proposal.state == 'accepted'
+                     AND w.rolled_back == null AND w.submitted_by != null
+                     AND LENGTH(INTERSECTION(ATTRIBUTES(w.proposal.accepted_versions || {}), @closure)) > 0
+                   SORT w.proposal.accepted_at DESC LIMIT 1 RETURN w",
+                json!({"p": project, "closure": closure}),
+            )
+            .await?;
+        let Some(w) = rows.first() else {
+            return Ok(());
+        };
+        if let Some(agent) = self.store.submitting_agent(w).await? {
+            self.store
+                .record_agent_failure(
+                    project,
+                    &agent,
+                    w["_key"].as_str(),
+                    &format!("the formal test {test} newly fails on code it changed"),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Run the formal tests for a target in containers and record them.
+    pub async fn test_target(
+        &self,
+        project: &str,
+        target: &str,
+        work_item: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let plan = self.plan_test_run(project, target, &hub_platform()).await?;
+        let g = &plan.graph;
+        let (mut built, mut reused) = (0usize, 0usize);
+        let mut tally = BundleTally::default();
         // where a job ran: a Kubernetes Job is a Linux container, a local job is this machine
         let job_platform = |out: &Value| -> &'static str {
             if out["job"]["runtime"] == "local" {
@@ -378,11 +721,20 @@ impl Orchestrator {
                 "linux"
             }
         };
-        for (lang, ids) in by_lang {
-            let bkey = self.runner.bundle_key(&g, lang, &ids)?;
-            let akey = artifact_key(project, &bkey, &format!("{}-test", lang.as_str()));
-            let mut build_log = None;
-            if self.storage.exists(BUCKET, &akey).await? {
+        let by = Reporter {
+            id: format!("internal/{}", self.owner),
+            name: "the hub's own worker".into(),
+            run_by: "test-container".into(),
+            external: false,
+        };
+        for b in &plan.bundles {
+            let lang = b.language;
+            let ids: Vec<String> = b.tests.iter().map(|t| t.id.clone()).collect();
+            let mut report = BundleReport {
+                platform: kodehub_store::releases::host_platform().into(),
+                ..Default::default()
+            };
+            if b.exists {
                 reused += 1;
             } else {
                 let out = self
@@ -390,18 +742,15 @@ impl Orchestrator {
                         "build",
                         None,
                         &format!("{}-{}", work_item.unwrap_or("adhoc"), lang.as_str()),
-                        &json!({"project": project, "language": lang, "tests": ids, "graph": g, "artifact_key": akey}),
+                        &json!({"project": project, "language": lang, "tests": ids, "graph": g, "artifact_key": b.artifact_key}),
                     )
                     .await?;
+                report.platform = job_platform(&out).into();
                 if out["ok"] == true {
                     built += 1;
-                    // where the build ran travels with its manifest
-                    let mut manifest = out["manifest"].clone();
-                    manifest["ran_on"] = json!(job_platform(&out));
-                    self.record_artifact(&bkey, lang, &akey, &manifest, &g, &ids)
-                        .await?;
+                    report.built = Some(out["manifest"].clone());
                 } else {
-                    build_log = Some(
+                    report.build_log = Some(
                         out["log"]
                             .as_str()
                             .or(out["error"].as_str())
@@ -410,105 +759,39 @@ impl Orchestrator {
                     );
                 }
             }
-            let mut ran_on = kodehub_store::releases::host_platform();
-            let results: Vec<Value> = match &build_log {
-                Some(log) => ids
-                    .iter()
-                    .map(|t| {
-                        let s = &g.symbols[t];
-                        json!({"id": t, "name": s.display_name, "version": s.version,
-                               "closure_hash": g.closure_hash(t).unwrap_or_default(),
-                               "status": "fail", "output": format!("build failed:\n{log}"), "duration_ms": 0})
-                    })
-                    .collect(),
-                None => {
-                    let out = self
-                        .job(
-                            "test",
-                            Some(lang.as_str()),
-                            &format!("{}-{}", work_item.unwrap_or("adhoc"), lang.as_str()),
-                            &json!({"artifact_key": akey, "tests": ids}),
-                        )
-                        .await?;
-                    if out["ok"] != true {
-                        anyhow::bail!("test job failed: {}", out["error"]);
-                    }
-                    ran_on = job_platform(&out);
-                    out["results"].as_array().cloned().unwrap_or_default()
+            if report.build_log.is_none() {
+                let out = self
+                    .job(
+                        "test",
+                        Some(lang.as_str()),
+                        &format!("{}-{}", work_item.unwrap_or("adhoc"), lang.as_str()),
+                        &json!({"artifact_key": b.artifact_key, "tests": ids}),
+                    )
+                    .await?;
+                if out["ok"] != true {
+                    anyhow::bail!("test job failed: {}", out["error"]);
                 }
-            };
-            bundles.push(
-                json!({"language": lang, "bundle": bkey, "artifact": akey, "tests": ids.len()}),
+                report.platform = job_platform(&out).into();
+                report.results = out["results"].as_array().cloned().unwrap_or_default();
+            }
+            tally.add(
+                self.record_bundle(target, work_item, g, b, &report, &by)
+                    .await?,
             );
-            for r in &results {
-                let pass = r["status"] == "pass";
-                if pass {
-                    passed += 1;
-                } else {
-                    failed += 1;
-                    if self.is_new_failure(r).await? {
-                        regressions.push(r["id"].clone());
-                    }
-                }
-                // the operating system the test ran on, when its component has build targets
-                let platform = match r["version"].as_str() {
-                    Some(v) => {
-                        self.store
-                            .platform_if_targeted(&[v.to_string()], ran_on)
-                            .await?
-                    }
-                    None => None,
-                };
-                // the bundle's build: recorded with or without a platform
-                let target_name = format!("{}-test", lang.as_str());
-                let mut build = None;
-                for p in [platform.as_deref(), None] {
-                    let k = kodehub_store::deploy::build_local_key(&bkey, &target_name, p);
-                    let id = format!("builds/{}", self.store.db.pkey(&k)?);
-                    if self.store.get_node(&id).await.is_ok() {
-                        build = Some(id);
-                        break;
-                    }
-                }
-                let mut doc = json!({
-                    "test": r["id"], "test_name": r["name"], "test_version": r["version"],
-                    "closure_hash": r["closure_hash"], "status": r["status"],
-                    "output": r["output"], "duration_ms": r["duration_ms"], "ran_at": now_iso(),
-                    "formal": true, "run_by": "test-container", "work_item": work_item,
-                    "bundle": bkey, "scope": target,
-                });
-                if let Some(p) = &platform {
-                    doc["platform"] = json!(p);
-                }
-                self.store.record_test_log(doc, build.as_deref()).await?;
-            }
         }
-        // failures at any tier become high-priority rework (spec §5.6, §5.7)
-        let mut rework = Vec::new();
-        for t in &regressions {
-            if let Some(k) = self
-                .queue_rework(project, &g, t.as_str().unwrap_or_default())
-                .await?
-            {
-                rework.push(k);
-            }
-        }
-        Ok(
-            json!({"target": target, "tests": tests.len(), "passed": passed, "failed": failed,
-                  "bundles_built": built, "bundles_reused": reused, "bundles": bundles,
-                  "regressions": regressions, "rework": rework, "runtime": self.jobs.name()}),
-        )
+        self.finish_test_run(project, &plan, &tally, built, reused, self.jobs.name())
+            .await
     }
 
     /// A failure is new when the test's previous formal result (at any closure) was a pass,
     /// or it never ran formally before.
-    async fn is_new_failure(&self, r: &Value) -> anyhow::Result<bool> {
+    async fn is_new_failure(&self, test: &str) -> anyhow::Result<bool> {
         let prev = self
             .store
             .aql(
                 "FOR t IN @@test_logs FILTER t.test == @s AND t.formal != false AND t.kind != 'run'
                    SORT t.ran_at DESC LIMIT 1 RETURN t.status",
-                json!({"s": r["id"]}),
+                json!({"s": test}),
             )
             .await?;
         Ok(prev.first().and_then(Value::as_str) != Some("fail"))
@@ -569,6 +852,7 @@ impl Orchestrator {
 
     /// A build (docs/ontology.md `builds`) of a test bundle, linked to the versions it was
     /// built from (spec §5.2): the tests and everything in their closures.
+    #[allow(clippy::too_many_arguments)]
     async fn record_artifact(
         &self,
         bkey: &str,
@@ -577,6 +861,7 @@ impl Orchestrator {
         manifest: &Value,
         g: &CodeGraph,
         ids: &[String],
+        by: &Reporter,
     ) -> anyhow::Result<()> {
         let target = format!("{}-test", lang.as_str());
         let members: Vec<String> = g
@@ -593,7 +878,8 @@ impl Orchestrator {
                 bkey,
                 &target,
                 json!({"status": "ok", "storage_key": akey, "tests": manifest["tests"].as_array().map(|a| a.len()),
-                       "toolchain": manifest["toolchain"], "path": akey, "platform": platform}),
+                       "toolchain": manifest["toolchain"], "path": akey, "platform": platform,
+                       "worker": by.id, "worker_name": by.name}),
                 &members,
                 None,
             )

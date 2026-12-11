@@ -72,6 +72,31 @@ enum Cmd {
     Deploy { release: String, env: String },
     /// Roll an environment back to the release it ran before.
     Rollback { env: String },
+    /// Back up the whole hub (database and object store) to a folder or an S3-compatible
+    /// store: kodehub backup --to /backups/today --user admin
+    Backup {
+        /// A folder, or s3://bucket/prefix (endpoint: --s3-endpoint or
+        /// KODEHUB_BACKUP_S3_ENDPOINT; keys: KODEHUB_BACKUP_S3_ACCESS_KEY and
+        /// KODEHUB_BACKUP_S3_SECRET_KEY).
+        #[arg(long)]
+        to: String,
+        #[command(flatten)]
+        with: BackupOpts,
+    },
+    /// Load a backup into an empty hub (refused when the hub is not empty):
+    /// kodehub restore --from /backups/today --user admin
+    Restore {
+        #[arg(long)]
+        from: String,
+        #[command(flatten)]
+        with: BackupOpts,
+    },
+    /// Ask the agent that holds a node what it is doing, and settle who changes it:
+    /// kodehub negotiate open NODE | show KEY | accept KEY | choose KEY OUTCOME | list
+    Negotiate {
+        #[command(subcommand)]
+        cmd: NegotiateCmd,
+    },
     /// Call any graph API tool: kodehub tool coverage '{}'
     Tool {
         name: String,
@@ -141,6 +166,48 @@ enum Cmd {
         /// Work item whose proposal write tools act on (agent sessions).
         #[arg(long)]
         work_item: Option<String>,
+    },
+}
+
+#[derive(clap::Args)]
+struct BackupOpts {
+    /// The administrator's user name. The password is read from KODEHUB_PASSWORD, or from
+    /// standard input. Without --user the configured credential is used.
+    #[arg(long)]
+    user: Option<String>,
+    #[arg(long)]
+    s3_endpoint: Option<String>,
+    #[arg(long)]
+    s3_region: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum NegotiateCmd {
+    /// Open a negotiation about a node another agent has locked.
+    Open {
+        node: String,
+        #[arg(long)]
+        work_item: Option<String>,
+        /// The outcome you would like (one of the five).
+        #[arg(long)]
+        outcome: Option<String>,
+        #[arg(long, default_value = "")]
+        message: String,
+    },
+    /// The negotiations of the project.
+    List,
+    Show {
+        key: String,
+    },
+    /// Accept the outcome the hub recommends.
+    Accept {
+        key: String,
+    },
+    /// Name one of the five outcomes: a_absorbs_b, b_absorbs_a, independent_then_merge,
+    /// a_then_b, b_then_a.
+    Choose {
+        key: String,
+        outcome: String,
     },
 }
 
@@ -289,6 +356,28 @@ async fn wrapped_tool(name: &str, args: &Value) -> anyhow::Result<Value> {
         )
     })?;
     kodehub_cli::agent::rpc_tool(&url, &token, None, name, args).await
+}
+
+/// The client for backup and restore: signed in as the administrator when `--user` is given.
+async fn admin_client(mut c: Client, with: &BackupOpts) -> anyhow::Result<Client> {
+    if let Some(user) = &with.user {
+        let password = match std::env::var("KODEHUB_PASSWORD") {
+            Ok(p) if !p.is_empty() => p,
+            _ => {
+                eprint!("password for {user}: ");
+                let mut p = String::new();
+                std::io::stdin().read_line(&mut p)?;
+                p.trim_end_matches(['\n', '\r']).to_string()
+            }
+        };
+        c.sign_in(user, &password).await?;
+    } else if c.token.is_none() {
+        anyhow::bail!(
+            "backup and restore are for the installation's administrator: give --user <name> \
+             (the password is read from KODEHUB_PASSWORD or standard input)"
+        );
+    }
+    Ok(c)
 }
 
 #[tokio::main]
@@ -694,6 +783,83 @@ async fn real_main() -> anyhow::Result<()> {
                 .await?,
         ),
         Cmd::Rollback { env } => pretty(&c.tool("rollback", &json!({"environment": env})).await?),
+        Cmd::Backup { to, with } => {
+            let c = admin_client(c, &with).await?;
+            let target = kodehub_cli::backup::target(
+                &to,
+                with.s3_endpoint.as_deref(),
+                with.s3_region.as_deref(),
+            )?;
+            let m = kodehub_cli::backup::backup(&c, &target).await?;
+            let out = json!({
+                "backup": target.describe(), "at": m.at, "collections": m.collections.len(),
+                "documents": m.collections.iter().map(|c| c.count).sum::<usize>(),
+                "objects": m.objects.len(),
+            });
+            if cli.json {
+                pretty(&out)
+            } else {
+                println!(
+                    "backed up to {}: {} collections, {} documents, {} objects",
+                    target.describe(),
+                    out["collections"],
+                    out["documents"],
+                    out["objects"]
+                );
+            }
+        }
+        Cmd::Restore { from, with } => {
+            let c = admin_client(c, &with).await?;
+            let target = kodehub_cli::backup::target(
+                &from,
+                with.s3_endpoint.as_deref(),
+                with.s3_region.as_deref(),
+            )?;
+            let out = kodehub_cli::backup::restore(&c, &target).await?;
+            if cli.json {
+                pretty(&out)
+            } else {
+                println!(
+                    "restored the backup of {}: {} collections, {} documents, {} objects. Sign in with an account from the backup.",
+                    out["backup_at"].as_str().unwrap_or("?"),
+                    out["collections"],
+                    out["documents"],
+                    out["objects"]
+                );
+            }
+        }
+        Cmd::Negotiate { cmd } => {
+            // a negotiation is between two wrapped agents: inside one, the call carries the
+            // session's credential through the CLI's local endpoint
+            let (name, args) = match cmd {
+                NegotiateCmd::Open {
+                    node,
+                    work_item,
+                    outcome,
+                    message,
+                } => (
+                    "open_negotiation",
+                    json!({"node": node, "work_item": work_item, "outcome": outcome, "message": message}),
+                ),
+                NegotiateCmd::List => ("negotiations", json!({})),
+                NegotiateCmd::Show { key } => ("get_negotiation", json!({"negotiation": key})),
+                NegotiateCmd::Accept { key } => (
+                    "respond_negotiation",
+                    json!({"negotiation": key, "accept": true}),
+                ),
+                NegotiateCmd::Choose { key, outcome } => (
+                    "respond_negotiation",
+                    json!({"negotiation": key, "outcome": outcome}),
+                ),
+            };
+            let v = match kodehub_cli::agent::local_endpoint() {
+                Some((url, token)) => {
+                    kodehub_cli::agent::rpc_tool(&url, &token, None, name, &args).await?
+                }
+                None => c.tool(name, &args).await?,
+            };
+            pretty(&v)
+        }
         Cmd::Tool { name, args } => {
             let a: Value = serde_json::from_str(&args)?;
             // inside a wrapped agent every call goes through the CLI's local endpoint

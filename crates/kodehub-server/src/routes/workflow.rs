@@ -279,9 +279,14 @@ pub async fn declare_intent(
         .store
         .register_intent(&key, &nodes, &b.description, false)
         .await?;
+    // which of the declared nodes to lock now: the decision model's recommendation (H-25)
+    let recommended = s
+        .store
+        .recommend_locks(&p.id, mine.as_deref(), &nodes)
+        .await?;
     Ok(Json(json!({
         "decision": d["decision"].as_str().unwrap_or("proceed"), "overlaps": overlaps,
-        "detail": d,
+        "detail": d, "recommended_locks": recommended,
     })))
 }
 

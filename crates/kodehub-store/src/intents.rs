@@ -8,8 +8,9 @@
 //!   (survivor) one; they complete together and count once for retries, priority and caps;
 //! - 0 < overlap < threshold → **sequence**: the newer item is re-queued behind the older;
 //! - either side asks for a **shared end state** → a negotiation record where both agree on the
-//!   end state of the shared nodes before working; after `negotiation_rounds` without agreement
-//!   an architect agent decides.
+//!   end state of the shared nodes before working; after `negotiation_rounds` (two at most,
+//!   build spec H-13) without agreement the default applies: the higher-priority work item
+//!   goes first. No agent and no model decides.
 //!
 //! Every decision is an `agent_chats` thread (`kind: negotiation`) whose messages refer to both
 //! work items; the intent itself is the work item's `intent` plus `intends_changes` edges.
@@ -19,7 +20,7 @@ use std::collections::BTreeSet;
 use kodehub_core::model::now_iso;
 use serde_json::{json, Value};
 
-use crate::queue::{NewWorkItem, PRIORITY_HIGH, WORK_ITEMS};
+use crate::queue::WORK_ITEMS;
 use crate::{Result, Store, StoreError};
 
 pub fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
@@ -38,6 +39,7 @@ impl Store {
             write_lock: self.write_lock.clone(),
             trees: self.trees.clone(),
             objects: self.objects.clone(),
+            decisions: self.decisions.clone(),
         }
     }
 
@@ -332,7 +334,8 @@ impl Store {
 
     /// One negotiation round: a party proposes an end state for the shared nodes (or agrees to
     /// the other's). Agreement when both sides' latest proposals match or one accepts the other;
-    /// after the round limit an architect work item decides (spec §10.3).
+    /// after the round limit (two at most) the default applies: sequence by queue priority
+    /// (build spec H-13, which replaces the architect of v0.1 §10.3).
     pub async fn negotiate(
         &self,
         project: &str,
@@ -388,11 +391,13 @@ impl Store {
             Some(p) => accept || p == proposal,
             None => false,
         };
+        // bounded to two rounds (H-13); a round is one proposal from each side
         let limit = self
             .setting(project, "negotiation_rounds")
             .await?
             .as_u64()
-            .unwrap_or(3) as usize;
+            .unwrap_or(crate::negotiation::MAX_ROUNDS)
+            .clamp(1, crate::negotiation::MAX_ROUNDS) as usize;
         let mut patch = json!({"rounds": rounds.len()});
         if agreed {
             patch["state"] = json!("agreed");
@@ -402,20 +407,34 @@ impl Store {
                 proposal.clone()
             };
         } else if rounds.len() >= limit * 2 {
-            let arch = self
-                .enqueue(&NewWorkItem {
-                    project: project.into(),
-                    agent_type: "architect".into(),
-                    kind: "resolve_deadlock".into(),
-                    priority: PRIORITY_HIGH,
-                    task: json!({"negotiation": negotiation, "items": items, "shared_nodes": n["shared_nodes"],
-                                 "rounds": rounds.iter().map(|r| json!({"by": r["by"], "proposal": r["data"]["proposal"], "accept": r["data"]["accept"]})).collect::<Vec<_>>(),
-                                 "note": "agents could not agree; decide the end state using the merged requirements and the philosophy document"}),
-                    ..Default::default()
-                })
-                .await?;
-            patch["state"] = json!("deadlocked");
-            patch["architect"] = arch["_key"].clone();
+            // no agreement: the default applies, with no model and no agent. Sequence by
+            // queue priority: the higher-priority item goes first and the other makes its
+            // change on top of the finished work (the older item on a tie)
+            let mut first = items.first().cloned().unwrap_or_default();
+            let mut then = items.get(1).cloned().unwrap_or_default();
+            let prio = |w: &Value| w["priority"].as_i64().unwrap_or(0);
+            if !then.is_empty() {
+                let (wf, wt) = (self.work_item(&first).await?, self.work_item(&then).await?);
+                if prio(&wt) > prio(&wf) {
+                    std::mem::swap(&mut first, &mut then);
+                }
+                self.sequence_item(&first, &then, crate::key_of(negotiation))
+                    .await?;
+            }
+            patch["state"] = json!("decided");
+            patch["decision"] = json!("sequenced");
+            patch["decided_by"] = json!("default");
+            patch["effects"] = json!({"sequenced": {"first": first, "then": then}});
+            ps.chat_message(
+                &chat_id,
+                "orchestrator",
+                &format!(
+                    "no agreement after {limit} round(s): {first} has the higher priority and goes first, {then} follows on the finished work"
+                ),
+                json!({"decided_by": "default", "first": first, "then": then}),
+                &[],
+            )
+            .await?;
         }
         ps.db
             .patch("agent_chats", crate::key_of(negotiation), &patch, None)

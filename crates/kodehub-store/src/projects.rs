@@ -306,6 +306,23 @@ impl Store {
             ));
         }
         schema::drop_project_data(&self.db, id).await?;
+        // The queue, the triggers, the notifications and the locks are shared collections, so
+        // the project's rows in them go here. A project made later with the same id must not
+        // inherit the work of the one deleted (the audit log and the usage records stay: they
+        // are history).
+        for c in [
+            crate::queue::WORK_ITEMS,
+            crate::schedules::TRIGGERS,
+            crate::governance::NOTIFICATIONS,
+            crate::workflow::LOCKS,
+        ] {
+            self.db
+                .aql_raw(
+                    "FOR d IN @@c FILTER d.project == @p REMOVE d IN @@c",
+                    json!({"@c": c, "p": id}),
+                )
+                .await?;
+        }
         self.leave_hub(&format!("{PROJECTS}/{id}")).await?;
         self.db
             .db_raw(

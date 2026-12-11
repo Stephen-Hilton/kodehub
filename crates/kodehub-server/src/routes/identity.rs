@@ -552,6 +552,10 @@ pub struct NewAgent {
     pub name: String,
     #[serde(default)]
     pub org: Option<String>,
+    /// A worker or CI identity: it takes build and test work and reports formal results
+    /// (build spec O-4, O-8).
+    #[serde(default)]
+    pub worker: bool,
 }
 
 pub async fn create_agent_user(
@@ -560,11 +564,33 @@ pub async fn create_agent_user(
     Json(b): Json<NewAgent>,
 ) -> ApiResult<Value> {
     human(&p)?;
-    Ok(Json(
-        s.store
-            .create_agent_user(&p, &b.name, b.org.as_deref())
-            .await?,
-    ))
+    let mut created = s
+        .store
+        .create_agent_user(&p, &b.name, b.org.as_deref())
+        .await?;
+    if b.worker {
+        let key = created["key"].as_str().unwrap_or_default().to_string();
+        let acts_for = created["acts_for"].clone();
+        created = s.store.set_agent_worker(&p, &key, true).await?;
+        created["acts_for"] = acts_for;
+    }
+    Ok(Json(created))
+}
+
+#[derive(Deserialize)]
+pub struct WorkerFlag {
+    pub worker: bool,
+}
+
+/// Make an agent user a worker (or stop it being one).
+pub async fn set_worker(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(key): Path<String>,
+    Json(b): Json<WorkerFlag>,
+) -> ApiResult<Value> {
+    human(&p)?;
+    Ok(Json(s.store.set_agent_worker(&p, &key, b.worker).await?))
 }
 
 #[derive(Deserialize)]
@@ -676,8 +702,8 @@ pub async fn scope_settings(
     if !s.store.can_view_scope(&p, &scope).await? {
         return Err(forbid(format!("you may not view settings at {scope}")));
     }
-    let stored = s.store.scope_settings(&scope).await?;
-    let resolved = match kodehub_store::settings::parse_scope(&scope)? {
+    let mut stored = s.store.scope_settings(&scope).await?;
+    let mut resolved = match kodehub_store::settings::parse_scope(&scope)? {
         ("project", id) => s.store.resolve_settings(id, Some(&p)).await?,
         ("app", _) => s.store.resolve_chain(&["app".into()]).await?,
         _ => {
@@ -686,6 +712,13 @@ pub async fn scope_settings(
                 .await?
         }
     };
+    // the backup destination's secret is sealed at rest; not even its ciphertext is shown
+    if let Some(v) = stored.get_mut("backup_destination") {
+        *v = kodehub_store::hubdump::public_destination(v);
+    }
+    if let Some(v) = resolved.get_mut("backup_destination") {
+        v["value"] = kodehub_store::hubdump::public_destination(&v["value"]);
+    }
     Ok(Json(json!({
         "scope": scope, "stored": stored, "resolved": resolved,
         "can_edit": s.store.can_manage_scope(&p, &scope).await?,

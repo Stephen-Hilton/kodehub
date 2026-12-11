@@ -28,19 +28,22 @@ These run all the time. `kubectl apply -f deploy/k8s/core/` creates them (in the
 | `seaweedfs` | `chrislusf/seaweedfs:3.97` (stock) | The object store in the cluster (S3). Only `core-storage` talks to it. | Inside the cluster only |
 | `core-web` | `kodehub/core-web:dev` | The web application, as static files. | Through the gateway |
 | `core-scheduler` | `kodehub/core-scheduler:dev` | Timers and triggers: it puts work that is due on the queue. Two replicas. | Nothing calls it |
+| `core-worker` | `kodehub/core-worker:dev` | The worker: it takes build and test work from the hub through the gateway, runs each step in a short-lived Job, and hands artifacts and results back through the API. It holds no database or object-store credential. | Its own Jobs only (ClusterIP, port 9100: the scratch space) |
 
 The stock images (ArangoDB, SeaweedFS) keep their own names; they carry the layer label.
 `core-scheduler` is a sixth Kodehub workload next to the five A7 names: it existed before the
 core was named and was kept as it is (D-092).
+`core-worker` is the seventh: the worker as its own service (build spec C-23, O-4; D-108).
 
 ## Started when there is work
 
-The orchestrator starts these as Kubernetes Jobs. A job is named after its image family and
-its role, and carries `kodehub/layer` and `kodehub/role`.
+These run as Kubernetes Jobs. `core-worker` starts the `build` and `test` Jobs of a test run;
+the orchestrator starts the others (Git import and export, transcription, agents). A job is
+named after its image family and its role, and carries `kodehub/layer` and `kodehub/role`.
 
 | Image | Role (`kodehub/role`) | Built from |
 | --- | --- | --- |
-| `kodehub/core-worker:dev` | The base of every worker: Python and the `kodehub-worker` program, which is told its role when it starts (`build`, `test`, `import`, `export`, `transcribe`, `agent`). Not run on its own. | `core.Dockerfile`, target `core-worker` |
+| `kodehub/core-worker:dev` | The base of every worker: Python and the `kodehub-worker` program, which is told its role when it starts (`build`, `test`, `import`, `export`, `transcribe`, `agent`, or `serve` for the `core-worker` service). | `core.Dockerfile`, target `core-worker` |
 | `kodehub/core-worker-build:dev` | `build`, `import`, `export`: the base plus the Rust and Python toolchains. | `core.Dockerfile`, target `core-worker-build` |
 | `kodehub/core-worker-rust:dev` | `test`, for the `rust` test type. | `core-worker-rust.Dockerfile` |
 | `kodehub/core-worker-python:dev` | `test`, for the `python` test type. | `core-worker-python.Dockerfile` |
@@ -95,6 +98,59 @@ are kept in the object store; the graph keeps the hash, the size and the locatio
 read of a version gives the body back unchanged (the list of proposals and backups keep the
 stored form; see D-094). A body that cannot be fetched, or does not match its hash, fails the
 read.
+
+## The worker
+
+`core-worker` runs `kodehub-worker serve`. All it is given is the hub's address
+(`KODEHUB_HUB_URL`, the gateway) and its own token (`KODEHUB_WORKER_TOKEN`, the key
+`worker-token` of `kodehub-secrets`, which the gateway holds too). It refuses to start when it
+finds a database or object-store variable in its environment. The gateway treats that token as
+the installation's own worker, `internal/core-worker`, which may call the worker routes
+(`/api/worker/…`, `POST /api/test-results`) and nothing else.
+
+For each test run it claims, the worker builds each test bundle in a `build` Job, or fetches
+it from the hub by its closure hash when it was built before; uploads what it built; runs the
+tests in `test` Jobs; and reports the results. The Jobs read and write the worker's scratch
+space (port 9100, a token made anew each time the worker starts, given to each Job in its own
+short-lived Secret); they are never given the hub's storage address or token, and never a
+model credential. Every result and artifact records the worker, the platform and the closure
+hash.
+
+The orchestrator has `KODEHUB_BUILDS=worker`, so it leaves test runs to the worker. Without
+that variable (`make dev`, the tests) the hub runs them itself.
+
+A worker outside the cluster is the same program: make an agent user on the External agents
+node of the Configuration graph, tick **Worker**, give it a token, and start
+
+```sh
+KODEHUB_HUB_URL=https://hub.example.com KODEHUB_WORKER_TOKEN=… kodehub-worker serve
+```
+
+### Platforms
+
+Every test result carries the platform it ran on, and a release target passes only with a
+passing result from its own platform. A release whose targets are linux and macos is complete
+only after a passing result from each.
+
+- This cluster (Kind) runs Linux containers only. `core-worker` here is a Linux worker.
+- Windows tests need a Windows node in the cluster, with a worker on it.
+- macOS results are reported from outside: a worker or a CI job on a Mac posts them with its
+  token (`POST /api/test-results` with `platform` and the results).
+
+A project can name a **required worker** (External agents node). A release is then deployed
+beyond the lowest environment only when every test in it has a passing result reported by
+that worker.
+
+## Backup and restore
+
+`kodehub backup --to <folder | s3://bucket/prefix> --user <admin>` writes the whole database
+and the object store; `kodehub restore --from … --user <admin>` loads a backup into an empty
+hub and refuses one that is not empty. The password is read from `KODEHUB_PASSWORD` or
+standard input; S3 keys from `KODEHUB_BACKUP_S3_ACCESS_KEY` and `KODEHUB_BACKUP_S3_SECRET_KEY`
+(endpoint: `--s3-endpoint`). The hub can also write the same backup on its backup schedule:
+choose where on the Backups node of the Configuration graph (a folder on the hub or an
+S3-compatible store). Stored credentials stay encrypted in a backup with the hub's
+`KODEHUB_SECRET_KEY`; a restored hub needs the same key to use them.
 
 ## The secret between the gateway and the orchestrator
 

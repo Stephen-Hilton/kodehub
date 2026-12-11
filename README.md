@@ -54,7 +54,9 @@ crates/
   kodehub-scheduler  thin scheduler container (timers and triggers)
   kodehub-storage    storage service: S3-style objects on its own disk, SeaweedFS or your S3
                      bucket (chosen in settings while it runs), project backups
-  kodehub-worker     deterministic containers: build, test, git import/export, transcribe, agent
+  kodehub-worker     deterministic containers: build, test, git import/export, transcribe, agent;
+                     and `kodehub-worker serve`, the worker service that takes build and test
+                     work through the API (no database or storage credential)
   kodehub-cli        `kodehub` CLI and `kodehub mcp` (stdio MCP over the same API)
 app/                 React + TypeScript + Cytoscape UI, Tauri v2 desktop shell
 deploy/              Kind cluster, Kubernetes manifests by layer (core, hosted), images;
@@ -152,6 +154,14 @@ v0.1 acceptance tests: `kodehub-store/tests/s2_identity.rs`, `s6_queue.rs`;
 `s7_containers.rs`, `s8_agents.rs`, `s8_agent_containers.rs`, `s9_git.rs`, `s11_oauth_mcp.rs`;
 `kodehub-storage/tests/s5_storage.rs`, `s5_seaweedfs.rs`; `kodehub-scheduler/tests/s6_scheduler.rs`;
 `kodehub-runner/tests/s7_bundles.rs`; `app/e2e/demo.spec.ts`, `app/e2e/v01.spec.ts`.
+
+Build spec step S7 (the worker as its own service, platforms on results, the required worker,
+whole-hub backup and restore, rollback, agent guardrails, the decision model, negotiation):
+`kodehub-server/tests/s7_worker.rs`, `s7_hub_api.rs`; `kodehub-store/tests/s7_backup.rs`,
+`s7_guardrails.rs`; `app/e2e/s7_ops.spec.ts`. The CLI: `kodehub backup --to`, `kodehub restore
+--from`, `kodehub negotiate open|list|show|accept|choose`. Platforms: Kind runs Linux
+containers only, Windows tests need a Windows node, macOS results are reported from outside
+(`deploy/README.md`, "The worker").
 
 Build spec Part B (releases: labels and ordering, saved defaults, root hash, build targets,
 migration, the retired-terms check): `kodehub-core/src/semver.rs`,

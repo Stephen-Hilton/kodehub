@@ -3,6 +3,7 @@
 //! writes the graph; the orchestrator records results.
 
 pub mod git;
+pub mod serve;
 
 use anyhow::{Context, Result};
 use kodehub_core::model::Language;

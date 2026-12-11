@@ -80,6 +80,7 @@ node remote_agents remote_agent global hub:remote_agents | An external AI client
   last_seen_at time sys
   rate_limit integer inh | Its hub chain, then the cluster. Requests per minute.
   service_account text opt + | The Kubernetes service account a CLI inside the cluster signs in as (system:serviceaccount:<namespace>:<name>), when it has one (C-25).
+  worker boolean fill =false + | True for a worker or CI identity: it may take build and test work and report formal results (O-8). Never set on a coding agent.
   display_name text fill copy(username) +
   kind enum(agent) fill ="agent" +
   is_admin boolean fill =false +
@@ -140,6 +141,8 @@ node work_items work_item global hub:work_queue | One unit of queued work. Globa
   next_level_item text sys + | The follow-up item that asks for the next level of testing of what this item changed (H-15).
   submitted_by text sys + | The agent session that handed the work in.
   agent_test_reports list sys + | Test results the agent reported. Not formal: the hub's own runs decide acceptance.
+  worker_plan any sys + | What a worker was handed when it claimed a test run: the bundles (by closure hash) and their tests (O-4).
+  rolled_back any sys + | Set when the accepted work was rolled back: by whom, when, and the rollback record (H-19).
   updated_at time sys +
   created_at time sys +
   created_by ref sys +
@@ -233,6 +236,14 @@ node agent_chats agent_chat project | A conversation thread between agents, or b
   survivor text sys +
   architect text sys +
   rounds integer sys +
+  node text sys + | The node a lock negotiation is about (H-11).
+  parties document sys + | The two sides of a lock negotiation: a is the holder, b the agent that asked; each with session, agent, work item and priority.
+  wanted document sys + | The outcome each side asked for in the current round.
+  recommended text sys + | The outcome the decision model picked (H-13).
+  outcome text sys + | The outcome that applies: a_absorbs_b, b_absorbs_a, independent_then_merge, a_then_b or b_then_a (H-12).
+  decided_by text sys + | agreement, or default (two rounds passed: the higher priority goes first).
+  effects any sys + | What the outcome changed: locks handed over, items sequenced or absorbed, the merge item.
+  end_state any sys +
 
 node agent_chat_msgs agent_chat_msg project immutable | One message in a thread. Immutable.
   text text req
@@ -438,10 +449,12 @@ node builds build project immutable | A build artifact, keyed by closure hash. B
   duration_ms integer sys +
   tests integer sys +
   toolchain text sys +
+  worker text sys + | The authenticated identity of the worker that built it (O-8).
+  worker_name text sys +
 
 node test_logs test_log project immutable | One test execution or ad-hoc run, and its result.
   kind enum(test,run) req
-  platform text opt | The operating system the test ran on. Required when the component has build targets.
+  platform text opt | The operating system the test ran on. Always set on a test result: the platform of the worker that ran it, or the one an outside worker reported.
   status text sys | pass, fail or error (A10.2 lists passed, failed, error).
   output text sys
   duration_ms number sys
@@ -470,6 +483,9 @@ node test_logs test_log project immutable | One test execution or ad-hoc run, an
   build_ms number sys +
   exec_ms number sys +
   environment text sys +
+  worker text sys + | The authenticated identity that ran the test and reported it: a worker, a CI token or the hub's own runner (O-8).
+  worker_name text sys +
+  external boolean sys + | True when the result was reported from outside a work item the hub handed out (a customer's CI, a Mac).
 
 node container_images container_image project | An image used to test, build or deploy.
   name text req | For example test_rust.
@@ -558,6 +574,8 @@ node sessions session system | A signed-in browser session.
 node tokens token system | A personal, internal or agent-session access token, stored as a hash.
 node agent_sessions agent_session system | One agent process wrapped by the Kodehub CLI: its heartbeat and lease (H-10).
 node locks lock system | A lease on an identity node, held by an agent session (H-8).
+node agent_guard agent_guard system | The guardrail counters of one agent: calls and writes per minute, failed test rounds, and a suspension (H-23).
+node rollbacks rollback system | One rollback of an agent's work: what was put back, what was flagged for retest, what was reverted with it (H-19, H-20).
 node oauth_clients oauth_client system | A registered OAuth client of the remote MCP endpoint.
 node oauth_codes oauth_code system | A one-time OAuth authorization code.
 node usage usage_record system | Token metering for one model call.

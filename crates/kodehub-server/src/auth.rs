@@ -54,7 +54,59 @@ const UNSCOPED: &[&str] = &[
     "/api/global/",
     // the object store belongs to the installation (A7)
     "/api/object-store",
+    // a worker serves every project it may write; each call names its work item (O-4)
+    "/api/worker/",
+    // backup and restore are about the whole hub (H-30)
+    "/api/hub/",
 ];
+
+/// Calls only a worker identity may make (build spec O-4, O-8): taking build and test work,
+/// moving artifacts, and reporting formal test results. A worker is the installation's own
+/// `core-worker` or a remote agent flagged `worker` (a customer's worker or CI token).
+pub fn worker_only(path: &str) -> bool {
+    path.starts_with("/api/worker/") || path == "/api/test-results"
+}
+
+/// The token of the installation's own worker (`KODEHUB_WORKER_TOKEN`): a secret the hub and
+/// its `core-worker` share, set by the deployment. It opens the worker routes and nothing
+/// else. Unset (or shorter than 32 characters) = there is no built-in worker.
+fn core_worker_token() -> Option<String> {
+    std::env::var("KODEHUB_WORKER_TOKEN")
+        .ok()
+        .filter(|t| t.len() >= 32)
+}
+
+/// True when the call counts as a write for an agent's quota and for a suspension: anything
+/// that is not a read. The heartbeat that keeps a session alive is not a write.
+fn counts_as_write(method: &Method, path: &str) -> bool {
+    method != Method::GET
+        && !matches!(
+            path,
+            "/api/query" | "/api/traverse" | "/api/releases/bisect" | "/api/documents/render"
+        )
+        && !path.ends_with("/heartbeat")
+        && !path.ends_with("/signal")
+}
+
+fn guard_refusal(r: kodehub_store::guardrails::Refusal) -> Response {
+    let status = if r.kind == "agent_suspended" {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::TOO_MANY_REQUESTS
+    };
+    let mut resp = (
+        status,
+        axum::Json(json!({"error": r.message, "kind": r.kind, "retry_after": r.retry_after})),
+    )
+        .into_response();
+    if r.retry_after > 0 {
+        if let Ok(v) = HeaderValue::from_str(&r.retry_after.to_string()) {
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, v);
+        }
+    }
+    resp
+}
 
 /// The only writes a remote agent may make (D-061): add work items, edit requirements and use
 /// cases, start tests and runs, talk to the agents. Never code, builds, releases or deploys.
@@ -128,6 +180,11 @@ async fn review_service_token(token: &str) -> Option<String> {
 /// does not make a caller trusted: the cluster verifies the token, and the account must be
 /// bound to an agent user.
 pub async fn authenticate(store: &Store, token: &str) -> Option<Principal> {
+    if let Some(w) = core_worker_token() {
+        if crate::constant_eq(token.as_bytes(), w.as_bytes()) {
+            return Some(kodehub_store::workers::core_worker_principal());
+        }
+    }
     if token.starts_with("kh") {
         return store.authenticate(token).await.ok();
     }
@@ -289,9 +346,35 @@ pub async fn check(
     if wrapped_only(method, path) && principal.session.is_none() {
         return refuse(crate::ApiError::wrap_required().into_response());
     }
+    // worker routes are for worker identities, and the installation's worker calls nothing
+    // else (O-4, O-8)
+    let worker_call = worker_only(path);
+    if worker_call {
+        match store.worker_identity(&principal).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return refuse(
+                    crate::ApiError {
+                        status: StatusCode::FORBIDDEN,
+                        kind: "worker_required",
+                        message: "build and test work is taken, and formal test results are \
+                                  reported, only by a worker: the installation's own worker, or \
+                                  an agent user marked as a worker, with its own token"
+                            .into(),
+                    }
+                    .into_response(),
+                )
+            }
+            Err(e) => return refuse(crate::ApiError::from(e).into_response()),
+        }
+    } else if kodehub_store::workers::is_core_worker(&principal) {
+        return refuse(forbidden(
+            "the installation's worker takes build and test work; it calls nothing else",
+        ));
+    }
     // an agent session writes what a remote agent writes, whoever opened it
     let limited = principal.is_remote_agent() || principal.session.is_some();
-    if limited && method != Method::GET && !remote_agent_may_write(path) {
+    if limited && method != Method::GET && !worker_call && !remote_agent_may_write(path) {
         return refuse(forbidden(
             "remote agents add work items, edit requirements and start tests; \
              code, builds and deployments are changed only by Kodehub's internal agents",
@@ -335,6 +418,23 @@ pub async fn check(
             id: id.clone(),
             permission: perm,
         });
+    }
+    // rate limit, write quota and suspension of an agent (H-23). Counted in the database, so
+    // the gateway and every replica see the same numbers. A worker's own routes are not
+    // counted: polling for work is its job.
+    if !worker_call {
+        if let Some(agent) = Store::guarded_agent(&principal) {
+            let write = counts_as_write(method, path);
+            match store
+                .guard_call(project.as_ref().map(|p| p.id.as_str()), &agent, write)
+                .await
+            {
+                Ok(Some(r)) => return refuse(guard_refusal(r)),
+                Ok(None) => {}
+                // the guardrail must not take the hub down with it
+                Err(e) => tracing::warn!("guardrails: {agent} not counted: {e}"),
+            }
+        }
     }
     Gate::Allowed(Box::new(Verdict { principal, project }))
 }
@@ -486,5 +586,17 @@ mod tests {
         );
         assert!(!wrapped_only(&Method::POST, "/api/workflow/intent"));
         assert!(!wrapped_only(&Method::POST, "/api/requirements"));
+        // worker routes, and what counts against an agent's write quota
+        assert!(worker_only("/api/worker/claim"));
+        assert!(worker_only("/api/test-results"));
+        assert!(!worker_only("/api/tests/results"));
+        assert!(!worker_only("/api/workflow/claim"));
+        assert!(counts_as_write(&Method::POST, "/api/workflow/submit"));
+        assert!(!counts_as_write(&Method::GET, "/api/symbols"));
+        assert!(!counts_as_write(&Method::POST, "/api/query"));
+        assert!(!counts_as_write(
+            &Method::POST,
+            "/api/agent-sessions/abc/heartbeat"
+        ));
     }
 }

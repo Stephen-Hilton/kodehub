@@ -146,13 +146,73 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
   },
   {
     key: "negotiation_rounds",
-    label: "Negotiation rounds before an architect agent decides",
+    label: "Negotiation rounds before the higher-priority work item goes first",
+    kind: "number",
+    integer: true,
+    max: 2,
+    advanced: true,
+    help: [
+      "When an agent needs code another agent has locked, the two negotiate who changes what: one waits for the other, they split the work, one work item absorbs the other, or both work separately and merge. After this many rounds without agreement the work item with the higher priority goes first. Default: 2, which is also the most.",
+      "Lower it to settle conflicts sooner; 0 settles every conflict by priority at once. No model is asked: a fixed set of rules picks the outcome.",
+    ],
+  },
+  {
+    key: "rollback_mode",
+    label: "When an agent's work is rolled back",
+    kind: "select",
+    advanced: true,
+    options: [
+      { value: "flag", label: "Keep later changes, flag and retest them" },
+      { value: "revert", label: "Put later changes back too" },
+    ],
+    help: [
+      "What happens to changes that were built on an agent's work when that work is rolled back. Default: keep them, flag each one and queue its tests again, so nothing else is lost and the tests say what still holds.",
+      "Put later changes back too returns every node that depends on the rolled-back work to the version it had before. Choose it when a wrong change must leave no trace downstream. Either way the rollback is written to the audit log and shown on the time slider.",
+    ],
+  },
+  {
+    key: "agent_rate_limit",
+    label: "Calls one agent may make per minute",
     kind: "number",
     integer: true,
     advanced: true,
     help: [
-      "When two work items want to change the same code, their agents negotiate who changes what. After this many rounds without agreement, an architect agent decides for them. Default: 3.",
-      "Lower it to settle conflicts sooner (the architect decides more often); raise it to give the agents more tries. 0 sends every conflict straight to the architect.",
+      "The most calls a single agent may make to the hub in one minute. A call over the limit is refused, and the refusal says when to try again. Default: 600. 0 means no limit.",
+      "Lower it to contain an agent that loops; raise it when a busy agent is refused during normal work. Workers that build and test are not counted.",
+    ],
+  },
+  {
+    key: "agent_write_quota",
+    label: "Writes one agent may make per hour",
+    kind: "number",
+    integer: true,
+    advanced: true,
+    help: [
+      "The most changes a single agent may write to the graph in one hour. A write over the quota is refused until the hour has passed; reading still works. Default: 2000. 0 means no quota.",
+      "Lower it to limit how much one agent can change before a person looks; raise it for large imports done by an agent.",
+    ],
+  },
+  {
+    key: "circuit_breaker_failures",
+    label: "Failed test rounds before an agent is suspended",
+    kind: "number",
+    integer: true,
+    advanced: true,
+    help: [
+      "When an agent's changes fail their tests this many times inside the window below, the agent is suspended and its recent changes are rolled back. A person resumes it on the External agents node. Default: 3. 0 never suspends.",
+      "Lower it to stop a misbehaving agent sooner; raise it when agents are suspended for ordinary trial and error. No model is asked: the count alone decides.",
+    ],
+  },
+  {
+    key: "circuit_breaker_window_minutes",
+    label: "Window for counting failed test rounds (minutes)",
+    kind: "number",
+    integer: true,
+    max: 10080,
+    advanced: true,
+    help: [
+      "The length of time in which an agent's failed test rounds are counted towards its suspension. Failures older than this no longer count. Default: 60 minutes; at least 1, at most 10080 (one week).",
+      "Shorten it so only a burst of failures suspends an agent; lengthen it to catch an agent that fails slowly but steadily.",
     ],
   },
   {
@@ -196,6 +256,8 @@ export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
   agent_caps: "each agent type node (At most this many at once)",
   test_cadence: "the Test schedule node (rows of level and interval)",
   db_backup_hours: "the Backups node",
+  backup_destination: "the Backups node (Where whole-hub backups go)",
+  required_worker: "the External agents node (Required worker)",
   environments: "the environment nodes beside the releases",
 };
 

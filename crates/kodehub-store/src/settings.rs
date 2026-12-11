@@ -92,9 +92,51 @@ pub fn registry() -> Vec<SettingDef> {
         },
         SettingDef {
             key: "negotiation_rounds",
+            default: || json!(2),
+            per_actor: false,
+            description: "Negotiation rounds before the default applies: the higher-priority work item goes first (1 or 2).",
+        },
+        SettingDef {
+            key: "rollback_mode",
+            default: || json!("flag"),
+            per_actor: false,
+            description: "What a rollback of an agent's work does with the changes that depend on it: flag (keep them, flag and retest) or revert (put them back too).",
+        },
+        SettingDef {
+            key: "agent_rate_limit",
+            default: || json!(600),
+            per_actor: false,
+            description: "Calls one agent may make per minute (0 = no limit).",
+        },
+        SettingDef {
+            key: "agent_write_quota",
+            default: || json!(2000),
+            per_actor: false,
+            description: "Writes one agent may make per hour (0 = no limit).",
+        },
+        SettingDef {
+            key: "circuit_breaker_failures",
             default: || json!(3),
             per_actor: false,
-            description: "Negotiation rounds before an architect agent decides.",
+            description: "Failed test rounds of an agent's changes, inside the window, at which the agent is suspended and its recent changes rolled back (0 = never).",
+        },
+        SettingDef {
+            key: "circuit_breaker_window_minutes",
+            default: || json!(60),
+            per_actor: false,
+            description: "The window, in minutes, in which the circuit breaker counts an agent's failed test rounds.",
+        },
+        SettingDef {
+            key: "required_worker",
+            default: || json!(""),
+            per_actor: false,
+            description: "A designated worker or CI identity (its name, or remote_agents/<key>): a release is promoted only when every test in it has a passing result from that worker (empty = any).",
+        },
+        SettingDef {
+            key: "backup_destination",
+            default: || json!({"kind": "storage"}),
+            per_actor: false,
+            description: "Where scheduled backups go (app scope only): {kind: storage} keeps each project's graph in the object store; {kind: folder, path} or {kind: s3, endpoint, bucket, prefix, region, access_key, secret_key} takes a dump of the whole hub.",
         },
         SettingDef {
             key: "parent_ready_requires_children",
@@ -367,6 +409,12 @@ impl Store {
                 "open_registration is an app-level setting".into(),
             ));
         }
+        // a dump of the whole hub holds every project: only the system admin says where it goes
+        if key == "backup_destination" && (scope != "app" || !by.is_admin) {
+            return Err(StoreError::Invalid(
+                "backup_destination is an app-level setting, changed by the system admin".into(),
+            ));
+        }
         if def.per_actor && (scope.starts_with("org:") || scope.starts_with("project:")) {
             return Err(StoreError::Invalid(format!(
                 "`{key}` is a per-user setting (set it at app or user scope)"
@@ -376,6 +424,12 @@ impl Store {
         match value {
             Some(v) => {
                 validate_value(key, &v)?;
+                // a secret never rests in the graph in plain text
+                let v = if key == "backup_destination" {
+                    crate::hubdump::seal_destination(v)?
+                } else {
+                    v
+                };
                 self.db
                     .db_raw(
                         Method::POST,
@@ -446,8 +500,27 @@ pub fn human_of(p: &Principal) -> String {
 fn validate_value(key: &str, v: &Value) -> Result<()> {
     let bad = |m: &str| Err(StoreError::Invalid(format!("{key}: {m}")));
     match key {
+        "negotiation_rounds" => match v.as_i64() {
+            Some(1 | 2) => Ok(()),
+            _ => bad("must be 1 or 2: negotiation is bounded to two rounds"),
+        },
+        "rollback_mode" => match v.as_str() {
+            Some("flag" | "revert") => Ok(()),
+            _ => bad("must be flag or revert"),
+        },
+        "circuit_breaker_window_minutes" => match v.as_i64() {
+            Some(n) if (1..=10080).contains(&n) => Ok(()),
+            _ => bad("must be a whole number of minutes from 1 to 10080"),
+        },
+        "required_worker" => match v.as_str() {
+            Some(_) => Ok(()),
+            None => bad("must be a worker's name or id (empty for none)"),
+        },
+        "backup_destination" => crate::hubdump::check_destination(v),
         "retry_limit"
-        | "negotiation_rounds"
+        | "agent_rate_limit"
+        | "agent_write_quota"
+        | "circuit_breaker_failures"
         | "lease_secs"
         | "test_levels_up"
         | "session_ttl_hours"

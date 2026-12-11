@@ -55,6 +55,23 @@ tests in `kodehub-server/tests/s5_gateway.rs`, `s5_object_store.rs`,
 `app/e2e/object-store.spec.ts`, and the server's whole integration suite once more through the
 gateway with `make test-gateway`).
 
+**Build spec step S7 (the local worker, backup and restore, platforms on results)** is built:
+`core-worker` is its own service that takes build and test work through the API with no
+database or storage credential, and does the test runs in the Kind cluster; every test result
+and artifact records its platform, the worker that made it and the closure hash; a release
+target passes only with a result from its own platform, results can be reported from outside,
+and a project can require one worker before promotion; `kodehub backup` and `kodehub restore`
+dump and load the whole database and object store (a folder or an S3-compatible store), and
+the backup schedule writes the same dump where the Backups node says; an agent's accepted work
+can be rolled back, with dependants flagged and retested or put back too; agents have a rate
+limit, a write quota and a circuit breaker; one decision-model interface with a rules backend
+sits behind queue priority, lock recommendation, negotiation outcome and anomaly score; and a
+blocked agent negotiates with the holder over five outcomes, settled by priority after two
+rounds, with no model involved (D-105 to D-115; tests in `kodehub-server/tests/s7_worker.rs`,
+`s7_hub_api.rs`, `kodehub-store/tests/s7_backup.rs`, `s7_guardrails.rs`,
+`app/e2e/s7_ops.spec.ts`, and the cluster smoke test). Limits: Kind runs Linux containers
+only; Windows tests need a Windows node; macOS results are reported from outside.
+
 *Project page speed (C6.4), measured by `app/e2e/docs.spec.ts` on 2026-12-11:* time from the
 start of navigation to the project document being rendered, five loads in Chromium against the
 Vite development server and a local hub on this machine: **204, 178, 179, 182, 199 ms (median 182 ms, slowest 204

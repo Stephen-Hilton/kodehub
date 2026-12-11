@@ -275,6 +275,11 @@ impl Store {
                 )));
             }
         }
+        // promotion (any environment above the lowest) waits for the results of the
+        // project's required worker, when it names one (build spec O-8)
+        if def.order > 0 {
+            self.check_required_worker(&pv).await?;
+        }
         let env_id = self.db.pid("environments", env)?;
         let targets = self.targets_of(&pv).await?;
         let mut deployers = Vec::new();

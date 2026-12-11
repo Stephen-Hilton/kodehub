@@ -5,6 +5,7 @@
 pub mod backend;
 pub mod backup;
 pub mod client;
+pub mod dump;
 pub mod server;
 
 pub use backend::{LocalBackend, ObjectInfo, Upstream, UpstreamAuth};

@@ -231,6 +231,8 @@ pub fn public_user(u: &Value) -> Value {
         "display_name": u["display_name"], "is_admin": u["is_admin"] == true,
         "disabled": u["disabled"] == true, "created_at": u["created_at"],
         "default_project": u["default_project"],
+        // a worker or CI identity: it takes build and test work and reports results (O-8)
+        "worker": u["worker"] == true,
     })
 }
 
@@ -547,6 +549,25 @@ impl Store {
         let mut out = public_user(&created);
         out["acts_for"] = json!(acts_for);
         Ok(out)
+    }
+
+    /// Make an agent user a worker (or stop it being one): a worker takes build and test
+    /// work and reports formal results, on its own token (build spec O-4, O-8).
+    pub async fn set_agent_worker(
+        &self,
+        by: &Principal,
+        agent: &str,
+        worker: bool,
+    ) -> Result<Value> {
+        if !self.controls_agent(by, agent).await? {
+            return Err(StoreError::Invalid(format!(
+                "you do not manage agent `{agent}`"
+            )));
+        }
+        let u = self
+            .g_patch(REMOTE_AGENTS, agent, &json!({"worker": worker}))
+            .await?;
+        Ok(public_user(&u))
     }
 
     async fn acts_for_of(&self, agent: &str) -> Result<Option<String>> {

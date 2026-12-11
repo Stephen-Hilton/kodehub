@@ -37,6 +37,9 @@ spec:
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: arango-password } }
             - name: KODEHUB_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: gateway-secret } }
+            # the installation's own worker signs in with this; it opens the worker routes only
+            - name: KODEHUB_WORKER_TOKEN
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: worker-token } }
             - { name: KODEHUB_ORCHESTRATOR_URL, value: "http://core-orchestrator:7878" }
             - { name: KODEHUB_WEB_URL, value: "http://core-web:8080" }
             - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc" }

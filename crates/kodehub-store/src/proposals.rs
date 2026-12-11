@@ -214,6 +214,7 @@ impl Store {
         p["kind"] = w["kind"].clone();
         p["target"] = w["target"].clone();
         p["work_state"] = w["state"].clone();
+        p["rolled_back"] = w["rolled_back"].clone();
         // a proposed body kept in the object store (H-3) is given back unchanged
         if let Some(entries) = p.get_mut("proposals").and_then(Value::as_object_mut) {
             for e in entries.values_mut() {
@@ -235,7 +236,8 @@ impl Store {
                    RETURN MERGE(UNSET(w.proposal, 'transcripts'),
                                 {_key: w._key, _id: w._id, work_item: w._key, project: w.project,
                                  release: w.release, agent_type: w.agent_type,
-                                 kind: w.kind, target: w.target, work_state: w.state})",
+                                 kind: w.kind, target: w.target, work_state: w.state,
+                                 rolled_back: w.rolled_back})",
                 json!({"@w": WORK_ITEMS, "p": project, "open": open_only}),
             )
             .await?;
@@ -247,6 +249,26 @@ impl Store {
         let mut p = patch;
         p["updated_at"] = json!(now_iso());
         self.patch_proposal_in(work_item, &p, None).await?;
+        // a failed test round of work an agent handed in counts against that agent: at the
+        // project's limit the circuit breaker suspends it and rolls its work back (H-23)
+        let failed: Vec<&Value> = p["test_results"]
+            .as_array()
+            .map(|a| a.iter().filter(|r| r["status"] != "pass").collect())
+            .unwrap_or_default();
+        if !failed.is_empty() {
+            let w = self.work_item(key_of(work_item)).await?;
+            if let (Some(agent), Some(project)) =
+                (self.submitting_agent(&w).await?, w["project"].as_str())
+            {
+                let reason = format!("{} test(s) failed on its change", failed.len());
+                if let Err(e) = self
+                    .record_agent_failure(project, &agent, w["_key"].as_str(), &reason)
+                    .await
+                {
+                    tracing::warn!("work item {work_item}: failure not counted for {agent}: {e}");
+                }
+            }
+        }
         self.get_proposal(work_item).await
     }
 
@@ -1034,7 +1056,8 @@ impl Store {
             })
             .collect();
         let trx = self.db.begin(ACCEPT_WRITE, &[]).await?;
-        let res: Result<(BTreeMap<String, String>, i64)> = async {
+        type Accepted = (BTreeMap<String, String>, i64, BTreeMap<String, Vec<Value>>);
+        let res: Result<Accepted> = async {
             // re-read inside the transaction: a concurrent reject must win (review M6 #12)
             let in_trx = self
                 .db
@@ -1048,6 +1071,7 @@ impl Store {
                 )));
             }
             let mut accepted = BTreeMap::new();
+            let mut prior_edges: BTreeMap<String, Vec<Value>> = BTreeMap::new();
             let mut changes = TreeChanges {
                 work_item: Some(wi.clone()),
                 ..Default::default()
@@ -1109,6 +1133,13 @@ impl Store {
             for pkey in &touched {
                 let sid = id_of(pkey);
                 for coll in ["calls", "depends_on"] {
+                    // what the node called before this change, kept so a rollback of the
+                    // work can put the edges back with the version (H-19)
+                    let old = self.db.aql(
+                        "FOR e IN @@c FILTER e._from == @s
+                           RETURN {collection: @name, to: e._to, pinned_version: e.pinned_version}",
+                        json!({"@c": coll, "s": sid, "name": coll}), Some(&trx)).await?;
+                    prior_edges.entry(pkey.clone()).or_default().extend(old);
                     self.db.aql("FOR e IN @@c FILTER e._from == @s REMOVE e IN @@c",
                                 json!({"@c": coll, "s": sid}), Some(&trx)).await?;
                 }
@@ -1184,10 +1215,10 @@ impl Store {
             }
             // 5. the tree: one new version per affected ancestor, then the root moves
             let rev = self.apply_tree_changes_in(&pv, &changes, by, Some(base_tree.rev), &trx).await?;
-            Ok((accepted, rev))
+            Ok((accepted, rev, prior_edges))
         }
         .await;
-        let (accepted, rev) = match res {
+        let (accepted, rev, prior_edges) = match res {
             Ok(m) => m,
             Err(e) => {
                 let _ = self.db.abort(&trx).await;
@@ -1235,7 +1266,7 @@ impl Store {
                                 "note": "every candidate accepted into the release in one transaction"}));
             self.patch_proposal_in(&wi, &json!({
                 "state": "accepted", "accepted_at": now_iso(), "accepted_by": by,
-                "accepted_versions": accepted, "accepted_into": pv,
+                "accepted_versions": accepted, "accepted_into": pv, "prior_edges": prior_edges,
                 "history": history, "checks": checks, "updated_at": now_iso(),
             }), Some(&trx)).await?;
             Ok(())

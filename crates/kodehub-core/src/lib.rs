@@ -5,6 +5,7 @@
 
 pub mod canonical;
 pub mod config;
+pub mod decision;
 pub mod graph;
 pub mod infer;
 pub mod markdown;

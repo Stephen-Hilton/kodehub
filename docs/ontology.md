@@ -427,8 +427,17 @@ collection is undescribed, but does not validate them: `ontology_node_types` and
 access tokens, hashed), `agent_sessions` (one agent process wrapped by the Kodehub CLI: its
 heartbeat and lease, H-10), `locks` (a lease on an identity node held by an agent session,
 H-8; one document per node, carrying its project, D-097), `oauth_clients`, `oauth_codes`, `usage` (token metering), `notifications`,
-`schedule_triggers` (event-driven schedule firings), and `import_staging` (a Git import's parsed
-units while the import agent maps them; project-scoped like graph data, but no edges touch it).
+`schedule_triggers` (event-driven schedule firings), `import_staging` (a Git import's parsed
+units while the import agent maps them; project-scoped like graph data, but no edges touch it),
+`agent_guard` (the guardrail counters of one agent: calls and writes per minute, failed test
+rounds, and a suspension, H-23), and `rollbacks` (one record per rollback of an agent's work:
+what was put back, what was flagged for retest, what was reverted with it, H-19 and H-20).
+
+Step S7 of the build spec also added properties to existing types: `worker`, `worker_name`,
+`external` and an always-set `platform` on `test_logs`, and `worker` on `builds` (who ran or
+built it, O-7 and O-8); `worker` on `remote_agents` (a worker or CI identity); `worker_plan`
+and `rolled_back` on `work_items`; and the fields of a lock negotiation on `negotiations`
+(`node`, `parties`, `wanted`, `recommended`, `outcome`, `decided_by`, `effects`; H-11 to H-13).
 
 ## Mapping from the v0.1 build
 
@@ -555,6 +564,8 @@ the spec's tables do not list (D-083).
 | `token` | `tokens` | system | — | A personal, internal or agent-session access token, stored as a hash. |
 | `agent_session` | `agent_sessions` | system | — | One agent process wrapped by the Kodehub CLI: its heartbeat and lease (H-10). |
 | `lock` | `locks` | system | — | A lease on an identity node, held by an agent session (H-8). |
+| `agent_guard` | `agent_guard` | system | — | The guardrail counters of one agent: calls and writes per minute, failed test rounds, and a suspension (H-23). |
+| `rollback` | `rollbacks` | system | — | One rollback of an agent's work: what was put back, what was flagged for retest, what was reverted with it (H-19, H-20). |
 | `oauth_client` | `oauth_clients` | system | — | A registered OAuth client of the remote MCP endpoint. |
 | `oauth_code` | `oauth_codes` | system | — | A one-time OAuth authorization code. |
 | `usage_record` | `usage` | system | — | Token metering for one model call. |
@@ -641,6 +652,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `last_seen_at` | time | `sys` |  |  |
 | `rate_limit` | integer | `inh` |  | Its hub chain, then the cluster. Requests per minute. |
 | `service_account` | text | `opt` |  | added. The Kubernetes service account a CLI inside the cluster signs in as (system:serviceaccount:<namespace>:<name>), when it has one (C-25). |
+| `worker` | boolean | `fill` | `false` | added. True for a worker or CI identity: it may take build and test work and report formal results (O-8). Never set on a coding agent. |
 | `display_name` | text | `fill` | copied from `username` | added |
 | `kind` | enum agent | `fill` | `"agent"` | added |
 | `is_admin` | boolean | `fill` | `false` | added |
@@ -707,6 +719,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `next_level_item` | text | `sys` |  | added. The follow-up item that asks for the next level of testing of what this item changed (H-15). |
 | `submitted_by` | text | `sys` |  | added. The agent session that handed the work in. |
 | `agent_test_reports` | list | `sys` |  | added. Test results the agent reported. Not formal: the hub's own runs decide acceptance. |
+| `worker_plan` | any | `sys` |  | added. What a worker was handed when it claimed a test run: the bundles (by closure hash) and their tests (O-4). |
+| `rolled_back` | any | `sys` |  | added. Set when the accepted work was rolled back: by whom, when, and the rollback record (H-19). |
 | `updated_at` | time | `sys` |  | added |
 | `created_at` | time | `sys` |  | added |
 | `created_by` | ref | `sys` |  | added |
@@ -837,6 +851,14 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `survivor` | text | `sys` |  | added |
 | `architect` | text | `sys` |  | added |
 | `rounds` | integer | `sys` |  | added |
+| `node` | text | `sys` |  | added. The node a lock negotiation is about (H-11). |
+| `parties` | document | `sys` |  | added. The two sides of a lock negotiation: a is the holder, b the agent that asked; each with session, agent, work item and priority. |
+| `wanted` | document | `sys` |  | added. The outcome each side asked for in the current round. |
+| `recommended` | text | `sys` |  | added. The outcome the decision model picked (H-13). |
+| `outcome` | text | `sys` |  | added. The outcome that applies: a_absorbs_b, b_absorbs_a, independent_then_merge, a_then_b or b_then_a (H-12). |
+| `decided_by` | text | `sys` |  | added. agreement, or default (two rounds passed: the higher priority goes first). |
+| `effects` | any | `sys` |  | added. What the outcome changed: locks handed over, items sequenced or absorbed, the merge item. |
+| `end_state` | any | `sys` |  | added |
 
 #### `agent_chat_msg` (collection `agent_chat_msgs`)
 
@@ -1123,6 +1145,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `duration_ms` | integer | `sys` |  | added |
 | `tests` | integer | `sys` |  | added |
 | `toolchain` | text | `sys` |  | added |
+| `worker` | text | `sys` |  | added. The authenticated identity of the worker that built it (O-8). |
+| `worker_name` | text | `sys` |  | added |
 
 #### `test_log` (collection `test_logs`)
 
@@ -1132,7 +1156,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `created_at` | time | `sys` |  | When it was created (N-8). |
 | `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
 | `kind` | enum test\|run | `req` |  |  |
-| `platform` | text | `opt` |  | The operating system the test ran on. Required when the component has build targets. |
+| `platform` | text | `opt` |  | The operating system the test ran on. Always set on a test result: the platform of the worker that ran it, or the one an outside worker reported. |
 | `status` | text | `sys` |  | pass, fail or error (A10.2 lists passed, failed, error). |
 | `output` | text | `sys` |  |  |
 | `duration_ms` | number | `sys` |  |  |
@@ -1161,6 +1185,9 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `build_ms` | number | `sys` |  | added |
 | `exec_ms` | number | `sys` |  | added |
 | `environment` | text | `sys` |  | added |
+| `worker` | text | `sys` |  | added. The authenticated identity that ran the test and reported it: a worker, a CI token or the hub's own runner (O-8). |
+| `worker_name` | text | `sys` |  | added |
+| `external` | boolean | `sys` |  | added. True when the result was reported from outside a work item the hub handed out (a customer's CI, a Mac). |
 
 #### `container_image` (collection `container_images`)
 

@@ -1116,6 +1116,79 @@
   {
     "inputSchema": {
       "properties": {
+        "message": {
+          "description": "optional: what you need the node for",
+          "type": "string"
+        },
+        "node": {
+          "description": "the locked node id (collection/key)",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "optional: the outcome you would like (a_absorbs_b, b_absorbs_a, independent_then_merge, a_then_b, b_then_a; A is the holder, B is you)",
+          "type": "string"
+        },
+        "work_item": {
+          "description": "your work item; default: the one you have claimed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "type": "object"
+    },
+    "name": "open_negotiation"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "negotiations"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "negotiation": {
+          "description": "negotiation key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "negotiation"
+      ],
+      "type": "object"
+    },
+    "name": "get_negotiation"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "accept": {
+          "description": "accept the recommended outcome",
+          "type": "boolean"
+        },
+        "negotiation": {
+          "description": "negotiation key",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "or one of: a_absorbs_b, b_absorbs_a, independent_then_merge, a_then_b, b_then_a",
+          "type": "string"
+        }
+      },
+      "required": [
+        "negotiation"
+      ],
+      "type": "object"
+    },
+    "name": "respond_negotiation"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "kind": {
           "description": "optional: follow_up (default), security or next_level_tests",
           "type": "string"

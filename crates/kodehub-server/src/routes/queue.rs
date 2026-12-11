@@ -455,7 +455,20 @@ pub async fn backup(
         .put(kodehub_storage::BUCKET, &key, bytes.clone())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(json!({"key": key, "bytes": bytes.len()})))
+    Ok(Json(json!({
+        "key": key, "bytes": bytes.len(),
+        // where whole-hub backups go, and the last one (H-30)
+        "destination": kodehub_store::hubdump::public_destination(&s.store.backup_destination().await?),
+        "last_hub_backup": s.store.last_hub_backup().await?,
+    })))
+}
+
+/// Where whole-hub backups go (nothing secret) and the last one made (H-30).
+pub async fn backup_status(State(s): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({
+        "destination": kodehub_store::hubdump::public_destination(&s.store.backup_destination().await?),
+        "last_hub_backup": s.store.last_hub_backup().await?,
+    })))
 }
 
 fn chrono_like_now() -> String {

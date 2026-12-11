@@ -287,6 +287,33 @@ pub async fn migrate_releases(db: &Arango) -> Result<Option<Value>> {
     ))
 }
 
+/// Rows that deleted projects left in the collections all projects share (the queue, the
+/// triggers, the notifications, the locks). Until D-115 deleting a project did not remove them,
+/// so a project made later with the same id inherited the old one's work. Removes the rows
+/// whose project no longer exists and returns how many went.
+pub async fn remove_orphaned_project_rows(db: &Arango) -> Result<u64> {
+    let mut removed = 0;
+    for c in [
+        crate::queue::WORK_ITEMS,
+        crate::schedules::TRIGGERS,
+        crate::governance::NOTIFICATIONS,
+        crate::workflow::LOCKS,
+    ] {
+        let n = db
+            .aql_raw(
+                "LET known = (FOR p IN @@projects RETURN p._key)
+                 LET gone = (FOR d IN @@c
+                               FILTER IS_STRING(d.project) AND d.project != '' AND d.project NOT IN known
+                               REMOVE d IN @@c RETURN 1)
+                 RETURN LENGTH(gone)",
+                json!({"@c": c, "@projects": crate::schema::PROJECTS}),
+            )
+            .await?;
+        removed += n.first().and_then(Value::as_u64).unwrap_or(0);
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

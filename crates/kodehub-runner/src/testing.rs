@@ -143,16 +143,10 @@ impl Runner {
                             "ran_at": now_iso(),
                             "work_item": work_item,
                 });
-                // the operating system the test ran on, when its component has build targets
-                if let Some(p) = store
-                    .platform_if_targeted(
-                        std::slice::from_ref(&o.version),
-                        kodehub_store::releases::host_platform(),
-                    )
-                    .await?
-                {
-                    doc["platform"] = json!(p);
-                }
+                // every test result says which operating system it ran on (build spec O-7);
+                // this runner is the hub's own process, on the hub's machine
+                doc["platform"] = json!(kodehub_store::releases::host_platform());
+                doc["worker"] = json!("internal/runner");
                 store.record_test_log(doc, None).await?;
                 outcomes.push(o);
             }

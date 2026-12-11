@@ -122,6 +122,8 @@ export interface Proposal {
   created_at: string;
   accepted_at?: string;
   accepted_versions?: Record<string, string>;
+  /** Set when a person (or the circuit breaker) rolled this accepted work back (H-19). */
+  rolled_back?: { at: string; by: string; reason?: string } | null;
   checks?: Json;
 }
 
@@ -329,6 +331,16 @@ export const api = {
   gitImport: (repo_url: string) => call<Json>("POST", "/api/git/import", { repo_url }),
   gitExport: (repo_url: string, branch: string) => call<Json>("POST", "/api/git/export", { repo_url, branch }),
   backup: () => call<Json>("POST", "/api/backups"),
+  /** Where whole-hub backups go (nothing secret) and the last one made. */
+  backupStatus: () => call<{ destination: Json; last_hub_backup: Json | null }>("GET", "/api/backups"),
+  /** Back up the whole hub (database and object store) to the stored destination: the system admin. */
+  hubBackup: () => call<Json>("POST", "/api/hub/backup"),
+  /** Agent guardrails: the limits in force and the suspended agents. */
+  guardrails: () => call<{ limits: Json; suspended: Json[] }>("GET", "/api/guardrails"),
+  resumeAgent: (agent: string) => call<Json>("POST", "/api/guardrails/resume", { agent }),
+  rollbacks: () => call<{ rollbacks: Json[]; mode: string }>("GET", "/api/rollbacks"),
+  rollbackWork: (b: { agent?: string; work_items?: string[]; mode?: string; reason?: string }) => call<Json>("POST", "/api/rollbacks", b),
+  setAgentWorker: (key: string, worker: boolean) => call<Json>("PUT", `/api/agent-users/${encodeURIComponent(key)}/worker`, { worker }),
   /** Where the hub keeps objects: the saved choice (no secret) and what the storage service does now. */
   objectStore: () => call<{ chosen: Json; live: Json }>("GET", "/api/object-store"),
   setObjectStore: (choice: Json) => call<{ chosen: Json; live: Json }>("PUT", "/api/object-store", choice),

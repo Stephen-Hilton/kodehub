@@ -29,6 +29,14 @@ const COLOR: Record<Kind, string> = {
   backup: "#fbbf24", storage: "#fcd34d", git: "#fb923c", credentials: "#f472b6", mcp: "#c084fc", releases: "#34d399", release: "#34d399", env: "#94a3b8",
 };
 
+/** What can run where (build spec O-7): said in the documents and here. */
+export const PLATFORM_LIMITS = "This cluster (Kind) runs Linux containers only. Windows tests need a Windows node in the cluster. macOS results are reported from outside, by a worker or CI job on a Mac.";
+const PLATFORM_HELP = [
+  "Every test result carries the platform it ran on, and a release target passes only with a passing result from its own platform: a release for Linux and macOS is complete only after a passing result from each.",
+  PLATFORM_LIMITS,
+  "A worker or CI job outside the cluster reports its results with its own token (External agents node, Worker). Each result records who reported it, the platform and the hash of what was built.",
+];
+
 const hours = (secs: number) => { const h = secs / 3600; return h >= 24 && h % 24 === 0 ? `${h / 24} d` : h < 1 ? `${Math.round(h * 60)} min` : `${Math.round(h * 10) / 10} h`; };
 
 function style(): StylesheetJson {
@@ -319,20 +327,22 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
           {(node.kind === "container" || node.kind === "containers") && (
             <>
               <div className="pop-head"><b>{node.kind === "container" ? node.label : "Test containers"}</b>
-                <Help testid="help-test-container"><span className="help-p">A test container type is the fixed image a scheduled or formal test runs in, built from the layers listed here. It is shown for reference: test author agents add a type when a test needs one, and nothing here is set by hand.</span></Help></div>
+                <Help testid="help-test-container"><span className="help-p">A test container type is the fixed image a scheduled or formal test runs in, built from the layers listed here. It is shown for reference: test author agents add a type when a test needs one, and nothing here is set by hand.</span></Help>
+                <Help testid="help-platforms">{PLATFORM_HELP.map((t, i) => <span key={i} className="help-p">{t}</span>)}</Help></div>
               <div className="pop-body">
                 <p className="faint" style={{ marginTop: 0 }}>Tests run in these deterministic containers: no model is called while a test runs. The test author agent adds a type when a test needs one.</p>
+                <p className="faint" data-testid="platform-limits">{PLATFORM_LIMITS}</p>
                 {(node.kind === "container" ? [node.ref] : containers).map((c: Json) => (
                   <div key={c.name} className="pop-row-main static"><b className="mono">{c.name}</b><span className="faint">{(c.layers ?? []).join(" + ")}</span></div>
                 ))}
               </div>
             </>
           )}
-          {node.kind === "backup" && s && <BackupBody v={s.resolved?.db_backup_hours} editable={editable} onSave={(v) => set("db_backup_hours", v)} />}
+          {node.kind === "backup" && s && <BackupBody v={s.resolved?.db_backup_hours} editable={editable} admin={!!me?.principal?.is_admin} onSave={(v) => set("db_backup_hours", v)} />}
           {node.kind === "storage" && <ObjectStoreBody state={objects} admin={!!me?.principal?.is_admin} onChanged={setObjects} />}
           {node.kind === "git" && <GitBody />}
           {node.kind === "credentials" && <Credentials project={project} me={me} onChange={loadCounts} />}
-          {node.kind === "mcp" && <AgentUsers project={project} onChange={loadCounts} />}
+          {node.kind === "mcp" && <AgentUsers project={project} onChange={loadCounts} required={s?.resolved?.required_worker} editable={editable} onRequired={(v) => set("required_worker", v)} />}
           {node.kind === "releases" && <ReleasesBody versions={versions} onChanged={onReleasesChanged} />}
           {node.kind === "release" && <ReleaseBody v={node.ref} versions={versions} envs={envs} onChanged={onReleasesChanged} />}
           {node.kind === "env" && <EnvBody env={node.ref} envs={envs} versions={versions} onChanged={onReleasesChanged} />}
@@ -532,11 +542,43 @@ function ScheduleBody({ x, onChange }: { x: Json; onChange: () => void }) {
   );
 }
 
-function BackupBody({ v, editable, onSave }: { v: Json; editable: boolean; onSave: (v: Json) => void }) {
+/** Backups (H-30): how often, and where a backup of the whole hub (database and object store)
+ *  goes. The schedule of kind `backup` drives both; the destination is one choice for the whole
+ *  installation, made by the system admin. */
+function BackupBody({ v, editable, admin, onSave }: { v: Json; editable: boolean; admin: boolean; onSave: (v: Json) => void }) {
   const toast = useToast();
   const [draft, setDraft] = useState(String(v?.value ?? 24));
   useEffect(() => { setDraft(String(v?.value ?? 24)); }, [v?.value]);
   const n = Number(draft);
+  const [status, setStatus] = useState<{ destination: Json; last_hub_backup: Json | null } | null>(null);
+  const [kind, setKind] = useState("storage");
+  const [path, setPath] = useState("");
+  const [endpoint, setEndpoint] = useState("");
+  const [bucket, setBucket] = useState("");
+  const [prefix, setPrefix] = useState("");
+  const [region, setRegion] = useState("");
+  const [accessKey, setAccessKey] = useState("");
+  const [secret, setSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const show = useCallback((st: { destination: Json; last_hub_backup: Json | null }) => {
+    setStatus(st);
+    const d = st.destination ?? {};
+    setKind(d.kind ?? "storage"); setPath(d.path ?? ""); setEndpoint(d.endpoint ?? ""); setBucket(d.bucket ?? "");
+    setPrefix(d.prefix ?? ""); setRegion(d.region ?? ""); setAccessKey(d.access_key ?? ""); setSecret("");
+  }, []);
+  useEffect(() => { api.backupStatus().then(show).catch(() => {}); }, [show]);
+  const value: Json = kind === "folder" ? { kind, path: path.trim() }
+    : kind === "s3" ? { kind, endpoint: endpoint.trim(), bucket: bucket.trim(), prefix: prefix.trim(), region: region.trim(), access_key: accessKey.trim(), secret_key: secret }
+    : { kind: "storage" };
+  const incomplete = kind === "folder" ? !path.trim().startsWith("/") : kind === "s3" ? !endpoint.trim() || !bucket.trim() || !accessKey.trim() || !secret : false;
+  const saveDestination = () => {
+    setBusy(true);
+    api.setSetting("app", "backup_destination", value)
+      .then(() => api.backupStatus()).then((st) => { show(st); toast("success", "Saved"); })
+      .catch((e) => toast("error", e.message)).finally(() => setBusy(false));
+  };
+  const last = status?.last_hub_backup;
+  const whole = status?.destination?.kind === "folder" || status?.destination?.kind === "s3";
   return (
     <>
       <div className="pop-head"><b>Backups</b><span className="faint">from {v?.source ?? "default"}</span></div>
@@ -548,8 +590,47 @@ function BackupBody({ v, editable, onSave }: { v: Json; editable: boolean; onSav
             <button className="btn sm" disabled={!editable || !(n >= 0) || draft.trim() === ""} onClick={() => onSave(n)} data-testid="save-db_backup_hours">Save</button>
           </div>
         </div>
+        <div className="cascade-label" style={{ marginTop: 10 }}>Where whole-hub backups go <Help testid="help-backup_destination">
+          <span className="help-p">A whole-hub backup is a copy of the entire database and every stored object, enough to rebuild this hub on an empty installation with the command kodehub restore. Default: none; only each project's graph is copied into the object store.</span>
+          <span className="help-p">Choose a folder on the hub's disk or an S3-compatible store and the backup schedule above writes a whole-hub backup there as well, each in its own dated folder. One choice for the whole installation, made by the system admin. The secret key is stored encrypted and never shown again.</span>
+        </Help></div>
+        <div className="setting-row" data-testid="backup-destination">
+          <select className="input" value={kind} disabled={!admin} onChange={(e) => setKind(e.target.value)} name="kh-backup-kind" autoComplete="off" data-testid="backup-destination-kind">
+            <option value="storage">Nowhere (project graphs only)</option>
+            <option value="folder">A folder on the hub</option>
+            <option value="s3">An S3-compatible store</option>
+          </select>
+        </div>
+        {kind === "folder" && (
+          <input className="input" placeholder="/var/backups/kodehub" value={path} disabled={!admin} onChange={(e) => setPath(e.target.value)} name="kh-backup-path" autoComplete="off" data-testid="backup-destination-path" />
+        )}
+        {kind === "s3" && (
+          <div className="col" style={{ gap: 6 }}>
+            <input className="input" placeholder="Endpoint, e.g. https://s3.example.com" value={endpoint} disabled={!admin} onChange={(e) => setEndpoint(e.target.value)} name="kh-backup-endpoint" autoComplete="off" data-testid="backup-destination-endpoint" />
+            <input className="input" placeholder="Bucket" value={bucket} disabled={!admin} onChange={(e) => setBucket(e.target.value)} name="kh-backup-bucket" autoComplete="off" data-testid="backup-destination-bucket" />
+            <input className="input" placeholder="Folder inside the bucket (optional)" value={prefix} disabled={!admin} onChange={(e) => setPrefix(e.target.value)} name="kh-backup-prefix" autoComplete="off" />
+            <input className="input" placeholder="Region (optional)" value={region} disabled={!admin} onChange={(e) => setRegion(e.target.value)} name="kh-backup-region" autoComplete="off" />
+            <input className="input" placeholder="Access key" value={accessKey} disabled={!admin} onChange={(e) => setAccessKey(e.target.value)} name="kh-backup-access-key" autoComplete="off" data-testid="backup-destination-access-key" />
+            <input className="input secret" type="text" autoCorrect="off" autoCapitalize="off" spellCheck={false} placeholder={status?.destination?.has_secret ? "Secret key (stored; enter it again to save)" : "Secret key"} value={secret} disabled={!admin} onChange={(e) => setSecret(e.target.value)} name="kh-backup-secret-key" autoComplete="off" data-testid="backup-destination-secret" />
+          </div>
+        )}
+        <div className="row" style={{ marginTop: 6 }}>
+          {!admin && <span className="faint" data-testid="backup-destination-admin-only">Only the system admin changes this.</span>}
+          <span className="spacer" />
+          <button className="btn sm" disabled={!admin || busy || incomplete} onClick={saveDestination} data-testid="save-backup_destination">Save</button>
+        </div>
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }} data-testid="last-hub-backup">
+          {last ? `Last whole-hub backup: ${relTime(last.at)}, to ${last.where} (${last.collections} collections, ${last.objects} objects)` : "No whole-hub backup has been made yet."}
+        </div>
       </div>
       <div className="pop-foot"><span className="spacer" />
+        {admin && whole && (
+          <button className="btn sm" disabled={busy} data-testid="hub-backup-now" onClick={() => {
+            setBusy(true);
+            api.hubBackup().then((b) => { toast("success", `Whole hub backed up to ${b.where}`); return api.backupStatus().then(setStatus); })
+              .catch((e) => toast("error", e.message)).finally(() => setBusy(false));
+          }}>Back up the whole hub now</button>
+        )}
         <button className="btn sm" onClick={() => api.backup().then((b) => toast("success", `Backed up (${Math.round(b.bytes / 1024)} KB)`)).catch((e) => toast("error", e.message))}>Back up now</button>
       </div>
     </>
@@ -725,26 +806,53 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
   );
 }
 
-function AgentUsers({ project, onChange }: { project: string; onChange: () => void }) {
+function AgentUsers({ project, onChange, required, editable, onRequired }: { project: string; onChange: () => void; required?: Json; editable?: boolean; onRequired?: (v: string) => void }) {
   const toast = useToast();
   const [agents, setAgents] = useState<Json[]>([]);
   const [tokens, setTokens] = useState<Json[]>([]);
+  const [suspended, setSuspended] = useState<Json[]>([]);
+  const [rolled, setRolled] = useState<Json[]>([]);
   const [name, setName] = useState("");
   const [shown, setShown] = useState<string | null>(null);
-  const load = () => { api.agentUsers().then(setAgents).catch(() => {}); api.tokens().then(setTokens).catch(() => {}); onChange(); };
+  const load = () => {
+    api.agentUsers().then(setAgents).catch(() => {}); api.tokens().then(setTokens).catch(() => {});
+    api.guardrails().then((g) => setSuspended(g.suspended ?? [])).catch(() => {});
+    api.rollbacks().then((r) => setRolled(r.rollbacks ?? [])).catch(() => {});
+    onChange();
+  };
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const fail = (e: unknown) => toast("error", (e as Error).message);
+  const idOf = (a: Json) => `remote_agents/${a.key}`;
+  const workers = agents.filter((a) => a.worker);
   return (
     <>
       <div className="pop-head"><b>External agents (MCP)</b><Help testid="help-mcp"><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements and start tests; they never change code or deploy.</span></Help></div>
       <div className="pop-body" data-testid="agent-users">
-        {agents.map((a) => (
-          <div key={a.key} className="row">
-            <b>{a.display_name}</b><span className="faint mono">{a.key}</span><span className="spacer" />
-            <button className="btn sm" onClick={async () => {
-              try { const t = await api.createToken(a.key, "mcp", [project], "write"); setShown(t.token); load(); } catch (e) { toast("error", (e as Error).message); }
-            }}>New token for this project</button>
-          </div>
-        ))}
+        {agents.map((a) => {
+          const stop = suspended.find((x) => x.agent === idOf(a));
+          return (
+            <div key={a.key} data-testid={`agent-user-${a.key}`}>
+              <div className="row">
+                <b>{a.display_name}</b><span className="faint mono">{a.key}</span>
+                {stop && <span className="badge fail" data-testid={`agent-suspended-${a.key}`} title={stop.reason}>suspended</span>}
+                <span className="spacer" />
+                <label className="row faint" style={{ gap: 4 }}><input type="checkbox" checked={!!a.worker} data-testid={`agent-worker-${a.key}`}
+                  onChange={(e) => api.setAgentWorker(a.key, e.target.checked).then(load).catch(fail)} name={`kh-worker-${a.key}`} />Worker</label>
+                <button className="btn sm" onClick={async () => {
+                  try { const t = await api.createToken(a.key, "mcp", [project], "write"); setShown(t.token); load(); } catch (e) { fail(e); }
+                }}>New token for this project</button>
+              </div>
+              <div className="row faint" style={{ fontSize: 11.5 }}>
+                {stop && <span data-testid={`agent-suspended-reason-${a.key}`}>{stop.reason}</span>}
+                <span className="spacer" />
+                {stop && <button className="btn sm" data-testid={`agent-resume-${a.key}`} onClick={() => api.resumeAgent(idOf(a)).then(() => { toast("success", "Resumed"); load(); }).catch(fail)}>Resume</button>}
+                <button className="btn sm ghost-btn" data-testid={`agent-rollback-${a.key}`} title="Put back every change of this agent that was accepted into the open release"
+                  onClick={() => api.rollbackWork({ agent: idOf(a), reason: "rolled back by a person" })
+                    .then((r) => { toast(r.rolled_back ? "success" : "info", r.rolled_back ? `Rolled back ${(r.reverted ?? []).length} node(s); ${(r.flagged ?? []).length} flagged for retest` : "Nothing to roll back: this agent has no accepted work in the open release"); load(); }).catch(fail)}>Roll back its work</button>
+              </div>
+            </div>
+          );
+        })}
         {shown && (
           <div className="warn" data-testid="new-token">
             Shown once — paste it into your assistant's MCP settings as <code>KODEHUB_TOKEN</code>:
@@ -760,6 +868,33 @@ function AgentUsers({ project, onChange }: { project: string; onChange: () => vo
           <input className="input" placeholder="New agent user, e.g. Claude Code on my laptop" value={name} onChange={(e) => setName(e.target.value)} name="kh-external-agent" autoComplete="off" data-testid="external-agent-name" />
           <button className="btn sm" disabled={!name.trim()} onClick={() => api.createAgentUser(name).then(() => { setName(""); load(); }).catch((e) => toast("error", e.message))}>Add</button>
         </div>
+        <div className="cascade-label" style={{ marginTop: 10 }}>Workers and platforms <Help testid="help-workers">
+          <span className="help-p">A worker is an agent user that builds and tests: it takes build and test work from the hub, runs it in short-lived containers, and uploads artifacts and results through the API only. It holds no database or storage credentials. Tick Worker on an agent user, give it a token, and start core-worker (or a CI job) with that token.</span>
+          {PLATFORM_HELP.map((t, i) => <span key={i} className="help-p">{t}</span>)}
+        </Help></div>
+        <p className="faint" style={{ margin: "4px 0" }} data-testid="platform-limits">{PLATFORM_LIMITS}</p>
+        <div className="setting-row" data-testid="setting-required_worker">
+          <div className="setting-label">Required worker <Help testid="help-required_worker">
+            <span className="help-p">When a worker is named here, a release is deployed beyond the lowest environment only when every test in it has a passing result reported by that worker: results from any other worker, or from the hub itself, do not count. Default: none (any passing result counts).</span>
+            <span className="help-p">Set it when one trusted worker or CI system must have run the tests before anything is promoted.</span>
+          </Help><div className="faint" style={{ fontSize: 11 }}>from {required?.source ?? "default"}</div></div>
+          <select className="input" value={String(required?.value ?? "")} disabled={!editable} onChange={(e) => onRequired?.(e.target.value)} name="kh-required-worker" autoComplete="off" data-testid="input-required_worker">
+            <option value="">None</option>
+            {required?.value && !workers.some((w) => idOf(w) === required.value) && <option value={required.value}>{required.value}</option>}
+            {workers.map((w) => <option key={w.key} value={idOf(w)}>{w.display_name}</option>)}
+          </select>
+        </div>
+        {rolled.length > 0 && (
+          <>
+            <div className="cascade-label" style={{ marginTop: 10 }}>Rollbacks</div>
+            {rolled.slice(0, 5).map((r) => (
+              <div key={r._key} className="row faint" style={{ fontSize: 11.5 }} data-testid="rollback-row">
+                <span>{relTime(r.at)}</span><span>{r.agent ?? "chosen work items"}</span><span>{r.mode === "revert" ? "dependants put back" : "dependants flagged"}</span>
+                <span className="spacer" /><span>{(r.reverted ?? []).length} node(s)</span>
+              </div>
+            ))}
+          </>
+        )}
       </div>
     </>
   );

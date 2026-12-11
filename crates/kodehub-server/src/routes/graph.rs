@@ -745,9 +745,19 @@ pub async fn timeline(State(s): State<AppState>) -> ApiResult<Value> {
                               RETURN {kind: 'accept', id: w._id, key: w._key,
                                       label: w.proposal.title || w.title || w.kind, at: w.proposal.accepted_at,
                                       release: w.proposal.accepted_into,
+                                      rolled_back: w.rolled_back != null,
                                       symbols: ATTRIBUTES(w.proposal.accepted_versions || {})})
-             FOR e IN UNION(pvs, accepts) SORT e.at RETURN e",
-            json!({"@w": "work_items", "p": s.store.db.require_project()?}),
+             // a rollback is a stop on the timeline too (H-20)
+             LET rollbacks = (FOR r IN @@r FILTER r.project == @p
+                              RETURN {kind: 'rollback', id: r._id, key: r._key,
+                                      label: CONCAT('Rollback', r.agent != null ? CONCAT(' of ', r.agent) : ''),
+                                      at: r.at, release: r.release, mode: r.mode, by: r.by,
+                                      reason: r.reason, work_items: r.work_items,
+                                      flagged: r.flagged,
+                                      symbols: (FOR x IN APPEND(r.reverted, r.also_reverted)
+                                                  RETURN PARSE_IDENTIFIER(x.node).key)})
+             FOR e IN UNION(pvs, accepts, rollbacks) SORT e.at RETURN e",
+            json!({"@w": "work_items", "@r": "rollbacks", "p": s.store.db.require_project()?}),
         )
         .await?;
     Ok(Json(json!({"events": rows})))

@@ -359,12 +359,18 @@ impl Store {
     }
 }
 
+/// Tests that point `KODEHUB_HOME` (where the key file lives) somewhere of their own take this
+/// lock, so one test's key is not swapped under another that is between sealing and opening.
+#[cfg(test)]
+pub(crate) static TEST_KEY_HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn roundtrip_and_redaction() {
+        let _home = TEST_KEY_HOME.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("kh-cred-{}", uuid::Uuid::new_v4().simple()));
         std::env::set_var("KODEHUB_HOME", &dir);
         let (n, c) = encrypt("sk-ant-api03-secret").unwrap();

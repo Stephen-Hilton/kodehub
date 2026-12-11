@@ -33,6 +33,20 @@ pub fn host_platform() -> &'static str {
     std::env::consts::OS
 }
 
+/// A platform name as it is stored on results and builds: lower case, short, one word
+/// (`linux`, `macos`, `windows`, …). An empty name is this machine's.
+pub fn platform_name(raw: &str) -> Result<String> {
+    if raw.trim().is_empty() {
+        return Ok(host_platform().to_string());
+    }
+    normalize_build_targets(&json!([raw]))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            StoreError::Invalid("platform is a name such as linux, macos, windows".into())
+        })
+}
+
 /// Label of a project's first release when no numbers are given.
 pub const FIRST_LABEL: (u64, u64, u64) = (0, 1, 0);
 

@@ -4,6 +4,223 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-115 Deleting a project removes its work, and the cluster smoke test had been passing on old work
+- **Context:** Making `core-worker` do the test run in the cluster (D-108) added one assertion
+  to the smoke test: the run was done by `internal/core-worker`. It failed, and showed that the
+  end-to-end part of the smoke test had not been testing anything since the smoke test began
+  deleting its project (S5). Work items, schedule triggers, notifications and locks live in
+  collections all projects share, and `delete_project` did not remove a project's rows from
+  them. The smoke test's project gets the same id each time (`smoke_22` on this machine), so
+  each new run found the finished test run of an earlier run, took it for its own, passed in
+  under a second and deleted the project, after which the real test run failed with
+  "not found: project".
+- **Decision:** `delete_project` now removes the project's rows from `work_items`,
+  `schedule_triggers`, `notifications` and `locks` (the audit log and the usage records stay:
+  they are history). At start-up the hub removes rows of those four collections whose project
+  no longer exists (`migrate::remove_orphaned_project_rows`), which clears what earlier builds
+  left behind. The smoke test now fails when its new project already has work items, and
+  asserts which worker did the run. A worker's claim that cannot be planned (the project is
+  gone) fails that item and takes the next one.
+- **Consequence:** A project made with the id of a deleted one starts with an empty queue.
+  Test: `kodehub-store/tests/o1_tenancy.rs`.
+
+---
+
+## D-114 What step S7 does not do
+- **Context:** Step S7 is the local worker, backup and restore, platforms on results, rollback,
+  guardrails, the decision model and negotiation. These neighbouring things are not built; they
+  are listed so nobody assumes they exist.
+- **Decision:** Not built in S7:
+  - A Windows or macOS worker in the Kind cluster. Kind runs Linux containers only. A Windows
+    worker needs a Windows node; macOS results are reported from outside the cluster with
+    `POST /api/test-results` by a worker or CI token. This is said in `deploy/README.md`, in
+    the README and in the help of the External agents and Test containers nodes.
+  - Rework queued from an externally reported failure. A failing result reported from outside
+    is recorded and blocks its target; it does not queue a rework item, because the hub did
+    not run the test and cannot tell a new failure from a known one on that platform.
+  - Rolling back work in a frozen release. A frozen release is immutable (hard rule 4); the
+    fix is a hotfix release.
+  - A screen for negotiations, sessions and locks. Negotiations are reached through the API,
+    the MCP tools and `kodehub negotiate`; the web application shows the settings, the
+    suspended agents and the rollbacks, not the negotiation records.
+  - The TokenReview RBAC binding noted in D-104. `core-worker` signs in with its own token
+    (D-108), not with a service account, so the binding is still not needed by any workload.
+  - An S3 run of `kodehub backup` in `make check`. The S3 dump target uses the same client as
+    the storage service's S3 path, which `make seaweed-check` exercises against SeaweedFS; the
+    backup tests use folders.
+- **Consequence:** The audit table in `docs/11-build-spec-audit-and-plan.md` says the same.
+
+## D-113 Negotiation: two rounds, five outcomes, then priority
+- **Context:** H-11 to H-13 ask that a blocked agent sees who holds a node and opens a
+  negotiation, that five outcomes can be chosen, and that after two rounds without agreement
+  the higher-priority item goes first, with no LLM. The v0.05 code sent a deadlock to an
+  architect agent (an LLM) after `negotiation_rounds` rounds (default 3).
+- **Decision:** `negotiation_rounds` now defaults to 2 and may not exceed 2. A lock refusal
+  names the holder and says how to negotiate. `open_lock_negotiation` writes a `negotiations`
+  record (A is the holder, B the agent that asked); each side answers with one of the five
+  outcomes (`a_absorbs_b`, `b_absorbs_a`, `independent_then_merge`, `a_then_b`, `b_then_a`),
+  or accepts the one the hub recommends. When both name the same outcome it is applied: one
+  item absorbs the other, one item is sequenced after the other and the locks are handed over,
+  or the lock is shared (`shared_with`) so both work and merge. After two rounds
+  without agreement `default_outcome` asks the decision model (D-110), whose rules put the
+  higher-priority work item first; on equal priority the holder of the lock goes first. The architect agent
+  is no longer asked. The assertions of `s6_queue.rs` that expected the architect were replaced
+  by assertions of the two-round default: the specification changed, the test follows it.
+- **Consequence:** No model is called anywhere in a negotiation. MCP tools `open_negotiation`,
+  `negotiations`, `get_negotiation`, `respond_negotiation`, routes under
+  `/api/workflow/negotiations`, and `kodehub negotiate`.
+
+## D-112 Agent guardrails: quota, rate limit, circuit breaker
+- **Context:** H-23 asks for a per-agent write quota and rate limit that refuse the call over
+  the limit, and a circuit breaker that suspends an agent whose changes keep failing and rolls
+  its recent changes back. No LLM.
+- **Decision:** The gateway's check (`auth::check`) counts each call of a remote agent or a
+  CLI-wrapped session in `agent_guard`, per agent per minute. Over `agent_rate_limit` (calls
+  per minute, default 600) the call is refused with 429 and `retry_after`; over
+  `agent_write_quota` (writes per hour, default 2000) a write is refused the same way and
+  reads still work. Heartbeats, hook signals and the worker routes are not counted, so a
+  refused agent keeps its claim alive and a worker is never throttled. A failed test round of
+  a change an agent handed in, and a formal test that newly fails on code that agent last
+  changed, each count as one failure; at `circuit_breaker_failures` (default 3) inside
+  `circuit_breaker_window_minutes` (default 60) the agent is suspended: every write is refused
+  with 403 `agent_suspended`, its work accepted inside the window is rolled back (D-111), and
+  people are notified. The score is the decision model's anomaly score (D-110). A person lifts
+  a suspension (`POST /api/guardrails/resume`, or Resume on the External agents node).
+- **Consequence:** People are never limited. The hub's own agents run in-process and are
+  governed by `agent_caps`, as before. 0 turns a limit off.
+
+## D-111 Rolling work back
+- **Context:** H-4, H-19 and H-20: rolling back an agent's work walks downstream, flags the
+  dependants and queues retests, keeping them by default; a setting reverts them too; the
+  action is in the audit log and on the timeline.
+- **Decision:** Accepting a proposal now records `prior_edges`: for every node it changed, the
+  version the open release pointed at before. `rollback_work` (by agent, by work items, or
+  since a time) points those nodes back at their prior versions and removes from the release
+  the nodes the work added. No version node is deleted or edited (hard rule 2). It then walks
+  inbound build-dependency and `tested_with` edges from the rolled-back nodes. With
+  `rollback_mode` = `flag` (default) each dependant is flagged and one high-priority `test_run`
+  item of kind `retest_after_rollback` is queued per component; with `revert` the dependants
+  that were changed after the rolled-back work are put back to their prior versions as well.
+  A `rollbacks` record, an audit entry (`rollback`, with who did it) and a `rolled_back` mark
+  on each work item are written; the timeline shows the rollback as its own stop and marks the
+  accepted change it undid. Only work in the open release can be rolled back. Rolling back is
+  a person's decision (the route refuses agents); the circuit breaker is the one automatic
+  caller.
+- **Consequence:** In the application: Roll back on an accepted proposal's card, and Roll back
+  its work per agent on the External agents node.
+
+## D-110 One decision model behind four choices
+- **Context:** H-24 and H-25 ask for one `DecisionModel` trait returning a choice, a score or
+  yes / no, with a rules backend, used for queue priority, lock recommendation, negotiation
+  outcome and anomaly score, so a learned model can replace the rules later.
+- **Decision:** `kodehub_core::decision::DecisionModel` has one method that takes a `Question`
+  (`QueuePriority`, `LockRecommendation`, `NegotiationOutcome`, `AnomalyScore`) and returns a
+  `Decision` (`Choice`, `Score`, `YesNo`). `Rules` is the only backend shipped; it is plain
+  arithmetic and never calls a model. The store holds the backend (`Store::decisions`) and the
+  four call sites go through it: the queue's priority (the score times 100, so the stored
+  priorities are unchanged under the rules), the locks recommended with an intent, the default
+  outcome of a negotiation, and the circuit breaker's score. An answer of the wrong shape or
+  out of range falls back to the rules (`decide_bounded`).
+- **Consequence:** `s7_guardrails.rs` swaps in a stub backend and sees each of the four uses.
+  `GET /api/guardrails` names the backend in use.
+
+## D-109 Platform on every result; a target needs its own platform; the required worker
+- **Context:** O-7, O-8 and H-28: every result has a platform, a target passes only with a
+  result from its platform, results can be reported from outside, each result and artifact
+  records who made it, and a project can require one worker.
+- **Decision:** Every `test_logs` document of a formal test carries `platform` (the worker's,
+  or the hub's own operating system when the hub ran it), `worker` (the authenticated
+  identity: `remote_agents/<key>`, `internal/core-worker` or `internal/runner`) and the
+  `closure_hash`; `builds` carry the same. An artifact for the hub's own platform keeps its
+  key (`<language>-test`); one for another platform is `<language>-test-<platform>`.
+  `POST /api/test-results` accepts results from a worker or CI token with the platform the
+  reporter states; for a platform a release targets, it also records an `external` build so
+  the release's completeness check sees that platform. A release with targets linux and macos
+  is complete only when every test has a passing result from each. With the project setting
+  `required_worker` set, creating a deployment above the lowest environment is refused until
+  every test of the release has a passing formal result from that worker at the version and
+  closure hash it has in the release.
+- **Consequence:** A Linux pass never satisfies a macOS target. The lowest environment stays
+  open so a required worker has something to test.
+
+## D-108 The worker is its own service and holds no hub credential
+- **Context:** C-23, O-4 and O-6: `core-worker` takes build and test work through the API,
+  runs it in ephemeral containers and uploads artifacts and results through the API only, with
+  no database or storage credentials.
+- **Decision:** `kodehub-worker serve` is the long-running worker. It is given the hub's
+  address (`KODEHUB_HUB_URL`) and a token (`KODEHUB_WORKER_TOKEN`) and refuses to start when a
+  database or object-store variable is present. It claims a test run
+  (`POST /api/worker/claim`), which returns the plan and the source it needs; builds each
+  bundle in a build container or fetches it by closure hash (`GET /api/worker/artifacts/…`);
+  uploads what it built (`PUT`, the hub checks the hash against the plan); runs the tests in
+  test containers; and reports (`/api/worker/complete` or `/fail`, with heartbeats between).
+  Its containers read and write the worker's scratch space: a directory, served to the Jobs of
+  a cluster on port 9100 behind a token made anew at each start and given to each Job in its
+  own short-lived Secret. The Jobs get no hub storage address or token and no model credential.
+  A worker's identity is a remote agent flagged `worker` with a personal access token, or the
+  installation's own worker: when `KODEHUB_WORKER_TOKEN` (32 characters or more) is set on the
+  gateway, that token is the principal `internal/core-worker`, which opens the worker routes
+  and nothing else. With `KODEHUB_BUILDS=worker` the orchestrator leaves `test_run` items to
+  workers; without it (tests, `make dev`) it runs them itself, through the same plan and record
+  functions. In Kind, `deploy/k8s/core/45-core-worker.yaml` runs the worker with its own
+  service account (Jobs, pods, Secrets of the namespace) and the orchestrator has
+  `KODEHUB_BUILDS=worker`; the smoke test asserts that the test run was done by
+  `internal/core-worker` and that the worker's environment holds no hub credential.
+- **Consequence:** `core-worker` is a seventh workload of the core. The base image
+  `kodehub/core-worker:dev` is now loaded into the cluster.
+
+## D-107 Who may back up and restore, and where restore is staged
+- **Context:** A dump of the whole hub holds every project and every stored credential (as
+  ciphertext). H-30 gives no rule for who may take one.
+- **Decision:** The dump, backup and restore routes (`/api/hub/…`) are for the system admin,
+  signed in as a person; tokens of agents are refused. `kodehub backup` and `kodehub restore`
+  therefore sign in with `--user` and a password read from `KODEHUB_PASSWORD` or standard
+  input, never from an argument. `backup_destination` is an app-scope setting only the system
+  admin changes; its secret is sealed with the hub's key when stored, and the settings API
+  shows `has_secret` instead of the secret or its ciphertext. A restore uploads the dump into a
+  staging folder on the hub (`<home>/restore/<id>`), which is verified against the manifest
+  (every hash) before anything is loaded, and removed afterwards. Credentials in a dump stay
+  encrypted with the source hub's `KODEHUB_SECRET_KEY`: the restored hub needs the same key to
+  use them.
+- **Consequence:** A project owner cannot take the whole hub home. S3 keys for the CLI come
+  from `KODEHUB_BACKUP_S3_ACCESS_KEY` and `KODEHUB_BACKUP_S3_SECRET_KEY`.
+
+## D-106 What "an empty hub" means for restore
+- **Context:** H-30: restore loads into an empty hub and refuses a non-empty one. A hub that
+  has just started is never literally empty: it has its own `hubs` record, the ontology, the
+  default settings, and the admin who is signed in to run the restore.
+- **Decision:** A hub is empty when it holds no contexts, containers, components, code, tests,
+  requirements, use cases, work items, test results, builds or deployments, no user other than
+  the caller, and no object in the object store.
+  Anything else is refused with 409 and the reason. Restore then replaces every collection of
+  the dump (documents and edges, with their keys) and writes every object. The caller's own
+  session is kept so the command can finish; the restore writes one audit entry.
+- **Consequence:** After a restore every collection and every object equals the dump, except
+  `audit_log` and `has_member`, which are one longer (the restore's own entry and the caller),
+  and the `hubs` record, which the running hub refreshes. `s7_backup.rs` compares every
+  collection and object; `s7_hub_api.rs` does the same through the CLI across two hubs.
+
+## D-105 The whole-hub dump format, and how the backup schedule drives it
+- **Context:** H-30 asks for a dump of the whole database and the object store to a local
+  folder or an S3-compatible store, driven by the `schedules` node of kind `backup`. The
+  existing backup wrote one project's graph into the object store.
+- **Decision:** A dump is a folder (or an S3 prefix): `manifest.json` (format
+  `kodehub-hub-backup/1`, time, every collection with its type, count and BLAKE3 hash, every
+  object with its size and hash), `db/<collection>.json`, and `objects/<bucket>/<key>`. The
+  manifest is written last: no manifest, no dump. `kodehub-storage::dump` reads and writes it
+  for both the hub and the CLI. The per-project backup into the object store is kept
+  (`db_backup_hours`, the schedule of kind `backup`). When `backup_destination` names a folder
+  or an S3-compatible store, the same schedule also writes a whole-hub dump there, each run in
+  its own `hub-<time>` folder; every project has such a schedule, so a run is skipped when a
+  whole-hub dump was written less than 30 minutes ago. The Backups node of the Configuration
+  graph edits the interval and the destination, shows the last whole-hub backup, and has
+  "Back up the whole hub now" for the system admin.
+- **Consequence:** `kodehub backup --to <folder | s3://bucket/prefix>` writes the same format
+  from the customer's machine through the API (`/api/hub/dump…`), so the two can restore each
+  other's dumps.
+
+---
+
 ## D-104 What step S6 does not do
 - **Context:** Step S6 is the customer-side CLI. Some neighbouring things could have been
   pulled in; they are listed so nobody assumes they exist.

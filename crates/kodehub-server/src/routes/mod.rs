@@ -6,6 +6,7 @@ pub mod c4;
 pub mod deploy;
 pub mod docs;
 pub mod graph;
+pub mod hub;
 pub mod identity;
 pub mod oauth;
 pub mod ontology;
@@ -16,10 +17,15 @@ pub mod requirements;
 pub mod runs;
 pub mod settings;
 pub mod terminal;
+pub mod worker;
 pub mod workflow;
 
+use axum::handler::Handler;
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
+
+/// The largest artifact or backup entry one call carries (the gateway allows the same).
+const BIG_BODY: usize = 512 * 1024 * 1024;
 
 use crate::AppState;
 
@@ -177,7 +183,10 @@ pub fn api() -> Router<AppState> {
         .route("/api/agent-types", get(queue::agent_types))
         .route("/api/git/import", post(queue::git_import))
         .route("/api/git/export", post(queue::git_export))
-        .route("/api/backups", post(queue::backup))
+        .route(
+            "/api/backups",
+            get(queue::backup_status).post(queue::backup),
+        )
         .route(
             "/api/transcribe",
             post(queue::transcribe).layer(axum::extract::DefaultBodyLimit::max(26 * 1024 * 1024)),
@@ -374,6 +383,46 @@ pub fn api() -> Router<AppState> {
         .route("/api/deployments/{key}", get(deploy::get_deployment))
         .route("/api/deployments/{key}/approve", post(deploy::approve))
         .route("/api/deployments/{key}/retry", post(deploy::retry))
+        // whole-hub backup and restore (H-30): the administrator, through the API
+        .route("/api/hub/dump", get(hub::dump_listing))
+        .route(
+            "/api/hub/dump/collections/{name}",
+            get(hub::dump_collection),
+        )
+        .route("/api/hub/dump/object", get(hub::dump_object))
+        .route("/api/hub/backup", post(hub::backup_now))
+        .route("/api/hub/restore", post(hub::restore_begin))
+        .route(
+            "/api/hub/restore/{id}/entries",
+            put(hub::restore_entry.layer(axum::extract::DefaultBodyLimit::max(BIG_BODY))),
+        )
+        .route("/api/hub/restore/{id}/apply", post(hub::restore_apply))
+        // rollback, flag and retest (H-19, H-20); agent guardrails (H-23)
+        .route("/api/rollbacks", get(hub::rollbacks).post(hub::rollback))
+        .route("/api/guardrails", get(hub::guardrails))
+        .route("/api/guardrails/resume", post(hub::resume_agent))
+        // early negotiation over a locked node (H-11 to H-13)
+        .route(
+            "/api/workflow/negotiations",
+            get(hub::negotiations).post(hub::open_negotiation),
+        )
+        .route("/api/workflow/negotiations/{key}", get(hub::negotiation))
+        .route(
+            "/api/workflow/negotiations/{key}/respond",
+            post(hub::respond),
+        )
+        .route("/api/agent-users/{key}/worker", put(identity::set_worker))
+        // workers: build and test work through the API only (O-4, O-7, O-8)
+        .route("/api/worker/claim", post(worker::claim))
+        .route(
+            "/api/worker/artifacts/{hash}",
+            get(worker::get_artifact)
+                .put(worker::put_artifact.layer(axum::extract::DefaultBodyLimit::max(BIG_BODY))),
+        )
+        .route("/api/worker/heartbeat", post(worker::heartbeat))
+        .route("/api/worker/complete", post(worker::complete))
+        .route("/api/worker/fail", post(worker::fail))
+        .route("/api/test-results", post(worker::external_results))
         // embedded terminal
         .route("/api/terminal", get(terminal::ws))
         .route("/api/terminal/mcp-command", get(terminal::mcp_command))

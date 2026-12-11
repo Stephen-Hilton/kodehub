@@ -554,6 +554,20 @@ and the A8 note on the MCP service.
 
 ### S7 — Local worker, backup and restore, platforms on results
 
+**Status: built** (decisions D-105 to D-115). Tests: `kodehub-server/tests/s7_worker.rs` (the
+worker binary with no database or storage credential, platforms, external results, the
+required worker, the built-in worker token), `kodehub-server/tests/s7_hub_api.rs` (the CLI's
+backup and restore across two hubs, the backup schedule, rollback and guardrails at the gate,
+negotiation through the API), `kodehub-store/tests/s7_backup.rs` (dump, restore, compare every
+collection and object, refusal of a hub that is not empty), `kodehub-store/tests/s7_guardrails.rs`
+(rollback in both modes, quota, rate limit, circuit breaker, the stub decision model at all
+four call sites, the five negotiation outcomes and the two-round default),
+`kodehub-store/tests/s6_queue.rs` (the default by priority), unit tests in
+`kodehub-core/src/decision.rs`, `kodehub-storage/src/dump.rs`, `kodehub-worker/src/serve.rs`,
+`kodehub-runner/src/jobs.rs`; `app/e2e/s7_ops.spec.ts`; and the cluster smoke test, where
+`core-worker` does the test run. Open (D-114): a Windows or macOS worker in the cluster,
+rework from externally reported failures, a screen for negotiations.
+
 Covers: C-23, O-4, O-6, O-7, O-8, H-4, H-11, H-12, H-13, H-19, H-20, H-23, H-24, H-25, H-30.
 
 **Accept:**

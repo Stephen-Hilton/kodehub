@@ -364,7 +364,9 @@ async fn schedules_triggers_and_intents() {
         .as_array()
         .unwrap()
         .contains(&json!(k(&w1))));
-    // shared end state → negotiation; deadlock after the round limit → architect
+    // shared end state → negotiation; no agreement after two rounds → the default applies:
+    // the higher-priority item goes first (build spec H-13, which replaces the architect of
+    // v0.1 §10.3: no agent and no model decides)
     let d4 = s
         .register_intent(
             &k(&w4),
@@ -377,7 +379,8 @@ async fn schedules_triggers_and_intents() {
     assert_eq!(d4["decision"], "negotiate");
     let neg = d4["negotiation"].as_str().unwrap().to_string();
     let mut last = json!({});
-    for round in 0..3 {
+    assert_eq!(s.setting(&p, "negotiation_rounds").await.unwrap(), json!(2));
+    for round in 0..2 {
         s.negotiate(
             &p,
             &neg,
@@ -398,12 +401,45 @@ async fn schedules_triggers_and_intents() {
             .await
             .unwrap();
     }
-    assert_eq!(last["state"], "deadlocked");
-    let arch = s
-        .work_item(last["architect"].as_str().unwrap())
+    assert_eq!(last["state"], "decided", "{last}");
+    assert_eq!(last["decided_by"], "default");
+    assert_eq!(last["decision"], "sequenced");
+    // equal priorities: the older item (w1) goes first, w4 waits for it in the queue
+    assert_eq!(
+        last["effects"]["sequenced"],
+        json!({"first": k(&w1), "then": k(&w4)})
+    );
+    let w4d = s.work_item(&k(&w4)).await.unwrap();
+    assert_eq!(w4d["state"], "queued");
+    assert!(w4d["depends_on"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(k(&w1))));
+    assert!(last["architect"].is_null());
+    assert!(
+        s.list_work_items(Some(&p), None, 500)
+            .await
+            .unwrap()
+            .iter()
+            .all(|w| w["agent_type"] != "architect"),
+        "no architect agent is asked to decide"
+    );
+    // a third round changes nothing: the negotiation is over
+    let again = s
+        .negotiate(&p, &neg, &k(&w1), &json!({"sig": "late"}), false)
         .await
         .unwrap();
-    assert_eq!(arch["agent_type"], "architect");
+    assert_eq!(again["state"], "decided");
+    // more than two rounds cannot be configured
+    assert!(s
+        .set_setting(
+            &a,
+            &format!("project:{p}"),
+            "negotiation_rounds",
+            Some(json!(3))
+        )
+        .await
+        .is_err());
     // completing the survivor completes what it absorbed (counted once)
     s.complete_work_item(&k(&w1), "o", json!({"changed": nodes(0..22)}), json!({}))
         .await

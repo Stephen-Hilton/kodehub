@@ -94,7 +94,12 @@ requirements, use cases and tests, and you start a CLI-wrapped sub-agent to do t
 3. `declare_intent` says which nodes you will change. The answer tells you who else declared \
 or locked the same nodes. Settle an overlap before you write.\n\
 4. `lock` the nodes. Others can see that you hold them. Locking a component covers the code \
-and tests inside it.\n\
+and tests inside it. If another agent already holds a node, the refusal says who: call \
+`open_negotiation` with the node (or run `kodehub negotiate open <node>`) to ask what it is \
+doing. The hub recommends one of five outcomes (one side takes over the other's changes, \
+both change independently and merge afterwards, or one goes first); answer with \
+`respond_negotiation`. After two rounds without agreement the higher-priority work item goes \
+first.\n\
 5. `checkout` gives you the locked nodes as ordinary source files, one node per file. Edit \
 them like any files.\n\
 6. To add a file run `kodehub new-file <path> --component <component>`; to rename or move \
@@ -605,7 +610,7 @@ impl Store {
 
     /// Node ids a lock on `node` would collide with: the node, what contains it and what it
     /// contains. (The project node is not lockable and is left out.)
-    fn lock_span(tree: &TreeIndex, node: &str) -> BTreeSet<String> {
+    pub(crate) fn lock_span(tree: &TreeIndex, node: &str) -> BTreeSet<String> {
         let mut span: BTreeSet<String> = tree
             .ancestors(node)
             .into_iter()
@@ -654,10 +659,10 @@ impl Store {
         for id in &ids {
             let span = Self::lock_span(&tree, id);
             if let Some(l) = live.iter().find(|l| {
-                l["holder"] != json!(session) && span.contains(l["node"].as_str().unwrap_or(""))
+                !Self::holds(l, session) && span.contains(l["node"].as_str().unwrap_or(""))
             }) {
                 return Err(StoreError::Conflict(format!(
-                    "{id} is locked: {} holds {} (session {}) until {}{}. Ask what it is doing, or wait",
+                    "{id} is locked: {} holds {} (session {}) until {}{}. Ask what it is doing by opening a negotiation about the node (`kodehub negotiate`, POST /api/workflow/negotiations), or wait",
                     l["agent_name"].as_str().filter(|n| !n.is_empty()).or(l["agent"].as_str()).unwrap_or("another agent"),
                     l["node"].as_str().unwrap_or(""),
                     l["holder"].as_str().unwrap_or(""),
@@ -694,7 +699,8 @@ impl Store {
                 )
                 .await?;
             let l = rows.into_iter().next().unwrap_or(Value::Null);
-            if l["holder"] != json!(session) {
+            // (a session a negotiation let in works under the holder's lock, which stays)
+            if !Self::holds(&l, session) {
                 return Err(StoreError::Conflict(format!(
                     "{id} was locked by {} a moment ago",
                     l["agent"].as_str().unwrap_or("another agent")
@@ -710,12 +716,21 @@ impl Store {
         Ok(out)
     }
 
+    /// True when the lock is the session's: it holds it, or a negotiation let it work under
+    /// it (both change independently and merge afterwards, H-12).
+    fn holds(lock: &Value, session: &str) -> bool {
+        lock["holder"] == json!(session)
+            || lock["shared_with"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(session)))
+    }
+
     /// True when the session holds a live lock on the node or on something that contains it.
     fn covered(locks: &[Value], tree: &TreeIndex, session: &str, node: &str) -> bool {
         let up = tree.ancestors(node);
         locks
             .iter()
-            .any(|l| l["holder"] == json!(session) && up.iter().any(|n| l["node"] == json!(n)))
+            .any(|l| Self::holds(l, session) && up.iter().any(|n| l["node"] == json!(n)))
     }
 
     // ------------------------------------------------------------------ checkout

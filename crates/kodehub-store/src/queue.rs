@@ -146,6 +146,18 @@ impl Store {
                 None => kind.to_string(),
             });
         }
+        // the priority is the decision model's score of the item (H-25); the rules backend
+        // returns the priority that was asked for
+        let score = self
+            .decisions
+            .score(&kodehub_core::decision::Question::QueuePriority {
+                requested: w.priority,
+                kind: w.kind.clone(),
+                agent_type: w.agent_type.clone(),
+                failing_tests: w.failing_tests.len(),
+                depends_on: w.depends_on.len(),
+            });
+        doc["priority"] = json!((score * 100.0).round() as i64);
         doc["state"] = json!("queued");
         doc["owner"] = Value::Null;
         doc["lease_expires"] = Value::Null;

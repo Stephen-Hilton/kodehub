@@ -282,6 +282,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .stop:hover { transform: scale(1.2); }
 .stop.frozen { border-radius: 3px; transform: rotate(45deg); border-color: var(--teal); }
 .stop.frozen:hover { transform: rotate(45deg) scale(1.2); }
+.stop.rollback { border-color: var(--fail); }
 .stop.on { background: var(--accent); box-shadow: 0 0 0 4px rgba(139, 155, 255, 0.2); }
 .stop.cmp { background: var(--ghost); border-color: var(--ghost); }
 .stop .tip { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 11px; padding: 4px 8px; border-radius: 6px; background: var(--s4); border: 1px solid var(--line-2); opacity: 0; pointer-events: none; transition: opacity 0.12s; }

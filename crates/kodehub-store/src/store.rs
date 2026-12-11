@@ -69,6 +69,9 @@ pub struct Store {
     /// Where objects are kept (build artifacts, large source bodies): the storage service, or
     /// a directory under `KODEHUB_HOME` on a laptop without one (`objects.rs`).
     pub objects: std::sync::Arc<std::sync::RwLock<kodehub_storage::StorageClient>>,
+    /// The decision model behind queue priority, lock recommendations, negotiation outcomes
+    /// and anomaly scores (build spec H-24, H-25): plain rules unless another backend is set.
+    pub decisions: crate::decisions::Decisions,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +157,7 @@ impl Store {
                     &kodehub_core::config::kodehub_home(),
                 ),
             )),
+            decisions: Default::default(),
         }
     }
 
@@ -1034,6 +1038,11 @@ impl Store {
         }
         if doc.get("ran_at").is_none() {
             doc["ran_at"] = json!(now_iso());
+        }
+        // every test result says which operating system it ran on (build spec O-7); a
+        // result recorded without one was run by this process, on this machine
+        if doc["kind"] == "test" && !doc["platform"].is_string() {
+            doc["platform"] = json!(crate::releases::host_platform());
         }
         if let Some(k) = doc.get("_key").and_then(Value::as_str) {
             doc["_key"] = json!(self.db.pkey(k)?);

@@ -266,13 +266,27 @@ impl Kubernetes {
     }
 
     fn job_manifest_with_secret(&self, name: &str, spec: &JobSpec, secret: Option<&str>) -> Value {
-        let mut env = vec![
-            json!({"name": "KODEHUB_STORAGE_URL", "value": std::env::var("KODEHUB_STORAGE_URL").unwrap_or_else(|_| "http://core-storage:9000".into())}),
-            json!({"name": "KODEHUB_STORAGE_TOKEN", "valueFrom": {"secretKeyRef": {"name": "kodehub-secrets", "key": "storage-token"}}}),
+        // where the job reads its input and writes its output: the hub's storage service,
+        // unless the job says otherwise (a worker's jobs use the worker's own scratch space
+        // and are never given the hub's storage credential, build spec O-4)
+        let given = |k: &str| {
+            spec.env
+                .iter()
+                .chain(spec.secret_env.iter())
+                .any(|(name, _)| name == k)
+        };
+        let mut env = Vec::new();
+        if !given("KODEHUB_STORAGE_URL") {
+            env.push(json!({"name": "KODEHUB_STORAGE_URL", "value": std::env::var("KODEHUB_STORAGE_URL").unwrap_or_else(|_| "http://core-storage:9000".into())}));
+            if !given("KODEHUB_STORAGE_TOKEN") {
+                env.push(json!({"name": "KODEHUB_STORAGE_TOKEN", "valueFrom": {"secretKeyRef": {"name": "kodehub-secrets", "key": "storage-token"}}}));
+            }
+        }
+        env.extend([
             json!({"name": "KODEHUB_HOME", "value": "/work/kode"}),
             // the non-root job user needs a writable cargo registry cache
             json!({"name": "CARGO_HOME", "value": "/work/cargo-home"}),
-        ];
+        ]);
         for (k, v) in &spec.env {
             env.push(json!({"name": k, "value": v}));
         }
@@ -552,5 +566,68 @@ mod tests {
         // an empty name hint still gives a valid name
         let name = Kubernetes::job_name(&spec("build", None, ""), "abc123");
         assert_eq!(name, "core-worker-build-abc123");
+    }
+
+    /// Build spec O-4: a worker's jobs use the worker's own scratch space. They are never
+    /// handed the hub's storage credential, and no job is handed a model credential.
+    #[test]
+    fn a_job_with_its_own_storage_is_not_given_the_hubs_storage_credential() {
+        let k = k8s();
+        let env_of = |m: &Value| -> Vec<Value> {
+            m["spec"]["template"]["spec"]["containers"][0]["env"]
+                .as_array()
+                .cloned()
+                .unwrap()
+        };
+        // the hub's own job: the hub's storage service and its token from the hub's Secret
+        let own = env_of(&k.job_manifest("j", &spec("build", None, "x")));
+        let token = own
+            .iter()
+            .find(|e| e["name"] == "KODEHUB_STORAGE_TOKEN")
+            .unwrap();
+        assert_eq!(
+            token["valueFrom"]["secretKeyRef"]["name"],
+            "kodehub-secrets"
+        );
+        // a worker's job: the scratch space, with the token in the job's own Secret
+        let mut s = spec("test", Some("rust"), "x");
+        s.env = vec![(
+            "KODEHUB_STORAGE_URL".into(),
+            "http://core-worker:9100".into(),
+        )];
+        s.secret_env = vec![("KODEHUB_STORAGE_TOKEN".into(), "scratch".into())];
+        let m = k.job_manifest_with_secret("j", &s, Some("j-cred"));
+        let env = env_of(&m);
+        let urls: Vec<&Value> = env
+            .iter()
+            .filter(|e| e["name"] == "KODEHUB_STORAGE_URL")
+            .collect();
+        assert_eq!(urls.len(), 1);
+        assert_eq!(urls[0]["value"], "http://core-worker:9100");
+        let tokens: Vec<&Value> = env
+            .iter()
+            .filter(|e| e["name"] == "KODEHUB_STORAGE_TOKEN")
+            .collect();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0]["valueFrom"]["secretKeyRef"]["name"], "j-cred");
+        let text = m.to_string();
+        assert!(!text.contains("kodehub-secrets"), "{text}");
+        assert!(
+            !text.contains("scratch\""),
+            "the secret's value is not in the manifest"
+        );
+        for e in own.iter().chain(env.iter()) {
+            let name = e["name"].as_str().unwrap();
+            assert!(
+                [
+                    "KODEHUB_STORAGE_URL",
+                    "KODEHUB_STORAGE_TOKEN",
+                    "KODEHUB_HOME",
+                    "CARGO_HOME"
+                ]
+                .contains(&name),
+                "{name}: a build or test job gets its storage and nothing else, never a model credential"
+            );
+        }
     }
 }

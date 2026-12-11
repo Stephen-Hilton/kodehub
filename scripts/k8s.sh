@@ -52,6 +52,10 @@ ensure_cluster() {
   if ! grep -q '^gateway-secret=' "$SECRETS"; then
     ( umask 077; echo "gateway-secret=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')" >> "$SECRETS" )
   fi
+  # added with core-worker: the token the installation's own worker signs in with (O-4)
+  if ! grep -q '^worker-token=' "$SECRETS"; then
+    ( umask 077; echo "worker-token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$SECRETS" )
+  fi
   $K -n $NS create secret generic kodehub-secrets --from-env-file="$SECRETS" \
     --dry-run=client -o yaml | $K apply -f - >/dev/null
 }
@@ -103,8 +107,8 @@ images() {
   DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/hosted-agent.Dockerfile" -t kodehub/hosted-agent:dev "$ROOT/deploy/images" >/dev/null
   docker image inspect "$SEAWEED_IMAGE" >/dev/null 2>&1 || docker pull -q "$SEAWEED_IMAGE" >/dev/null
   for t in $CORE_TARGETS $WORKER_TYPES hosted-agent; do
-    # the worker base is only built upon; the cluster runs the images made from it
-    [ "$t" = core-worker ] || load_image "kodehub/$t:dev"
+    # the worker base is built upon by the role images, and runs as the core-worker service
+    load_image "kodehub/$t:dev"
   done
   load_image arangodb:3.12
   load_image "$SEAWEED_IMAGE"
@@ -201,9 +205,10 @@ deploy() {
   # the rest of the core layer, and only the core layer (P-3): the schedulers and the gateway
   # start on the new image once the orchestrator is up
   $K apply -f "$CORE/" >/dev/null
-  $K -n $NS rollout restart deployment/core-gateway >/dev/null
+  $K -n $NS rollout restart deployment/core-gateway deployment/core-worker >/dev/null
   $K -n $NS rollout status deployment/core-scheduler --timeout=180s >/dev/null
   $K -n $NS rollout status deployment/core-gateway --timeout=180s >/dev/null
+  $K -n $NS rollout status deployment/core-worker --timeout=180s >/dev/null
 }
 
 # Run a short Python program in a pod of the cluster (a worker image) and print its last line
@@ -324,16 +329,23 @@ smoke() {
   object_store "$tok" || fail=1
   # the web application is served through the gateway (by core-web)
   curl -sf http://127.0.0.1:17878/ | grep -qi '<div id="root"' || { echo "UI not served" >&2; fail=1; }
-  for d in core-gateway core-orchestrator core-storage core-web core-scheduler; do
+  for d in core-gateway core-orchestrator core-storage core-web core-scheduler core-worker; do
     $K -n $NS get "deployment/$d" -o jsonpath='{.status.readyReplicas}' | grep -q '[1-9]' || { echo "$d not ready" >&2; fail=1; }
   done
+  # the worker holds no database or object-store credential: the hub's address and its own
+  # token are all it is given (build spec O-4)
+  local wenv; wenv=$($K -n $NS get deployment/core-worker -o jsonpath='{.spec.template.spec.containers[0].env[*].name}')
+  case " $wenv " in *ARANGO*|*STORAGE_TOKEN*|*SECRET_KEY*|*GATEWAY_SECRET*) echo "core-worker is given a hub credential: $wenv" >&2; fail=1 ;; esac
+  [ "$($K -n $NS get deployment/core-orchestrator -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="KODEHUB_BUILDS")].value}')" = worker ] \
+    || { echo "the orchestrator does not leave build and test work to core-worker" >&2; fail=1; }
   [ $fail = 0 ] || return $fail
   e2e
   echo "k8s smoke: ok"
 }
 
 # End to end in the cluster: sign up, create a project, seed it, press "Test now", and wait
-# for the scheduler → orchestrator → build Job → test Jobs chain to record formal results.
+# for the scheduler → orchestrator → core-worker → build Job → test Jobs chain to record formal
+# results (the worker takes the run, and hands artifacts and results back, through the API).
 e2e() {
   local api=http://127.0.0.1:17878 user="smoke$(date +%s)" tok proj item state
   tok=$(curl -sf -X POST -H 'content-type: application/json' \
@@ -346,6 +358,10 @@ e2e() {
   trap smoke_cleanup EXIT
   gateway "$tok"
   curl -sf -X POST "${H[@]}" -d '{"path":"/app/examples/auth-poc"}' $api/api/seed >/dev/null
+  # the project is new: it has no work yet (a deleted project's work goes with it, so an
+  # earlier smoke project with the same id has left nothing behind)
+  [ "$(curl -sf "${H[@]}" "$api/api/work-items" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)))')" = 0 ] \
+    || { echo "the new smoke project already has work items" >&2; return 1; }
   curl -sf -X POST "${H[@]}" -d '{"target":"project"}' $api/api/test-now >/dev/null
   for _ in $(seq 1 300); do
     item=$(curl -sf "${H[@]}" "$api/api/work-items" | python3 -c '
@@ -364,6 +380,7 @@ import sys,json
 w=json.load(sys.stdin); r=w.get("result") or {}
 assert w["state"]=="done", w["state"]
 assert r.get("runtime")=="kubernetes", r
+assert r.get("worker")=="internal/core-worker", r
 assert r.get("tests")==9 and r.get("failed")==0, r
 print("in-cluster: %d tests passed in containers (%d bundles built)" % (r["passed"], r["bundles_built"]))'
   # an agent task in its own container (recorded backend: no model credential needed)

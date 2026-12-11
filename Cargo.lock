@@ -1135,8 +1135,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "bytes",
  "clap",
  "kodehub-core",
+ "kodehub-storage",
  "reqwest",
  "serde",
  "serde_json",
@@ -1276,6 +1278,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "blake3",
+ "bytes",
  "chacha20poly1305",
  "chrono",
  "kodehub-core",
@@ -1298,12 +1301,14 @@ name = "kodehub-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "kodehub-agents",
  "kodehub-core",
  "kodehub-runner",
  "kodehub-storage",
  "proc-macro2",
+ "reqwest",
  "serde",
  "serde_json",
  "syn 2.0.119",
@@ -1311,6 +1316,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

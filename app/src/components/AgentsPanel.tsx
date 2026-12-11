@@ -160,6 +160,7 @@ export function ProposalCard({ cs, requirementsTitle }: { cs: Proposal; requirem
       <div className="row" style={{ alignItems: "flex-start" }}>
         <div className="cs-title" style={{ flex: 1 }}>{c.title}</div>
         <span className={`badge ${stateBadge}`} data-testid="cs-state">{c.state}</span>
+        {c.rolled_back && <span className="badge fail" data-testid="cs-rolled-back" title={c.rolled_back.reason}>rolled back</span>}
       </div>
       <div className="row" style={{ marginTop: 6, flexWrap: "wrap", gap: 4 }}>
         {c.requirements.map((r) => <span className="chip" key={r}>{requirementsTitle(r)}</span>)}
@@ -174,6 +175,11 @@ export function ProposalCard({ cs, requirementsTitle }: { cs: Proposal; requirem
           {(c.reviews?.length ?? 0) > 0 && <span className="chip">{c.reviews.length} review round{c.reviews.length > 1 ? "s" : ""}</span>}
           {(c.decisions?.length ?? 0) > 0 && <span className="chip"><Scale size={11} /> {c.decisions.length} decision{c.decisions.length > 1 ? "s" : ""}</span>}
           <span className="spacer" />
+          {c.state === "accepted" && !c.rolled_back && (
+            <button className="btn sm ghost-btn" disabled={busy} data-testid="cs-rollback"
+              title="Put the nodes this work changed back to the versions they had before. What was built on it is flagged and retested, or put back too (project setting)."
+              onClick={() => act(() => api.rollbackWork({ work_items: [c._key], reason: "rolled back by a person" }), "Rolled back: what depends on it is flagged for retest")}>Roll back</button>
+          )}
           <button className="btn sm ghost-btn" onClick={() => setExpanded(true)}>Details</button>
         </div>
       )}

@@ -1,0 +1,97 @@
+# core-worker: the worker as its own service (build spec A1/A2: C-23, O-4, O-6). It takes build
+# and test work from the hub through the gateway's API, runs each step in an ephemeral
+# container (a Job of this namespace), and hands artifacts (by closure hash) and results back
+# through the API only. It is given the hub's address and its own token, and no database or
+# object-store credential: `kodehub-worker serve` refuses to start when it finds one.
+#
+# Its Jobs read their input from, and write their output to, the worker's scratch space, served
+# on port 9100 behind a token made anew each time the worker starts. Nothing there outlives a
+# work item. No container it starts is given a model credential (no LLM while a test runs).
+#
+# This worker runs Linux containers. A Windows worker needs a Windows node; macOS results are
+# reported from outside the cluster (deploy/README.md, "Platforms").
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: core-worker
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+---
+# The worker starts and watches its own build and test Jobs, each with a short-lived Secret
+# holding the scratch-space token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: core-worker
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: core-worker
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+subjects: [{ kind: ServiceAccount, name: core-worker, namespace: kodehub }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: core-worker }
+---
+# The scratch space, for the worker's own Jobs. Inside the cluster only. (The Jobs carry the
+# `app: core-worker` label too; the role label keeps them out of this Service.)
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-worker
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  type: ClusterIP
+  selector: { app: core-worker, kodehub/role: serve }
+  ports: [{ name: scratch, port: 9100, targetPort: 9100 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core-worker
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: core-worker, kodehub/role: serve } }
+  template:
+    metadata: { labels: { app: core-worker, kodehub/layer: core, kodehub/role: serve } }
+    spec:
+      serviceAccountName: core-worker
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: core-worker
+          image: kodehub/core-worker:dev
+          imagePullPolicy: Never
+          command: ["kodehub-worker", "serve"]
+          env:
+            # all it is given: where the hub is, and who it is
+            - { name: KODEHUB_HUB_URL, value: "http://core-gateway:7878" }
+            - name: KODEHUB_WORKER_TOKEN
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: worker-token } }
+            - { name: KODEHUB_WORKER_PLATFORM, value: linux }
+            - { name: KODEHUB_RUNTIME, value: kubernetes }
+            - { name: KODEHUB_NAMESPACE, value: kodehub }
+            - { name: KODEHUB_WORKER_SCRATCH, value: /scratch }
+            - { name: KODEHUB_WORKER_SCRATCH_BIND, value: "0.0.0.0:9100" }
+            - { name: KODEHUB_WORKER_SCRATCH_URL, value: "http://core-worker:9100" }
+          ports: [{ containerPort: 9100 }]
+          readinessProbe: { httpGet: { path: /health, port: 9100 }, periodSeconds: 2, failureThreshold: 60 }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+          volumeMounts: [{ name: scratch, mountPath: /scratch }]
+      volumes: [{ name: scratch, emptyDir: {} }]

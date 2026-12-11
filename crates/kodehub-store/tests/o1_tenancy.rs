@@ -113,8 +113,56 @@ async fn projects_with_identical_content_share_collections_but_never_data() {
     assert!(matches!(err, StoreError::Invariant(_)), "{err:?}");
 
     // deleting a project removes its documents and leaves the other project intact
+    // (work items are in a collection all projects share: one for each project first)
+    for p in [&a, &b] {
+        s.enqueue(&kodehub_store::queue::NewWorkItem {
+            project: p.to_string(),
+            agent_type: "test_run".into(),
+            kind: "test_now".into(),
+            target: Some("project".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+    let db = &s.db;
+    let queued = |p: String| async move {
+        db.aql_raw(
+            "RETURN COUNT(FOR w IN work_items FILTER w.project == @p RETURN 1)",
+            json!({"p": p}),
+        )
+        .await
+        .unwrap()[0]
+            .as_u64()
+            .unwrap()
+    };
+    assert!(queued(b.clone()).await >= 1);
+    let kept = queued(a.clone()).await;
+    assert!(kept >= 1);
     s.switch_project(&a).await.unwrap();
     s.delete_project(&b).await.unwrap();
+    // a project made later with the same id inherits no work of the one deleted
+    assert_eq!(queued(b.clone()).await, 0);
+    assert_eq!(queued(a.clone()).await, kept);
+    // rows an older build left behind for a project that is gone are removed at start-up
+    s.enqueue(&kodehub_store::queue::NewWorkItem {
+        project: b.to_string(),
+        agent_type: "test_run".into(),
+        kind: "test_now".into(),
+        target: Some("project".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(queued(b.clone()).await, 1);
+    assert_eq!(
+        kodehub_store::migrate::remove_orphaned_project_rows(&s.db)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(queued(b.clone()).await, 0);
+    assert_eq!(queued(a.clone()).await, kept);
     let left =
         s.db.aql_raw(
             "RETURN COUNT(FOR v IN code_versions FILTER v.project == @p RETURN 1)",
