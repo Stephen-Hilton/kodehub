@@ -1,17 +1,19 @@
 use std::collections::BTreeSet;
 
 use clap::{Parser, Subcommand};
+use kodehub_cli::config::CliConfig;
 use kodehub_cli::mcp::{serve_stdio, McpOptions};
-use kodehub_cli::{server_url, Client};
+use kodehub_cli::Client;
 use serde_json::{json, Value};
 
 #[derive(Parser)]
 #[command(
     name = "kodehub",
-    about = "Kodehub command-line client (talks to kodehub-server over HTTP)"
+    about = "Kodehub command-line client (talks to the hub through its gateway: API and MCP)"
 )]
 struct Cli {
-    /// Server URL (default: KODEHUB_SERVER_URL or config).
+    /// Hub address (default: KODEHUB_SERVER_URL, then the cluster's gateway when inside a
+    /// cluster, then `kodehub config`).
     #[arg(long, global = true)]
     server: Option<String>,
     /// Print raw JSON.
@@ -76,6 +78,58 @@ enum Cmd {
         #[arg(default_value = "{}")]
         args: String,
     },
+    /// The CLI's configuration: hub address, credential and project (file mode 0600).
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+    /// Start and wrap an agent, or send an activity signal from one of its hooks.
+    Agent {
+        #[command(subcommand)]
+        cmd: AgentCmd,
+    },
+    /// Inside a wrapped agent: write the nodes it has locked as files (only what differs
+    /// from what is already here is downloaded).
+    Checkout {
+        /// Node ids; default: every node the agent has locked.
+        nodes: Vec<String>,
+    },
+    /// Inside a wrapped agent: submit what changed in the working directory.
+    Submit {
+        #[arg(long)]
+        work_item: String,
+        /// Submit only this file (repeatable): one file at a time.
+        #[arg(long)]
+        file: Vec<String>,
+        /// More files follow: do not hand the work in yet.
+        #[arg(long)]
+        partial: bool,
+    },
+    /// Register a new file as a new node of a component (creates the file if missing).
+    NewFile {
+        path: std::path::PathBuf,
+        /// The component the new node belongs to.
+        #[arg(long)]
+        component: String,
+        /// For a test: the code node ids it exercises (repeatable).
+        #[arg(long)]
+        tests_for: Vec<String>,
+        /// For a test: the requirement keys it verifies (repeatable).
+        #[arg(long)]
+        verifies: Vec<String>,
+    },
+    /// Rename or move a checked-out file; it stays the same node.
+    MoveFile {
+        from: std::path::PathBuf,
+        to: std::path::PathBuf,
+    },
+    /// Public agent profiles: list | fetch NAME | pin NAME VERSION | unpin NAME
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
+    },
+    /// Print the MCP tool list this CLI serves (names, parameters, results), as JSON.
+    McpTools,
     /// Run the MCP server on stdio (for Claude Code: `claude mcp add kodehub -- kodehub mcp`).
     Mcp {
         /// Expose only read-only tools.
@@ -87,6 +141,72 @@ enum Cmd {
         /// Work item whose proposal write tools act on (agent sessions).
         #[arg(long)]
         work_item: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Save the hub address, the credential and the project (each is optional).
+    Set {
+        /// The hub's address (its gateway), such as http://127.0.0.1:17878
+        #[arg(long)]
+        hub: Option<String>,
+        /// A personal access token. Prefer --token-stdin, which keeps it out of the shell's
+        /// history.
+        #[arg(long)]
+        token: Option<String>,
+        /// Read the token from standard input.
+        #[arg(long)]
+        token_stdin: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Show the configuration and what the CLI will use (the credential is never printed).
+    Show,
+}
+
+#[derive(Subcommand)]
+enum AgentCmd {
+    /// Start any agent harness with any shell command and wrap it:
+    /// kodehub agent start -- clauded 2
+    Start {
+        /// Where the agent works and checked-out files go (default: the current directory).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// A name for the session, shown next to its locks.
+        #[arg(long, default_value = "")]
+        name: String,
+        /// The shell command. It is run through your interactive shell, so functions and
+        /// aliases from your profile work.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Record an activity signal (for agent hooks). Prints nothing.
+    Signal {
+        #[arg(long, default_value = "activity")]
+        kind: String,
+        #[arg(long, default_value = "")]
+        detail: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    /// Every profile the hub serves, with its versions.
+    List,
+    /// Fetch a profile, check its signature and print it (the pinned version, if pinned).
+    Fetch {
+        name: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Accept only this version of a profile from now on.
+    Pin {
+        name: String,
+        version: String,
+    },
+    Unpin {
+        name: String,
     },
 }
 
@@ -141,6 +261,36 @@ fn icon(status: &str) -> &'static str {
     }
 }
 
+/// The working directory of the agent this command runs inside: `KODEHUB_WORKDIR`, else the
+/// nearest directory at or above the current one that the CLI has checked files out into,
+/// else the current directory.
+fn workdir() -> anyhow::Result<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("KODEHUB_WORKDIR").filter(|d| !d.is_empty()) {
+        return Ok(d.into());
+    }
+    let cwd = std::env::current_dir()?;
+    let mut d = cwd.as_path();
+    loop {
+        if d.join(kodehub_cli::files::DIR).is_dir() {
+            return Ok(d.to_path_buf());
+        }
+        match d.parent() {
+            Some(p) => d = p,
+            None => return Ok(cwd),
+        }
+    }
+}
+
+/// Call a workflow tool through the local endpoint of the wrapping CLI.
+async fn wrapped_tool(name: &str, args: &Value) -> anyhow::Result<Value> {
+    let (url, token) = kodehub_cli::agent::local_endpoint().ok_or_else(|| {
+        anyhow::anyhow!(
+            "this command works inside an agent started with `kodehub agent start -- <command>`: only a CLI-wrapped agent locks, checks out and submits"
+        )
+    })?;
+    kodehub_cli::agent::rpc_tool(&url, &token, None, name, args).await
+}
+
 #[tokio::main]
 async fn main() {
     if let Err(e) = real_main().await {
@@ -151,9 +301,207 @@ async fn main() {
 
 async fn real_main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let c = Client::new(&server_url(cli.server.clone()));
     let pretty = |v: &Value| println!("{}", serde_json::to_string_pretty(v).unwrap());
+    // commands that need no hub
+    match &cli.cmd {
+        Cmd::Config { cmd } => {
+            match cmd {
+                ConfigCmd::Set {
+                    hub,
+                    token,
+                    token_stdin,
+                    project,
+                } => {
+                    let mut cfg = CliConfig::load();
+                    if let Some(h) = hub {
+                        cfg.hub = Some(h.trim_end_matches('/').to_string());
+                    }
+                    if *token_stdin {
+                        let mut t = String::new();
+                        std::io::stdin().read_line(&mut t)?;
+                        cfg.token = Some(t.trim().to_string());
+                    } else if let Some(t) = token {
+                        cfg.token = Some(t.clone());
+                    }
+                    if let Some(p) = project {
+                        cfg.project = Some(p.clone());
+                    }
+                    cfg.save()?;
+                    pretty(&cfg.shown());
+                }
+                ConfigCmd::Show => {
+                    let r = kodehub_cli::config::resolve(cli.server.clone());
+                    let mut v = CliConfig::load().shown();
+                    v["using"] = json!({
+                        "hub": r.url, "hub_from": r.url_from, "credential_from": r.token_from,
+                        "project": r.project,
+                        "in_cluster": kodehub_cli::config::in_cluster().map(|c| c.namespace),
+                    });
+                    pretty(&v);
+                }
+            }
+            return Ok(());
+        }
+        Cmd::McpTools => {
+            let opts = kodehub_cli::agent::local_options(None);
+            pretty(&json!(kodehub_cli::mcp::tool_list(&opts)));
+            return Ok(());
+        }
+        Cmd::NewFile {
+            path,
+            component,
+            tests_for,
+            verifies,
+        } => {
+            let rel =
+                kodehub_cli::files::new_file(&workdir()?, path, component, tests_for, verifies)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+            println!("{rel}: a new node of component {component} when submitted");
+            return Ok(());
+        }
+        Cmd::MoveFile { from, to } => {
+            let (a, b) = kodehub_cli::files::move_file(&workdir()?, from, to)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("{a} -> {b}");
+            return Ok(());
+        }
+        Cmd::Agent {
+            cmd: AgentCmd::Signal { kind, detail },
+        } => {
+            // a hook must never break or talk into the agent's conversation
+            let _ = kodehub_cli::agent::signal(kind, detail).await;
+            return Ok(());
+        }
+        _ => {}
+    }
+    let c = Client::from_config(cli.server.clone());
     match cli.cmd {
+        Cmd::Config { .. } | Cmd::McpTools | Cmd::NewFile { .. } | Cmd::MoveFile { .. } => {}
+        Cmd::Agent { cmd } => match cmd {
+            AgentCmd::Signal { .. } => {}
+            AgentCmd::Start { dir, name, command } => {
+                if c.token.is_none() {
+                    anyhow::bail!(
+                        "no credential: run `kodehub config set --hub <address> --token-stdin --project <project>` first"
+                    );
+                }
+                let code = kodehub_cli::agent::start(
+                    c,
+                    kodehub_cli::agent::StartOptions {
+                        command: kodehub_cli::agent::command_line(&command),
+                        workdir: match dir {
+                            Some(d) => d,
+                            None => std::env::current_dir()?,
+                        },
+                        name,
+                    },
+                )
+                .await?;
+                std::process::exit(code);
+            }
+        },
+        Cmd::Checkout { nodes } => {
+            let v = wrapped_tool("checkout", &json!({"nodes": nodes})).await?;
+            if cli.json {
+                pretty(&v)
+            } else {
+                for f in v["files"].as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "{}  {}",
+                        f["path"].as_str().unwrap_or(""),
+                        f["node"].as_str().unwrap_or("")
+                    );
+                }
+                println!(
+                    "{} downloaded, {} already here",
+                    v["files"].as_array().map(|a| a.len()).unwrap_or(0),
+                    v["unchanged"].as_array().map(|a| a.len()).unwrap_or(0)
+                );
+            }
+        }
+        Cmd::Submit {
+            work_item,
+            file,
+            partial,
+        } => {
+            let mut args = json!({"work_item": work_item, "done": !partial});
+            if !file.is_empty() {
+                // one file at a time: the CLI in this process reads the manifest itself
+                let dir = workdir()?;
+                let only: Vec<String> = file
+                    .iter()
+                    .map(|f| kodehub_cli::files::relative(&dir, std::path::Path::new(f)))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let col =
+                    kodehub_cli::files::collect(&dir, &only).map_err(|e| anyhow::anyhow!(e))?;
+                if !col.questions.is_empty() {
+                    pretty(&json!({"accepted": false, "questions": col.questions}));
+                    std::process::exit(3);
+                }
+                args["files"] = json!(col.files);
+            }
+            let v = wrapped_tool("submit_change", &args).await?;
+            pretty(&v);
+            if v["accepted"] != true {
+                // a question is waiting for an answer
+                std::process::exit(3);
+            }
+        }
+        Cmd::Profile { cmd } => {
+            let mut cfg = CliConfig::load();
+            let (url, token) = match kodehub_cli::agent::local_endpoint() {
+                Some(e) => e,
+                None => (
+                    format!("{}/mcp", c.base),
+                    c.token.clone().ok_or_else(|| {
+                        anyhow::anyhow!("no credential: run `kodehub config set`")
+                    })?,
+                ),
+            };
+            match cmd {
+                ProfileCmd::List => pretty(
+                    &kodehub_cli::agent::rpc_tool(
+                        &url,
+                        &token,
+                        c.project.as_deref(),
+                        "list_agent_profiles",
+                        &json!({}),
+                    )
+                    .await?,
+                ),
+                ProfileCmd::Fetch { name, version } => {
+                    let p = kodehub_cli::profile::fetch(
+                        &url,
+                        &token,
+                        c.project.as_deref(),
+                        &name,
+                        version.as_deref(),
+                        &cfg,
+                        kodehub_core::profiles::PUBLIC_KEY,
+                    )
+                    .await?;
+                    if cli.json {
+                        pretty(&json!(p))
+                    } else {
+                        eprintln!("{}@{}: signature verified", p.name, p.version);
+                        print!("{}", p.body);
+                    }
+                }
+                ProfileCmd::Pin { name, version } => {
+                    kodehub_core::semver::ReleaseLabel::parse(&version)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                    cfg.pins.insert(name.clone(), version.clone());
+                    cfg.save()?;
+                    println!("{name} pinned to {version}");
+                }
+                ProfileCmd::Unpin { name } => {
+                    cfg.pins.remove(&name);
+                    cfg.save()?;
+                    println!("{name} unpinned");
+                }
+            }
+        }
         Cmd::Mcp {
             read_only,
             tools,
@@ -170,6 +518,7 @@ async fn real_main() -> anyhow::Result<()> {
                     read_only,
                     allow,
                     work_item,
+                    workdir: None,
                 },
             )
             .await?;
@@ -347,7 +696,13 @@ async fn real_main() -> anyhow::Result<()> {
         Cmd::Rollback { env } => pretty(&c.tool("rollback", &json!({"environment": env})).await?),
         Cmd::Tool { name, args } => {
             let a: Value = serde_json::from_str(&args)?;
-            pretty(&c.tool(&name, &a).await?)
+            // inside a wrapped agent every call goes through the CLI's local endpoint
+            match kodehub_cli::agent::local_endpoint() {
+                Some((url, token)) => {
+                    pretty(&kodehub_cli::agent::rpc_tool(&url, &token, None, &name, &a).await?)
+                }
+                None => pretty(&c.tool(&name, &a).await?),
+            }
         }
     }
     Ok(())

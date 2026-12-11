@@ -327,6 +327,17 @@ pub fn mcp_unauthorized(headers: &HeaderMap) -> Response {
     r
 }
 
+/// What the gateway's MCP service offers: every tool of the catalogue, to every caller. What
+/// a caller may then do with a tool is decided by the API behind it (build spec C-29).
+pub fn mcp_options() -> kodehub_cli::mcp::McpOptions {
+    kodehub_cli::mcp::McpOptions {
+        read_only: false,
+        allow: None,
+        work_item: None,
+        workdir: None,
+    }
+}
+
 /// MCP over HTTP: the caller's bearer token is checked here and then used, unchanged, for every
 /// API call the tools make — permissions, scoping and audit are the API's.
 pub async fn mcp(
@@ -344,7 +355,7 @@ pub async fn mcp(
     else {
         return unauthorized();
     };
-    if s.store.authenticate(&token).await.is_err() {
+    if crate::auth::authenticate(&s.store, &token).await.is_none() {
         return unauthorized();
     }
     let msg: Value = match serde_json::from_slice(&body) {
@@ -361,11 +372,7 @@ pub async fn mcp(
         .get("x-kodehub-project")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let opts = kodehub_cli::mcp::McpOptions {
-        read_only: false,
-        allow: None,
-        work_item: None,
-    };
+    let opts = mcp_options();
     let reply = match &msg {
         Value::Array(batch) => {
             let mut out = Vec::new();

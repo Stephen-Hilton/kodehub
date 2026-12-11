@@ -98,6 +98,9 @@ pub fn global_document_collections() -> Vec<&'static str> {
         crate::governance::NOTIFICATIONS,
         crate::oauth::CLIENTS,
         crate::oauth::CODES,
+        // lease records of agents the CLI wraps (build spec H-8, H-10)
+        crate::workflow::AGENT_SESSIONS,
+        crate::workflow::LOCKS,
     ];
     v.extend(crate::identity::IDENTITY_DOCS);
     v
@@ -116,6 +119,10 @@ const GLOBAL_INDEXES: &[(&str, &[&str], bool, bool)] = &[
     ("work_items", &["project", "state"], false, false),
     ("schedule_triggers", &["state"], false, false),
     ("usage", &["project"], false, false),
+    ("agent_sessions", &["project", "started_at"], false, false),
+    ("locks", &["project", "lease_expires"], false, false),
+    ("locks", &["holder"], false, false),
+    ("work_items", &["owner"], false, true),
 ];
 
 /// Create the database and the global collections (registry, identity, settings, audit).

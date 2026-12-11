@@ -71,7 +71,72 @@ const REMOTE_AGENT_WRITES: &[&str] = &[
     "/api/query",
     "/api/traverse",
     "/api/auth/logout",
+    // the workflow of an agent the CLI wraps (build spec A4.5). Opening a session is open to
+    // a remote agent's own token; claim and lock are then refused for anything but a
+    // session's credential (`WRAPPED_ONLY`, C-28), and checkout and submit need its locks.
+    "/api/agent-sessions",
+    "/api/workflow",
 ];
+
+/// Calls only a session wrapped by the Kodehub CLI may make (build spec C-28): claiming work
+/// and locking nodes. Everything else a direct session does (reading, planning, defining
+/// requirements, use cases and tests) stays open to it.
+const WRAPPED_ONLY: &[&str] = &["/api/workflow/claim", "/api/workflow/locks"];
+
+/// True when only a CLI-wrapped session may make this call.
+pub fn wrapped_only(method: &Method, path: &str) -> bool {
+    method != Method::GET && WRAPPED_ONLY.contains(&path)
+}
+
+/// Where a Kubernetes service-account token is verified: `KODEHUB_TOKEN_REVIEW_URL`, or the
+/// cluster's own TokenReview API when this process runs inside one.
+const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+
+/// Have the cluster verify a service-account token; the account's name when it is valid.
+async fn review_service_token(token: &str) -> Option<String> {
+    let dir = std::path::Path::new(SERVICE_ACCOUNT_DIR);
+    let url = match std::env::var("KODEHUB_TOKEN_REVIEW_URL") {
+        Ok(u) if !u.is_empty() => u,
+        _ if dir.join("token").exists() => {
+            "https://kubernetes.default.svc/apis/authentication.k8s.io/v1/tokenreviews".into()
+        }
+        _ => return None,
+    };
+    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+    if let Ok(pem) = std::fs::read(dir.join("ca.crt")) {
+        if let Ok(cert) = reqwest::Certificate::from_pem(&pem) {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    let mut req = builder.build().ok()?.post(url).json(&json!({
+        "apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview",
+        "spec": {"token": token},
+    }));
+    // the reviewer authenticates this hub by its own service account
+    if let Ok(own) = std::fs::read_to_string(dir.join("token")) {
+        req = req.bearer_auth(own.trim());
+    }
+    let v: serde_json::Value = req.send().await.ok()?.json().await.ok()?;
+    if v["status"]["authenticated"] != true {
+        return None;
+    }
+    v["status"]["user"]["username"].as_str().map(str::to_string)
+}
+
+/// Resolve a bearer token to a principal: one of Kodehub's own tokens, or, for a CLI inside
+/// the cluster, the cluster's service identity (build spec C-25). Being inside the cluster
+/// does not make a caller trusted: the cluster verifies the token, and the account must be
+/// bound to an agent user.
+pub async fn authenticate(store: &Store, token: &str) -> Option<Principal> {
+    if token.starts_with("kh") {
+        return store.authenticate(token).await.ok();
+    }
+    if token.matches('.').count() == 2 {
+        let account = review_service_token(token).await?;
+        return store.principal_for_service_account(&account).await.ok();
+    }
+    None
+}
 
 /// True when a remote agent may make this (non-GET) call.
 pub fn remote_agent_may_write(path: &str) -> bool {
@@ -215,11 +280,18 @@ pub async fn check(
     let Some(token) = token else {
         return refuse(unauthorized("sign in required"));
     };
-    let principal = match store.authenticate(&token).await {
-        Ok(p) => p,
-        Err(_) => return refuse(unauthorized("invalid or expired token")),
+    let principal = match authenticate(store, &token).await {
+        Some(p) => p,
+        None => return refuse(unauthorized("invalid or expired token")),
     };
-    if principal.is_remote_agent() && method != Method::GET && !remote_agent_may_write(path) {
+    // C-28: claim and lock only from a session the Kodehub CLI wraps, and the refusal says
+    // what to do instead
+    if wrapped_only(method, path) && principal.session.is_none() {
+        return refuse(crate::ApiError::wrap_required().into_response());
+    }
+    // an agent session writes what a remote agent writes, whoever opened it
+    let limited = principal.is_remote_agent() || principal.session.is_some();
+    if limited && method != Method::GET && !remote_agent_may_write(path) {
         return refuse(forbidden(
             "remote agents add work items, edit requirements and start tests; \
              code, builds and deployments are changed only by Kodehub's internal agents",
@@ -403,5 +475,16 @@ mod tests {
         assert!(!remote_agent_may_write(
             "/api/work-items/x/proposal/versions"
         ));
+        // the workflow of a CLI-wrapped agent
+        assert!(remote_agent_may_write("/api/agent-sessions"));
+        assert!(remote_agent_may_write("/api/workflow/submit"));
+        assert!(wrapped_only(&Method::POST, "/api/workflow/claim"));
+        assert!(wrapped_only(&Method::POST, "/api/workflow/locks"));
+        assert!(
+            !wrapped_only(&Method::GET, "/api/workflow/locks"),
+            "anyone may see who holds a lock"
+        );
+        assert!(!wrapped_only(&Method::POST, "/api/workflow/intent"));
+        assert!(!wrapped_only(&Method::POST, "/api/requirements"));
     }
 }

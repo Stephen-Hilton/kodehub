@@ -108,6 +108,11 @@ pub struct Principal {
     pub display_name: String,
     /// Token record key (for audit and revocation).
     pub token_id: Option<String>,
+    /// The agent session (`agent_sessions` key) when the caller is an agent the Kodehub CLI
+    /// wraps: its credential was obtained by the CLI, and it is good while the CLI's
+    /// heartbeat keeps the session's lease (build spec C-24, C-28).
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 impl Principal {
@@ -725,14 +730,23 @@ impl Store {
                 is_admin: u["is_admin"] == true,
                 display_name: u["display_name"].as_str().unwrap_or_default().into(),
                 token_id: None,
+                session: None,
             });
         }
-        if !(token.starts_with(PAT_PREFIX) || token.starts_with(INTERNAL_PREFIX)) {
+        let wrapped = token.starts_with(crate::workflow::WRAPPED_PREFIX);
+        if !(token.starts_with(PAT_PREFIX) || token.starts_with(INTERNAL_PREFIX) || wrapped) {
             return Err(unauth());
         }
         let t = self.g_get(TOKENS, &key).await?.ok_or_else(unauth)?;
         if t["revoked"] == true || expired(&t["expires_at"]) || t["kind"] == "refresh" {
             return Err(unauth());
+        }
+        // a session credential is exactly that: never a token of another kind with the prefix
+        if wrapped != (t["kind"] == "wrapped") {
+            return Err(unauth());
+        }
+        if wrapped {
+            return self.authenticate_wrapped(&t, key).await;
         }
         let scope: TokenScope = serde_json::from_value(t["scope"].clone()).map_err(|_| unauth())?;
         if t["kind"] == "internal" {
@@ -746,6 +760,7 @@ impl Store {
                 scope: Some(scope),
                 is_admin: false,
                 token_id: Some(key),
+                session: None,
             });
         }
         let agent = t["user"].as_str().unwrap_or_default();
@@ -772,6 +787,7 @@ impl Store {
             is_admin: false,
             display_name: u["display_name"].as_str().unwrap_or_default().into(),
             token_id: Some(key),
+            session: None,
         })
     }
 

@@ -67,7 +67,8 @@ async fn sysadmin_wakes_only_when_needed_and_budget_thins_the_cadence() {
     )
     .await;
     for i in 0..3 {
-        t.ok("POST", "/api/work-items", Some(json!({"agent_type": "coding", "kind": "implement", "target": format!("symbols/s{i}")}))).await;
+        // queued by a person: an agent must name acceptance tests (H-6, D-098)
+        t.uok("POST", "/api/work-items", Some(json!({"agent_type": "coding", "kind": "implement", "target": format!("symbols/s{i}")}))).await;
     }
     let w = o.sysadmin_check().await.unwrap().expect("sysadmin queued");
     assert_eq!(w["agent_type"], "sysadmin");

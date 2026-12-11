@@ -423,8 +423,10 @@ Plumbing that holds no domain knowledge. The ontology lists each as a system typ
 collection is undescribed, but does not validate them: `ontology_node_types` and
 `ontology_edge_types` (the stored ontology itself), the bookkeeping documents in `meta`
 (schema version, ontology hash; the cluster node `meta/cluster` is a graph node),
-`settings` (layered settings), `sessions`, `tokens` (personal and internal access tokens,
-hashed), `oauth_clients`, `oauth_codes`, `usage` (token metering), `notifications`,
+`settings` (layered settings), `sessions`, `tokens` (personal, internal and agent-session
+access tokens, hashed), `agent_sessions` (one agent process wrapped by the Kodehub CLI: its
+heartbeat and lease, H-10), `locks` (a lease on an identity node held by an agent session,
+H-8; one document per node, carrying its project, D-097), `oauth_clients`, `oauth_codes`, `usage` (token metering), `notifications`,
 `schedule_triggers` (event-driven schedule firings), and `import_staging` (a Git import's parsed
 units while the import agent maps them; project-scoped like graph data, but no edges touch it).
 
@@ -550,7 +552,9 @@ the spec's tables do not list (D-083).
 | `deploy_log` | `deploy_logs` | project, immutable | `project` --1:M--> `deploy_log` | One step or attempt of a deployment. Immutable. |
 | `setting` | `settings` | system | — | A layered setting (application, user or org, project). |
 | `session` | `sessions` | system | — | A signed-in browser session. |
-| `token` | `tokens` | system | — | A personal or internal access token, stored as a hash. |
+| `token` | `tokens` | system | — | A personal, internal or agent-session access token, stored as a hash. |
+| `agent_session` | `agent_sessions` | system | — | One agent process wrapped by the Kodehub CLI: its heartbeat and lease (H-10). |
+| `lock` | `locks` | system | — | A lease on an identity node, held by an agent session (H-8). |
 | `oauth_client` | `oauth_clients` | system | — | A registered OAuth client of the remote MCP endpoint. |
 | `oauth_code` | `oauth_codes` | system | — | A one-time OAuth authorization code. |
 | `usage_record` | `usage` | system | — | Token metering for one model call. |
@@ -636,6 +640,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `disabled` | boolean | `fill` | `false` | A10.2 name: `status`. Stored as a boolean: false is status active, true is status disabled. |
 | `last_seen_at` | time | `sys` |  |  |
 | `rate_limit` | integer | `inh` |  | Its hub chain, then the cluster. Requests per minute. |
+| `service_account` | text | `opt` |  | added. The Kubernetes service account a CLI inside the cluster signs in as (system:serviceaccount:<namespace>:<name>), when it has one (C-25). |
 | `display_name` | text | `fill` | copied from `username` | added |
 | `kind` | enum agent | `fill` | `"agent"` | added |
 | `is_admin` | boolean | `fill` | `false` | added |
@@ -664,7 +669,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 |---|---|---|---|---|
 | `project` | ref projects | `req` |  |  |
 | `title` | text | `fill` | computed at creation | A10.2 says req; when left out it is the work's kind and target, saved (D-083). |
-| `state` | text | `fill` | `"queued"` | queued, claimed, waiting_human, blocked, done, failed, cancelled or absorbed. A10.2 lists queued, claimed, negotiating, in_progress, in_review, accepted, rejected, withdrawn; the stages of the work itself are in proposal.state (D-083). |
+| `state` | text | `fill` | `"queued"` | queued, claimed, in_review (handed in by a CLI-wrapped agent, waiting for the hub's review and tests), waiting_human, blocked, done, failed, cancelled or absorbed. A10.2 lists queued, claimed, negotiating, in_progress, in_review, accepted, rejected, withdrawn; the stages of the work itself are in proposal.state (D-083). |
 | `priority` | number | `fill` | `50` | Score from the decision model; static rules if none. |
 | `intent` | document | `opt` |  | What the work declared it will change; also written as intends_changes edges. A10.2 types it as a list of node refs. |
 | `owner` | text | `sys` |  | A10.2 name: `claimed_by`. Set by the claim-and-lease protocol. |
@@ -697,6 +702,11 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `escalated_to` | text | `sys` |  | added |
 | `absorbed_into` | text | `sys` |  | added |
 | `negotiation` | text | `sys` |  | added. The agent_chats thread that negotiated an overlap. |
+| `acceptance_tests` | list | `fill` | `[]` | added. The tests, requirements or use cases that decide the work is done (H-6). Checked when the item is queued through the API. |
+| `flagged_by` | text | `sys` |  | added. Who flagged the target node, for an item a flag queued (H-7). |
+| `next_level_item` | text | `sys` |  | added. The follow-up item that asks for the next level of testing of what this item changed (H-15). |
+| `submitted_by` | text | `sys` |  | added. The agent session that handed the work in. |
+| `agent_test_reports` | list | `sys` |  | added. Test results the agent reported. Not formal: the hub's own runs decide acceptance. |
 | `updated_at` | time | `sys` |  | added |
 | `created_at` | time | `sys` |  | added |
 | `created_by` | ref | `sys` |  | added |

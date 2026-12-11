@@ -1,0 +1,1204 @@
+[
+  {
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "collection/key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_node"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "get_ontology"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "collection": {
+          "description": "collection name",
+          "type": "string"
+        },
+        "filter": {
+          "description": "field \u2192 exact value",
+          "type": "object"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection"
+      ],
+      "type": "object"
+    },
+    "name": "query_nodes"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "direction": {
+          "description": "outbound|inbound|any",
+          "type": "string"
+        },
+        "edges": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "start": {
+          "description": "node id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start"
+      ],
+      "type": "object"
+    },
+    "name": "traverse"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "key": {
+          "description": "code or test key, e.g. verify_credentials",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "name": "get_symbol"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_requirements"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "alternatives": {
+          "type": "array"
+        },
+        "choice": {
+          "description": "what was chosen",
+          "type": "string"
+        },
+        "justifies": {
+          "description": "node ids the decision applies to",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "made_by": {
+          "description": "human or agent id",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "why",
+          "type": "string"
+        },
+        "title": {
+          "description": "title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "choice",
+        "rationale"
+      ],
+      "type": "object"
+    },
+    "name": "create_decision"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "open": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_proposals"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "intent": {
+          "description": "what should change and why",
+          "type": "string"
+        },
+        "requirements": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "name": "open_proposal"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item"
+      ],
+      "type": "object"
+    },
+    "name": "get_proposal"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "attributes": {
+          "type": "object"
+        },
+        "body": {
+          "description": "body without braces/def line",
+          "type": "string"
+        },
+        "component": {
+          "description": "component key for new nodes",
+          "type": "string"
+        },
+        "display_name": {
+          "description": "for new nodes",
+          "type": "string"
+        },
+        "kind": {
+          "description": "function|class|enum|trait|test",
+          "type": "string"
+        },
+        "language": {
+          "description": "rust|python",
+          "type": "string"
+        },
+        "signature": {
+          "description": "name-free signature",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "existing code/test key, or omit for a new node",
+          "type": "string"
+        },
+        "verifies": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item",
+        "signature",
+        "body"
+      ],
+      "type": "object"
+    },
+    "name": "propose_version"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "collection": {
+          "description": "edge collection",
+          "type": "string"
+        },
+        "from": {
+          "description": "node id",
+          "type": "string"
+        },
+        "to": {
+          "description": "node id",
+          "type": "string"
+        },
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item",
+        "collection",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "name": "propose_edge"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "findings": {
+          "type": "array"
+        },
+        "summary": {
+          "description": "summary",
+          "type": "string"
+        },
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item",
+        "findings"
+      ],
+      "type": "object"
+    },
+    "name": "submit_review"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item"
+      ],
+      "type": "object"
+    },
+    "name": "accept_proposal"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "reason": {
+          "description": "why",
+          "type": "string"
+        },
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item"
+      ],
+      "type": "object"
+    },
+    "name": "reject_proposal"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "requirement": {
+          "description": "optional requirement key",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "coverage"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "orphans"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "symbol": {
+          "description": "code key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol"
+      ],
+      "type": "object"
+    },
+    "name": "impact"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "duplicates"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "force": {
+          "type": "boolean"
+        },
+        "scope": {
+          "type": "object"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "run_tests"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "args": {
+          "type": "object"
+        },
+        "environment": {
+          "description": "dev|test|qa|prod",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "code key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol"
+      ],
+      "type": "object"
+    },
+    "name": "run_now"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_releases"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "release": {
+          "description": "release key or label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "release"
+      ],
+      "type": "object"
+    },
+    "name": "get_release"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "release": {
+          "description": "release key or label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "release"
+      ],
+      "type": "object"
+    },
+    "name": "verify_release"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "based_on": {
+          "description": "release key or label",
+          "type": "string"
+        },
+        "build_metadata": {
+          "description": "optional, such as win",
+          "type": "string"
+        },
+        "major": {
+          "type": "integer"
+        },
+        "minor": {
+          "type": "integer"
+        },
+        "name": {
+          "description": "optional human name",
+          "type": "string"
+        },
+        "patch": {
+          "type": "integer"
+        },
+        "prerelease": {
+          "description": "optional, such as beta.1",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "new_release"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "reason": {
+          "description": "why",
+          "type": "string"
+        },
+        "release": {
+          "description": "release key or label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "release"
+      ],
+      "type": "object"
+    },
+    "name": "freeze_release"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "environment": {
+          "description": "environment name",
+          "type": "string"
+        },
+        "reason": {
+          "description": "promote (default) or hotfix",
+          "type": "string"
+        },
+        "release": {
+          "description": "release key or label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "release",
+        "environment"
+      ],
+      "type": "object"
+    },
+    "name": "deploy"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "environment": {
+          "description": "optional environment",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_deployments"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "node": {
+          "description": "collection/key, or `project`",
+          "type": "string"
+        },
+        "release": {
+          "description": "optional release key or label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "type": "object"
+    },
+    "name": "get_document"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "body": {
+          "description": "Markdown; a line `::children` marks where the children appear",
+          "type": "string"
+        },
+        "node": {
+          "description": "collection/key, or `project`",
+          "type": "string"
+        },
+        "reason": {
+          "description": "optional: why, from the work item's change log",
+          "type": "string"
+        },
+        "written_against": {
+          "description": "optional: the node version the text was written from",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "body"
+      ],
+      "type": "object"
+    },
+    "name": "write_document"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "environment": {
+          "description": "environment",
+          "type": "string"
+        }
+      },
+      "required": [
+        "environment"
+      ],
+      "type": "object"
+    },
+    "name": "rollback"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "intro",
+    "outputSchema": {
+      "properties": {
+        "commands": {
+          "description": "CLI commands for files",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "description": "how work is done here",
+          "type": "string"
+        },
+        "tools": {
+          "description": "the workflow tools in calling order",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "text",
+        "tools",
+        "commands"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "agent_type": {
+          "description": "optional: only items for this agent type, such as coding",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "next_work",
+    "outputSchema": {
+      "properties": {
+        "work_item": {
+          "description": "the work item: _key, title, target, acceptance_tests, priority, state, owner, lease_expires",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "work_item"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "agent_type": {
+          "description": "optional: only items for this agent type",
+          "type": "string"
+        },
+        "heartbeat": {
+          "description": "renew the lease of a work item you already hold",
+          "type": "boolean"
+        },
+        "work_item": {
+          "description": "work item key; default: the next claimable one",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "claim",
+    "outputSchema": {
+      "properties": {
+        "heartbeat_secs": {
+          "description": "how often the CLI renews it",
+          "type": "integer"
+        },
+        "lease_expires": {
+          "description": "when the claim ends unless renewed",
+          "type": "string"
+        },
+        "work_item": {
+          "description": "the work item: _key, title, target, acceptance_tests, priority, state, owner, lease_expires",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "work_item"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "description": {
+          "description": "what you will change and why",
+          "type": "string"
+        },
+        "nodes": {
+          "description": "node ids (collection/key)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "name": "declare_intent",
+    "outputSchema": {
+      "properties": {
+        "decision": {
+          "description": "proceed|sequenced|absorbed|negotiate",
+          "type": "string"
+        },
+        "overlaps": {
+          "items": {
+            "properties": {
+              "holder": {
+                "description": "who holds or declared it",
+                "type": "string"
+              },
+              "node": {
+                "description": "node id",
+                "type": "string"
+              },
+              "work_item": {
+                "description": "the other work item",
+                "type": "string"
+              }
+            },
+            "required": [
+              "node"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "decision",
+        "overlaps"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "extend": {
+          "description": "renew locks you already hold",
+          "type": "boolean"
+        },
+        "nodes": {
+          "description": "node ids (collection/key)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "work_item": {
+          "description": "the work item the locks are for",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "name": "lock",
+    "outputSchema": {
+      "properties": {
+        "locks": {
+          "items": {
+            "properties": {
+              "agent": {
+                "description": "who that session is",
+                "type": "string"
+              },
+              "holder": {
+                "description": "the agent session holding it",
+                "type": "string"
+              },
+              "lease_expires": {
+                "description": "when it ends unless renewed",
+                "type": "string"
+              },
+              "node": {
+                "description": "node id",
+                "type": "string"
+              },
+              "work_item": {
+                "description": "what it is for",
+                "type": "string"
+              }
+            },
+            "required": [
+              "node",
+              "holder",
+              "agent",
+              "lease_expires"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "locks"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "have": {
+          "description": "node id to file hash of what you already hold",
+          "type": "object"
+        },
+        "nodes": {
+          "description": "default: every node you have locked",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root": {
+          "description": "optional: the Merkle root of `have`; when it matches, nothing is compared further",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "checkout",
+    "outputSchema": {
+      "properties": {
+        "files": {
+          "items": {
+            "properties": {
+              "content": {
+                "description": "the whole file",
+                "type": "string"
+              },
+              "hash": {
+                "description": "hash of the file",
+                "type": "string"
+              },
+              "node": {
+                "description": "node id",
+                "type": "string"
+              },
+              "path": {
+                "description": "where the file belongs",
+                "type": "string"
+              },
+              "version": {
+                "description": "the node version it shows",
+                "type": "string"
+              }
+            },
+            "required": [
+              "node",
+              "path",
+              "hash",
+              "content"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "match": {
+          "description": "true when the root you sent equals the hub's",
+          "type": "boolean"
+        },
+        "root": {
+          "description": "Merkle root of the files as the hub has them",
+          "type": "string"
+        },
+        "unchanged": {
+          "description": "nodes whose file you already hold",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files",
+        "unchanged",
+        "root",
+        "match"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "done": {
+          "description": "false while more files follow; default true",
+          "type": "boolean"
+        },
+        "files": {
+          "description": "changed files; through the CLI, leave out to submit what changed in the working directory",
+          "items": {
+            "properties": {
+              "component": {
+                "description": "for a new node: the component it belongs to",
+                "type": "string"
+              },
+              "content": {
+                "description": "the whole file",
+                "type": "string"
+              },
+              "node": {
+                "description": "node id of an existing node",
+                "type": "string"
+              },
+              "path": {
+                "description": "file path",
+                "type": "string"
+              },
+              "tests_for": {
+                "description": "for a new test: the code node ids it exercises",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "verifies": {
+                "description": "for a new test: the requirement keys it verifies",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item"
+      ],
+      "type": "object"
+    },
+    "name": "submit_change",
+    "outputSchema": {
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "changed": {
+          "description": "nodes with a new proposed version",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "flagged": {
+          "description": "nodes flagged for the next level of testing",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "properties": {
+              "file": {
+                "description": "the file",
+                "type": "string"
+              },
+              "question": {
+                "description": "what to answer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file",
+              "question"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "state": {
+          "description": "the proposal's state",
+          "type": "string"
+        },
+        "unchanged": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accepted",
+        "changed",
+        "unchanged",
+        "questions",
+        "flagged"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "platform": {
+          "description": "optional: where they ran, such as linux or macos",
+          "type": "string"
+        },
+        "results": {
+          "items": {
+            "properties": {
+              "output": {
+                "description": "optional output",
+                "type": "string"
+              },
+              "status": {
+                "description": "passed|failed",
+                "type": "string"
+              },
+              "test": {
+                "description": "test node id or name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "test",
+              "status"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "work_item": {
+          "description": "work item key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item",
+        "results"
+      ],
+      "type": "object"
+    },
+    "name": "report_test_results",
+    "outputSchema": {
+      "properties": {
+        "failed": {
+          "type": "integer"
+        },
+        "passed": {
+          "type": "integer"
+        },
+        "recorded": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "recorded",
+        "passed",
+        "failed"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_locks"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "description": "optional: follow_up (default), security or next_level_tests",
+          "type": "string"
+        },
+        "node": {
+          "description": "node id (collection/key)",
+          "type": "string"
+        },
+        "reason": {
+          "description": "what is wrong or what is needed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "flag_node"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "acceptance_tests": {
+          "description": "ids of the tests, requirements or use cases that decide the work is done",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "agent_type": {
+          "description": "coding|test_author|review|planning|documentation|\u2026",
+          "type": "string"
+        },
+        "kind": {
+          "description": "free label, such as implement",
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "target": {
+          "description": "node id the work is about",
+          "type": "string"
+        },
+        "task": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "agent_type",
+        "target"
+      ],
+      "type": "object"
+    },
+    "name": "queue_work"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_agent_profiles"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "description": "profile name",
+          "type": "string"
+        },
+        "version": {
+          "description": "optional exact version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "get_agent_profile"
+  }
+]

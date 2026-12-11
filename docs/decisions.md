@@ -4,6 +4,165 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-104 What step S6 does not do
+- **Context:** Step S6 is the customer-side CLI. Some neighbouring things could have been
+  pulled in; they are listed so nobody assumes they exist.
+- **Decision:** Not built in S6, each with its owner:
+  - Quotas, rate limits and agent caps on CLI claims (H-23): S7. A CLI-wrapped agent and the
+    hub's in-process dispatcher take work through the same atomic claim, so an item is never
+    given twice, but nothing yet limits how much one agent claims.
+  - Deleting a node by deleting its file. A file that is gone is simply not submitted; the
+    node stays. Removal is a design change made in the application.
+  - Files other than `.rs` and `.py`. Opaque imported modules have no file form; they are not
+    checked out.
+  - Releasing locks at submit. Locks stay until the session ends or its lease runs out, so an
+    agent can hand in file by file under one lock.
+  - RBAC for TokenReview in the manifests. The in-cluster sign-in (D-099) needs the gateway's
+    service account bound to `system:auth-delegator`. That binding is not in `deploy/k8s/core`
+    yet, because no workload in the cluster runs the CLI until S7 (the local worker) and S9.
+    It is tested against a stand-in TokenReview server, not against the Kind cluster.
+  - A view of sessions and locks in the web application. The API serves both
+    (`GET /api/agent-sessions`, `GET /api/workflow/locks`); no screen shows them yet.
+- **Consequence:** The plan's S7 and S9 pick these up; the audit table in
+  `docs/11-build-spec-audit-and-plan.md` says the same.
+
+## D-103 Public agent profiles are signed with a development key
+- **Context:** C-5 asks for profiles that are versioned, signed and pinnable, with the public
+  key shipped in the CLI. There is no release signing infrastructure yet.
+- **Decision:** Profiles are Markdown files in `crates/kodehub-core/profiles/`
+  (`<name>@<version>.md`). `cargo run -p kodehub-core --example sign_profiles` signs each one
+  (Ed25519 over name, version, title and body) and writes `signed.json` and `public.key`, both
+  checked in and compiled into the hub and the CLI. The private key is
+  `.kode/profile-signing.key` (mode 0600, git-ignored), or the file named by
+  `KODEHUB_PROFILE_SIGNING_KEY_FILE`. The hub serves the signed set (`list_agent_profiles`,
+  `get_agent_profile`); the CLI verifies every profile it fetches against the key it was built
+  with and refuses one that fails. `kodehub profile pin <name> <version>` stores an exact
+  version in the CLI configuration; a fetch of any other version is then refused.
+- **Consequence:** A new machine that changes a profile must sign with its own key, which
+  replaces `public.key`: fine for the pilot, not for a public release, where the key must
+  live with the release process. Changing a profile's text without re-signing fails a unit
+  test (`kodehub-core/src/profiles.rs`).
+
+## D-102 One recorded contract for both MCP servers
+- **Context:** C-29: the CLI's local MCP endpoint and the gateway's MCP service must have
+  identical tool signatures, with a contract test and a drift check. Both already build their
+  list from one catalogue (`kodehub-core/src/tools.rs`), so today they cannot differ by
+  accident; the check has to keep that true when someone gives one side its own list.
+- **Decision:** Each binary prints the list it serves (`kodehub mcp-tools`,
+  `kodehub-server --print-mcp-tools`). `scripts/check-mcp-drift.sh` (in `make check` as
+  `make mcp-drift`) fails when the two differ in a tool's name, parameters, result or
+  description, when one of the eight workflow tools is missing or declares no result, or when
+  either differs from `docs/mcp-contract.json`, the checked-in contract.
+  `scripts/check-mcp-drift.sh --update` rewrites the contract, only when the two agree. The
+  workflow tools declare their results (`outputSchema`) and return them as
+  `structuredContent`. Behind the same signature the CLI does more: `checkout` also writes
+  the files, and `submit_change` without `files` collects them from the working directory.
+- **Consequence:** A change to any tool shows up as a change to `docs/mcp-contract.json` in
+  review. The contract test (`s6_cli.rs`) runs one suite against both servers and checks each
+  result against the declared result.
+
+## D-101 Node files: one node per file, matched by tag, inode, then content
+- **Context:** A4.1 and C-3, C-6, C-7, C-8: agents work on ordinary files; the CLI maps them
+  to nodes and a round trip with no edits must leave the graph unchanged.
+- **Decision:** A code or test node is one file holding one item (a Rust `fn`, `struct`,
+  `enum` or `trait`; a Python `def` or `class`), at
+  `src|tests/<context>/<container>/<component>/<name>.<ext>`. The file is the node's
+  signature and body rendered by `kodehub-core/src/nodefile.rs`, and parsing it back gives the
+  same signature and body, so an unedited file proposes nothing. `.kodehub/manifest.json` maps
+  each path to its node, content hash, version and inode; the file also carries the node id in
+  the extended attribute `user.kodehub.node` where the file system allows it. At submit a file
+  the manifest does not know is matched by the attribute, then by inode (a rename), then by
+  content similarity of at least 0.8 against a missing file's last checked-out text (a delete
+  and recreate). A file still unmatched stops the submit with a question naming it; nothing is
+  accepted while a question is open (`kodehub submit` exits with code 3). `kodehub new-file`
+  and `kodehub move-file` record the intent up front, and the `intro` text tells agents to use
+  them. The file hash is BLAKE3 of the text; the Merkle root is the hash of the sorted
+  `node:hash` lines, a tree of two levels. Checkout sends the hashes the CLI holds and the
+  root; the hub returns only the files that differ.
+- **Consequence:** Files with more than one item, or with text outside the item, are answered
+  with a question instead of being guessed at. A deeper Merkle tree (per directory) is not
+  needed at this size and can replace the root without changing the tool signature.
+
+## D-100 Wrapping is proved by a session credential; a direct session never claims or locks
+- **Context:** C-28: the gateway refuses claim and lock from a session that is not wrapped by
+  the CLI, and a header must not be enough. D-061 and the A10 text say a remote agent "never
+  changes code".
+- **Decision:** `kodehub agent start` opens an agent session with the CLI's own credential
+  (`POST /api/agent-sessions`) and receives a session credential (prefix `khw_`, stored as a
+  hash). That credential is valid only while the session's lease lasts and is the only thing
+  that may call `claim` and `lock` (`auth::check`, which runs in the gateway). Any other
+  caller, a person included, gets 403 with kind `cli_wrap_required` and a text that says to
+  start a CLI-wrapped sub-agent with `kodehub agent start -- <your agent command>`. The
+  wrapped agent never sees a hub credential: it is given a loopback MCP address and a token
+  that is good only for the CLI's local endpoint. A session acts as its remote agent and keeps
+  that agent's limits (no accepting proposals, no deploying, no settings). The older rule is
+  now read as: a direct session cannot change code; a CLI-wrapped one hands in a proposal,
+  which still passes the hub's all-or-nothing gate before anything reaches a release.
+- **Consequence:** There is no attestation: a program that imitates the CLI's protocol with a
+  valid token can open a session. What the rule buys is that every agent that changes code is
+  watched by a heartbeat and holds leases that end when it goes silent. Stronger proof (a
+  signed CLI build) would be a later step.
+
+## D-099 Inside a cluster the CLI signs in with its service account, checked by the cluster
+- **Context:** C-25: inside a cluster the CLI uses the internal gateway address and its
+  service identity; the gateway authenticates both paths.
+- **Decision:** The CLI is inside a cluster when the service-account token and namespace
+  files exist and `KUBERNETES_SERVICE_HOST` is set. It then uses
+  `http://core-gateway.<namespace>.svc.cluster.local:7878` and sends the service-account
+  token, unless an address is given by flag or environment. The address order is flag,
+  `KODEHUB_SERVER_URL`, cluster, configuration file, default; the service-account token is
+  used only when the address came from the cluster. The hub checks a token that looks like a
+  JWT with the cluster's TokenReview API (`KODEHUB_TOKEN_REVIEW_URL` overrides the address,
+  for tests) and maps the reviewed account name to the remote agent whose `service_account`
+  property names it (`PUT /api/agent-users/{key}/service-account`, people only). An account
+  bound to no agent is refused.
+- **Consequence:** Being inside the cluster grants nothing by itself. The service identity is
+  a direct identity like a token: it opens a session, and only the session claims.
+
+## D-098 Acceptance tests are checked when work is queued; a person's first request is the exception
+- **Context:** H-6: every item names a target node and its acceptance tests, checked
+  deterministically. The application already lets a person ask for the first code or the
+  first test of a component that has no tests or requirements yet (Design menu, covered by
+  Playwright). Such a request has nothing to name.
+- **Decision:** `POST /api/work-items` (and so the `queue_work` tool) requires `target` as a
+  node id. `acceptance_tests` are ids of tests, requirements or use cases, each of which must
+  exist. When none are given the hub takes the target's own tests and the requirements that
+  apply to the target or to anything it is inside. If that is still empty the request is
+  refused (400) for every agent and token. For a signed-in person it is accepted with an empty
+  list: the person who asked accepts the result, as they do for anything else they define.
+  Items the hub creates itself (kickoff, retries, rework, flags) are not checked. The target
+  must have the form of a node id; that the node exists is not checked, because planning
+  items are queued about nodes that are still to be created.
+- **Consequence:** An agent can never queue work that nothing decides. A person still can,
+  for the first step of a new node only; the spec's sentence is stricter than that, and this
+  is the one place it is relaxed. Requiring a requirement before any work could be queued
+  would close it, at the cost of the Design menu's two actions on an empty component.
+
+## D-097 Agent sessions and locks are lease records, renewed by the CLI's heartbeat
+- **Context:** H-8, H-10, H-22, C-1, C-24: the CLI starts the agent, watches its process and
+  owns the heartbeat; locks and claims of a silent agent expire after three missed beats.
+- **Decision:** Two system collections, `agent_sessions` and `locks`, hold lease records that
+  carry their project (they are not graph nodes of the ontology's project scope, like `tokens`
+  and `sessions`). The interval is the setting `agent_heartbeat_secs` (default 30); a lease is
+  three intervals. Each heartbeat from the CLI extends the session, the work items it claimed
+  and its locks, and reports the agent's process id. A lock is on an identity node (context,
+  container, component, code or test) and covers what is inside it; a lock is refused while
+  another session holds the node, something above it or something inside it, and the refusal
+  names the holder. `GET /api/workflow/locks` shows live locks to everyone in the project.
+  When the agent's process ends the CLI sends one `exit` signal and stops beating; it does not
+  release anything, so the locks and the claim end by missed heartbeats exactly as they would
+  for a crashed agent. A session whose lease has run out is not revived: its credential stops
+  working, and a CLI that is still running opens a new session without the old claims. Only
+  the first word of the agent command is stored, because a command line can carry secrets.
+  The command string runs through the user's interactive shell (`$SHELL -ic`), so shell
+  functions and aliases start agents (`kodehub agent start -- clauded 2`). One word after
+  `--` is shell text used as given; several words are the words of one command, each kept
+  as one word. Hook signals
+  (`kodehub agent signal`) are recorded as activity on the session and print nothing.
+  `lease_secs` (900) and the in-process engine's leases are unchanged.
+- **Consequence:** A dead agent holds work for at most 90 seconds by default. A submission is
+  validated against the claim and the locks of the session that sends it (H-22).
+
 ## D-096 The cluster script reads ArangoDB through one helper
 - **Context:** The owner's pre-commit secret scan (gitleaks, rule `curl-auth-user`) blocked the
   S5 commit on the new check in `scripts/k8s.sh` that the smoke test's user and project are

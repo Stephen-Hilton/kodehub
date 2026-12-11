@@ -493,6 +493,14 @@ Covers: P-1 – P-6, H-3, H-21, and the Local form of O-5 (O-5 is closed in S9).
 
 ### S6 — A4/A4.1/A4.5 and A3.3: the customer-side CLI
 
+**Status: built** (decisions D-097 to D-104). Tests: `kodehub-server/tests/s6_workflow.rs`,
+`kodehub-server/tests/s6_cli.rs`, unit tests in `kodehub-core/src/nodefile.rs`,
+`kodehub-core/src/profiles.rs`, `kodehub-cli/src/config.rs`, `files.rs`, `agent.rs`,
+`profile.rs`; `scripts/check-mcp-drift.sh` with `docs/mcp-contract.json`. Open (D-104): quotas
+on CLI claims (S7), the TokenReview RBAC binding in the manifests (tested against a stand-in,
+not the cluster), a screen for sessions and locks, and H-6's one exception for a person's
+first request (D-098).
+
 Covers: C-1, C-2, C-3, C-5, C-6, C-7, C-8, C-22, C-24 – C-29, H-5 – H-10, H-14, H-15, H-22,
 and the A8 note on the MCP service.
 

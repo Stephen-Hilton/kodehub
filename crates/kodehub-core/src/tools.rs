@@ -99,7 +99,98 @@ pub fn catalog() -> Vec<ToolDef> {
             method: "PUT", path: "/api/documents", read_only: false },
         ToolDef { name: "rollback", description: "Roll an environment back to the release it previously ran.",
             input_schema: obj(json!({"environment": s("environment")}), &["environment"]), method: "POST", path: "/api/environments/{environment}/rollback", read_only: false },
+        // ---- the workflow tools (build spec C-2): the same eight, with the same signatures, on
+        // the gateway's MCP service and on the CLI's local MCP endpoint (C-29)
+        ToolDef { name: "intro", description: "Read this first. How work is done in Kodehub: code is a graph of nodes, not files; you take work from a queue, declare what you will change, lock it, check it out as files, and submit. Returns the text and the order to call the tools in.",
+            input_schema: obj(json!({}), &[]), method: "GET", path: "/api/workflow/intro", read_only: true },
+        ToolDef { name: "next_work", description: "The highest-priority work item that can be claimed now (nothing is claimed by looking). Each item names its target node and its acceptance tests.",
+            input_schema: obj(json!({"agent_type": s("optional: only items for this agent type, such as coding")}), &[]), method: "GET", path: "/api/workflow/next?agent_type={agent_type}", read_only: true },
+        ToolDef { name: "claim", description: "Claim a work item with a lease, or with heartbeat=true renew the lease of one you hold. Only an agent started through the Kodehub CLI may claim; the CLI then sends the heartbeat for it. Leave out work_item to claim the next one.",
+            input_schema: obj(json!({"work_item": s("work item key; default: the next claimable one"), "agent_type": s("optional: only items for this agent type"), "heartbeat": {"type": "boolean", "description": "renew the lease of a work item you already hold"}}), &[]),
+            method: "POST", path: "/api/workflow/claim", read_only: false },
+        ToolDef { name: "declare_intent", description: "Say which nodes you will change for a work item, before changing them. Returns the overlap with what other agents declared or locked: who, which nodes, and what was decided (proceed, sequenced, absorbed or negotiate).",
+            input_schema: obj(json!({"work_item": s("work item key"), "nodes": {"type": "array", "items": {"type": "string"}, "description": "node ids (collection/key)"}, "description": s("what you will change and why")}), &["work_item", "nodes"]),
+            method: "POST", path: "/api/workflow/intent", read_only: false },
+        ToolDef { name: "lock", description: "Lock the nodes you will change, or with extend=true renew locks you hold. A lock is a lease on the node: others see who holds it, and it ends when your heartbeat stops. Locking a component covers the code and tests inside it. Only an agent started through the Kodehub CLI may lock.",
+            input_schema: obj(json!({"nodes": {"type": "array", "items": {"type": "string"}, "description": "node ids (collection/key)"}, "work_item": s("the work item the locks are for"), "extend": {"type": "boolean", "description": "renew locks you already hold"}}), &["nodes"]),
+            method: "POST", path: "/api/workflow/locks", read_only: false },
+        ToolDef { name: "checkout", description: "The nodes you have locked as ordinary source files, one file per code or test node. Send `have` (node id to the hash of the file you already hold) and only the files that differ come back.",
+            input_schema: obj(json!({"nodes": {"type": "array", "items": {"type": "string"}, "description": "default: every node you have locked"}, "have": {"type": "object", "description": "node id to file hash of what you already hold"}, "root": s("optional: the Merkle root of `have`; when it matches, nothing is compared further")}), &[]),
+            method: "POST", path: "/api/workflow/checkout", read_only: false },
+        ToolDef { name: "submit_change", description: "Submit changed files for a work item you claimed: all at once, or one file at a time with done=false until the last. Each file names its node (or, for a new file, the component it belongs to). Code needs unit tests in the same submission. An unchanged file changes nothing. If a file cannot be matched to a node, nothing is accepted and `questions` says what to answer.",
+            input_schema: obj(json!({"work_item": s("work item key"), "files": {"type": "array", "description": "changed files; through the CLI, leave out to submit what changed in the working directory",
+                "items": {"type": "object", "properties": {"path": s("file path"), "content": s("the whole file"), "node": s("node id of an existing node"), "component": s("for a new node: the component it belongs to"), "tests_for": {"type": "array", "items": {"type": "string"}, "description": "for a new test: the code node ids it exercises"}, "verifies": {"type": "array", "items": {"type": "string"}, "description": "for a new test: the requirement keys it verifies"}}, "required": ["path", "content"]}},
+                "done": {"type": "boolean", "description": "false while more files follow; default true"}}), &["work_item"]),
+            method: "POST", path: "/api/workflow/submit", read_only: false },
+        ToolDef { name: "report_test_results", description: "Report the results of tests you ran for a work item (one entry per test: passed or failed, with output). They are kept with the work item as an agent's report; the hub's own test runs still decide acceptance.",
+            input_schema: obj(json!({"work_item": s("work item key"), "results": {"type": "array", "items": {"type": "object", "properties": {"test": s("test node id or name"), "status": s("passed|failed"), "output": s("optional output")}, "required": ["test", "status"]}}, "platform": s("optional: where they ran, such as linux or macos")}), &["work_item", "results"]),
+            method: "POST", path: "/api/workflow/test-results", read_only: false },
+        ToolDef { name: "list_locks", description: "Who holds a lock on which node, and until when.",
+            input_schema: obj(json!({}), &[]), method: "GET", path: "/api/workflow/locks", read_only: true },
+        ToolDef { name: "flag_node", description: "Mark a node as suspicious or needing follow-up. This queues a work item about the node.",
+            input_schema: obj(json!({"node": s("node id (collection/key)"), "reason": s("what is wrong or what is needed"), "kind": s("optional: follow_up (default), security or next_level_tests")}), &["node", "reason"]),
+            method: "POST", path: "/api/workflow/flags", read_only: false },
+        ToolDef { name: "queue_work", description: "Add a work item to the queue. It must name its target node and its acceptance tests (ids of tests, requirements or use cases); the hub refuses an item without them.",
+            input_schema: obj(json!({"agent_type": s("coding|test_author|review|planning|documentation|…"), "kind": s("free label, such as implement"), "target": s("node id the work is about"), "acceptance_tests": {"type": "array", "items": {"type": "string"}, "description": "ids of the tests, requirements or use cases that decide the work is done"}, "priority": {"type": "integer"}, "task": {"type": "object"}}), &["agent_type", "target"]),
+            method: "POST", path: "/api/work-items", read_only: false },
+        ToolDef { name: "list_agent_profiles", description: "The public agent profiles this hub serves: name, version and title of each (every version).",
+            input_schema: obj(json!({}), &[]), method: "GET", path: "/api/agent-profiles", read_only: true },
+        ToolDef { name: "get_agent_profile", description: "One public agent profile (instructions for a kind of agent, such as a security agent) with its version and its signature. Without a version, the newest.",
+            input_schema: obj(json!({"name": s("profile name"), "version": s("optional exact version")}), &["name"]), method: "GET", path: "/api/agent-profiles/{name}?version={version}", read_only: true },
     ]
+}
+
+/// The eight workflow tools every agent uses (build spec C-2), in the order they are called.
+pub const WORKFLOW_TOOLS: &[&str] = &[
+    "intro",
+    "next_work",
+    "claim",
+    "declare_intent",
+    "lock",
+    "checkout",
+    "submit_change",
+    "report_test_results",
+];
+
+/// What a workflow tool returns (its result schema). The gateway's MCP service and the CLI's
+/// local MCP endpoint publish it as the tool's `outputSchema` (C-29).
+pub fn result_schema(name: &str) -> Option<Value> {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let item = json!({"type": ["object", "null"], "description": "the work item: _key, title, target, acceptance_tests, priority, state, owner, lease_expires"});
+    let lock = json!({"type": "object", "properties": {"node": s("node id"), "holder": s("the agent session holding it"), "agent": s("who that session is"), "work_item": s("what it is for"), "lease_expires": s("when it ends unless renewed")}, "required": ["node", "holder", "agent", "lease_expires"]});
+    Some(match name {
+        "intro" => obj(
+            json!({"text": s("how work is done here"), "tools": {"type": "array", "items": {"type": "string"}, "description": "the workflow tools in calling order"}, "commands": {"type": "array", "items": {"type": "string"}, "description": "CLI commands for files"}}),
+            &["text", "tools", "commands"],
+        ),
+        "next_work" => obj(json!({"work_item": item}), &["work_item"]),
+        "claim" => obj(
+            json!({"work_item": item, "lease_expires": s("when the claim ends unless renewed"), "heartbeat_secs": {"type": "integer", "description": "how often the CLI renews it"}}),
+            &["work_item"],
+        ),
+        "declare_intent" => obj(
+            json!({"decision": s("proceed|sequenced|absorbed|negotiate"), "overlaps": {"type": "array", "items": {"type": "object", "properties": {"node": s("node id"), "work_item": s("the other work item"), "holder": s("who holds or declared it")}, "required": ["node"]}}}),
+            &["decision", "overlaps"],
+        ),
+        "lock" => obj(
+            json!({"locks": {"type": "array", "items": lock}}),
+            &["locks"],
+        ),
+        "checkout" => obj(
+            json!({"files": {"type": "array", "items": {"type": "object", "properties": {"node": s("node id"), "path": s("where the file belongs"), "hash": s("hash of the file"), "version": s("the node version it shows"), "content": s("the whole file")}, "required": ["node", "path", "hash", "content"]}},
+                                 "unchanged": {"type": "array", "items": {"type": "string"}, "description": "nodes whose file you already hold"}, "root": s("Merkle root of the files as the hub has them"), "match": {"type": "boolean", "description": "true when the root you sent equals the hub's"}}),
+            &["files", "unchanged", "root", "match"],
+        ),
+        "submit_change" => obj(
+            json!({"accepted": {"type": "boolean"}, "changed": {"type": "array", "items": {"type": "string"}, "description": "nodes with a new proposed version"}, "unchanged": {"type": "array", "items": {"type": "string"}}, "questions": {"type": "array", "items": {"type": "object", "properties": {"file": s("the file"), "question": s("what to answer")}, "required": ["file", "question"]}}, "flagged": {"type": "array", "items": {"type": "string"}, "description": "nodes flagged for the next level of testing"}, "state": s("the proposal's state")}),
+            &["accepted", "changed", "unchanged", "questions", "flagged"],
+        ),
+        "report_test_results" => obj(
+            json!({"recorded": {"type": "integer"}, "passed": {"type": "integer"}, "failed": {"type": "integer"}}),
+            &["recorded", "passed", "failed"],
+        ),
+        _ => return None,
+    })
 }
 
 /// Turn a tool call into (method, path, body) by filling path placeholders from args.

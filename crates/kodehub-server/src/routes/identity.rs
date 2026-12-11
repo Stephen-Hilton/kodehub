@@ -568,6 +568,29 @@ pub async fn create_agent_user(
 }
 
 #[derive(Deserialize)]
+pub struct ServiceAccount {
+    /// `system:serviceaccount:<namespace>:<name>`, or null to remove the binding.
+    #[serde(default)]
+    pub service_account: Option<String>,
+}
+
+/// Bind a Kubernetes service account to an agent user, so a CLI inside the cluster signs in
+/// as that agent with the cluster's own service identity (build spec C-25).
+pub async fn set_service_account(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(key): Path<String>,
+    Json(b): Json<ServiceAccount>,
+) -> ApiResult<Value> {
+    human(&p)?;
+    Ok(Json(
+        s.store
+            .set_agent_service_account(&p, &key, b.service_account.as_deref())
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
 pub struct Disable {
     #[serde(default = "yes")]
     pub disabled: bool,

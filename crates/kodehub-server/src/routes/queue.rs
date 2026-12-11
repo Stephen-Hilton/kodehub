@@ -51,6 +51,9 @@ pub struct NewItem {
     pub priority: Option<i64>,
     #[serde(default)]
     pub task: Value,
+    /// Ids of the tests, requirements or use cases that decide the work is done (H-6).
+    #[serde(default)]
+    pub acceptance_tests: Vec<String>,
 }
 
 /// Queue work by hand (humans and their external agents; containerized agents go through the
@@ -61,12 +64,19 @@ pub async fn create(
     Extension(who): Extension<Principal>,
     Json(b): Json<NewItem>,
 ) -> ApiResult<Value> {
+    // every item names a target node and its acceptance tests; the check is deterministic
+    // (H-6). Acceptance tests left out are taken from the target's own tests and requirements.
+    let acceptance_tests = s
+        .store
+        .check_new_work(b.target.as_deref(), &b.acceptance_tests, who.is_human())
+        .await?;
     let w = s
         .store
         .enqueue(&NewWorkItem {
             project: p.id.clone(),
             agent_type: b.agent_type,
             kind: b.kind,
+            acceptance_tests,
             target: b.target.as_deref().map(|t| s.store.db.qid(t)).transpose()?,
             priority: b.priority.unwrap_or(kodehub_store::queue::PRIORITY_NORMAL),
             task: b.task,

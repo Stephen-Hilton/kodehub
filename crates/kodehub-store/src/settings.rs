@@ -130,6 +130,12 @@ pub fn registry() -> Vec<SettingDef> {
             description: "Lease length for claimed work items and schedules.",
         },
         SettingDef {
+            key: "agent_heartbeat_secs",
+            default: || json!(30),
+            per_actor: false,
+            description: "How often the Kodehub CLI sends the heartbeat of an agent it wraps, in seconds. A claim or lock held by that agent ends after three missed heartbeats (90 seconds by default).",
+        },
+        SettingDef {
             key: "agent_backend",
             default: || json!("claude_code"),
             per_actor: false,
@@ -448,6 +454,10 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
         | "token_max_lifetime_days" => match v.as_i64() {
             Some(n) if n >= 0 => Ok(()),
             _ => bad("must be a non-negative integer"),
+        },
+        "agent_heartbeat_secs" => match v.as_i64() {
+            Some(n) if (1..=3600).contains(&n) => Ok(()),
+            _ => bad("must be a whole number of seconds from 1 to 3600"),
         },
         "blind_review"
         | "parent_ready_requires_children"

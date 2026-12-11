@@ -16,6 +16,7 @@ pub mod requirements;
 pub mod runs;
 pub mod settings;
 pub mod terminal;
+pub mod workflow;
 
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
@@ -124,6 +125,35 @@ pub fn api() -> Router<AppState> {
         .route("/api/work-items/{key}", get(queue::get))
         .route("/api/work-items/{key}/cancel", post(queue::cancel))
         .route("/api/queue/stats", get(queue::stats))
+        // what an outside agent does (build spec A3.2, A3.3, A3.5, A4.5); the MCP workflow
+        // tools map onto these
+        .route(
+            "/api/agent-sessions",
+            get(workflow::sessions).post(workflow::start_session),
+        )
+        .route(
+            "/api/agent-sessions/{key}/heartbeat",
+            post(workflow::heartbeat),
+        )
+        .route("/api/agent-sessions/{key}/signal", post(workflow::signal))
+        .route("/api/workflow/intro", get(workflow::intro))
+        .route("/api/workflow/next", get(workflow::next_work))
+        .route("/api/workflow/claim", post(workflow::claim))
+        .route("/api/workflow/intent", post(workflow::declare_intent))
+        .route(
+            "/api/workflow/locks",
+            get(workflow::locks).post(workflow::lock),
+        )
+        .route("/api/workflow/checkout", post(workflow::checkout))
+        .route("/api/workflow/submit", post(workflow::submit))
+        .route("/api/workflow/test-results", post(workflow::test_results))
+        .route("/api/workflow/flags", post(workflow::flag))
+        .route("/api/agent-profiles", get(workflow::profiles))
+        .route("/api/agent-profiles/{name}", get(workflow::profile))
+        .route(
+            "/api/agent-users/{key}/service-account",
+            put(identity::set_service_account),
+        )
         .route(
             "/api/schedules",
             get(queue::schedules).post(queue::create_schedule),

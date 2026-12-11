@@ -75,6 +75,9 @@ pub struct NewWorkItem {
     /// A short title; when left out it is made from the kind and the target, and saved.
     #[serde(default)]
     pub title: Option<String>,
+    /// The tests, requirements or use cases that decide the work is done (H-6).
+    #[serde(default)]
+    pub acceptance_tests: Vec<String>,
 }
 
 fn normal() -> i64 {
@@ -226,7 +229,11 @@ impl Store {
 
     /// Claimable items: queued (or with an expired lease), every dependency done, highest
     /// priority first.
-    async fn claimable(&self, agent_types: &[String], limit: usize) -> Result<Vec<Value>> {
+    pub(crate) async fn claimable(
+        &self,
+        agent_types: &[String],
+        limit: usize,
+    ) -> Result<Vec<Value>> {
         self.g_aql(
             "FOR w IN @@w
                FILTER (w.state == 'queued' OR (w.state == 'claimed' AND w.lease_expires < @now))
@@ -467,6 +474,15 @@ impl Store {
             target: w["target"].as_str().map(str::to_string),
             release: w["release"].as_str().map(str::to_string),
             title: None,
+            // a retry is decided by the same tests as the attempt it follows
+            acceptance_tests: w["acceptance_tests"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
             priority: PRIORITY_HIGH,
             task: if escalate {
                 json!({"escalated_from": key, "original": w["task"], "reason": reason,
@@ -587,7 +603,7 @@ impl Store {
         let rows = self
             .g_aql(
                 "FOR w IN @@w FILTER w._key == @c
-                   AND w.state IN ['queued', 'waiting_human', 'claimed', 'blocked'] RETURN w",
+                   AND w.state IN ['queued', 'waiting_human', 'claimed', 'blocked', 'in_review'] RETURN w",
                 json!({"@w": WORK_ITEMS, "c": work_item}),
             )
             .await?;

@@ -114,6 +114,7 @@ impl Store {
             is_admin: false,
             display_name: human.to_string(),
             token_id: None,
+            session: None,
         };
         match self.create_agent_user(&p, &name, None).await {
             Ok(u) => Ok(u["key"].as_str().unwrap_or_default().to_string()),

@@ -12,7 +12,7 @@ export KODEHUB_DB ?= kodehub
 -include local.mk
 export KODEHUB_ENV_FILE ?=
 
-.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms packaging layers test test-unit test-integration test-gateway app-check ui-test live-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
+.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms packaging layers mcp-drift test test-unit test-integration test-gateway app-check ui-test live-test live-agent-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
 
 help:
 	@echo "make up       the core in Kind (API, MCP and the web application through core-gateway on http://127.0.0.1:17878)"
@@ -21,7 +21,8 @@ help:
 	@echo "make seed     import examples/auth-poc (server must be running)"
 	@echo "make desktop  Tauri desktop app (with make dev running)"
 	@echo "make live-test  live agent tests on the Claude Code backend (DEV#_TOKEN by name)"
-	@echo "make check    fmt, clippy -D warnings, retired-terms, packaging and layer checks, unit + integration tests"
+	@echo "make live-agent-test  one real agent wrapped by the CLI (KODEHUB_LIVE_AGENT_COMMAND, default: clauded 2)"
+	@echo "make check    fmt, clippy -D warnings, retired-terms, packaging, layer and MCP drift checks, unit + integration tests"
 	@echo "              (the server's again through the gateway), UI typecheck/unit + Playwright e2e, the cluster check"
 	@echo "make ui-test  Playwright end-to-end tests of the desktop UI (web build)"
 
@@ -110,12 +111,23 @@ packaging:
 layers:
 	scripts/check-layers.sh
 
-check: fmt lint terms packaging layers test app-check ui-test k8s-check
+# The CLI's local MCP endpoint and the gateway's MCP service offer the same tools, with the
+# same parameters and results, as recorded in docs/mcp-contract.json (build spec C-29)
+mcp-drift: build
+	scripts/check-mcp-drift.sh
+
+check: fmt lint terms packaging layers mcp-drift test app-check ui-test k8s-check
 	@echo "make check: all green"
 
 # Live tests with real Claude Code agents (subscription token chosen by env var NAME).
 live-test: db build
 	KODEHUB_LIVE_TOKEN_ENV=$${KODEHUB_LIVE_TOKEN_ENV:-DEV1_TOKEN} KODEHUB_LIVE_DEMO=1 cargo test -p kodehub-server --test m4_claude_mcp --test m5_live_claude_code -- --nocapture
+
+# One real agent started through the CLI with the developer's own shell command (a shell
+# function such as `clauded 2` works: the command runs in the interactive shell). Not part
+# of `make check`: it needs a signed-in agent harness on this machine.
+live-agent-test: db build
+	KODEHUB_LIVE_AGENT_COMMAND="$${KODEHUB_LIVE_AGENT_COMMAND:-clauded 2}" cargo test -p kodehub-server --test s6_cli a_real_agent -- --nocapture
 
 ui-test: db build
 	@# the browser build must match the installed Playwright (no-op when it is already there)

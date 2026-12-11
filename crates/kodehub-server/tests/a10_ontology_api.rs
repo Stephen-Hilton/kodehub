@@ -262,7 +262,7 @@ async fn nodes_report_their_singular_type_and_global_nodes_are_not_read_generica
         .uok(
             "POST",
             "/api/work-items",
-            Some(json!({"agent_type": "coding", "kind": "implement"})),
+            Some(json!({"agent_type": "coding", "kind": "implement", "target": "code/hash_password"})),
         )
         .await;
     let listed = t.ok("GET", "/api/work-items", None).await;

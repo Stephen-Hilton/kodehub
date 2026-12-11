@@ -87,6 +87,16 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
     ],
   },
   {
+    key: "agent_heartbeat_secs",
+    label: "Agent heartbeat (seconds)",
+    kind: "number",
+    advanced: true,
+    help: [
+      "How often the Kodehub CLI tells the hub that an agent it started is still running. An agent that misses three heartbeats in a row loses its locks and its claimed work, so another agent can take over. Default: 30.",
+      "Lower it to free the work of a crashed agent sooner; raise it on a slow or unreliable network, where a short interval would drop agents that are still working. Between 1 and 3600.",
+    ],
+  },
+  {
     key: "budget_usd",
     label: "Model spend budget (USD)",
     kind: "number",

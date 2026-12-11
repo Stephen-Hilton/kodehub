@@ -41,6 +41,15 @@ impl ApiError {
             message: m.into(),
         }
     }
+    /// The refusal of a claim, lock, checkout or submission from a session the Kodehub CLI
+    /// did not start (build spec C-28).
+    pub fn wrap_required() -> Self {
+        ApiError {
+            status: StatusCode::FORBIDDEN,
+            kind: "cli_wrap_required",
+            message: kodehub_store::workflow::WRAP_REFUSAL.into(),
+        }
+    }
     pub fn internal(m: impl Into<String>) -> Self {
         ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,

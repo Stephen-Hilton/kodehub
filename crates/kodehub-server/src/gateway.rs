@@ -166,7 +166,7 @@ async fn handle(State(g): State<Gateway>, mut req: Request) -> Response {
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(|t| t.trim().to_string());
         let ok = match token {
-            Some(t) => g.store.authenticate(&t).await.is_ok(),
+            Some(t) => auth::authenticate(&g.store, &t).await.is_some(),
             None => false,
         };
         if !ok {

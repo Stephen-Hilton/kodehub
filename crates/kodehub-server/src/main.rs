@@ -12,6 +12,10 @@ struct Args {
     /// Serve the built desktop UI from this directory (e.g. app/dist).
     #[arg(long, env = "KODEHUB_STATIC_DIR")]
     static_dir: Option<std::path::PathBuf>,
+    /// Print the tool list of this hub's MCP service (names, parameters, results) as JSON
+    /// and exit. `scripts/check-mcp-drift.sh` compares it with the CLI's (build spec C-29).
+    #[arg(long)]
+    print_mcp_tools: bool,
 }
 
 #[tokio::main]
@@ -23,6 +27,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
+    if args.print_mcp_tools {
+        let tools = kodehub_cli::mcp::tool_list(&kodehub_server::routes::oauth::mcp_options());
+        println!("{}", serde_json::to_string_pretty(&tools)?);
+        return Ok(());
+    }
     let cfg = Config::load();
     let bind = args.bind.unwrap_or(cfg.server.bind.clone());
     let store = Store::open(ArangoConfig::from_env()).await?;

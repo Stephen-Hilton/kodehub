@@ -15,6 +15,63 @@ pub struct McpOptions {
     pub allow: Option<BTreeSet<String>>,
     /// Work item key injected into proposal tools (agent sessions).
     pub work_item: Option<String>,
+    /// The CLI's local endpoint only: the working directory of the agent it wraps. With it,
+    /// `checkout` also writes the files there and `submit_change` without `files` submits
+    /// what changed there. The tools' signatures are the same either way (C-29); this is
+    /// where the call is routed, behind the scenes.
+    pub workdir: Option<std::path::PathBuf>,
+}
+
+/// A tool's answer as MCP content. A tool that declares what it returns also carries the
+/// value itself (`structuredContent`).
+fn tool_result(name: &str, v: &Value) -> Value {
+    let mut r = json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(v).unwrap_or_default()}], "isError": false});
+    if kodehub_core::tools::result_schema(name).is_some() && v.is_object() {
+        r["structuredContent"] = v.clone();
+    }
+    r
+}
+
+/// Call a tool. Through the CLI's local endpoint, the two file tools also do their work in
+/// the agent's working directory.
+async fn call_tool(
+    client: &Client,
+    opts: &McpOptions,
+    name: &str,
+    args: &Value,
+) -> anyhow::Result<Value> {
+    let Some(dir) = opts.workdir.as_deref() else {
+        return client.tool(name, args).await;
+    };
+    let mut args = args.clone();
+    match name {
+        "checkout" => {
+            // tell the hub what is already here, so only what differs is downloaded (H-9)
+            if args.get("have").is_none() {
+                let (have, root) = crate::files::have(dir);
+                if !have.is_empty() {
+                    args["have"] = json!(have);
+                    args["root"] = json!(root);
+                }
+            }
+            let v = client.tool(name, &args).await?;
+            crate::files::write_checkout(dir, &v).map_err(|e| anyhow::anyhow!(e))?;
+            Ok(v)
+        }
+        "submit_change" if args.get("files").is_none_or(Value::is_null) => {
+            // work out which nodes changed, and ask about any file that cannot be matched
+            let c = crate::files::collect(dir, &[]).map_err(|e| anyhow::anyhow!(e))?;
+            if !c.questions.is_empty() {
+                return Ok(
+                    json!({"accepted": false, "changed": [], "unchanged": c.unchanged,
+                                 "questions": c.questions, "flagged": [], "state": null}),
+                );
+            }
+            args["files"] = json!(c.files);
+            client.tool(name, &args).await
+        }
+        _ => client.tool(name, &args).await,
+    }
 }
 
 pub fn tool_list(opts: &McpOptions) -> Vec<Value> {
@@ -22,7 +79,14 @@ pub fn tool_list(opts: &McpOptions) -> Vec<Value> {
         .into_iter()
         .filter(|t| !opts.read_only || t.read_only)
         .filter(|t| opts.allow.as_ref().map(|a| a.contains(t.name)).unwrap_or(true))
-        .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema}))
+        .map(|t| {
+            let mut v = json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema});
+            // the workflow tools also say what they return (build spec C-29)
+            if let Some(out) = kodehub_core::tools::result_schema(t.name) {
+                v["outputSchema"] = out;
+            }
+            v
+        })
         .collect()
 }
 
@@ -43,7 +107,7 @@ pub async fn handle(client: &Client, opts: &McpOptions, msg: &Value) -> Option<V
                 "protocolVersion": v,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "kodehub", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Kodehub graph API: code lives as code/test nodes with immutable versions, organised in C4 and releases, linked to requirements and tests. Use list_requirements, coverage, get_symbol, impact, traverse to read; proposal tools (on a work item) to propose changes.",
+                "instructions": "Kodehub: code lives as code and test nodes with immutable versions, organised in C4 and releases, linked to requirements and tests. Call `intro` first: it explains how work is done (next_work, claim, declare_intent, lock, checkout, submit_change, report_test_results). Use list_requirements, coverage, get_symbol, impact and traverse to read.",
             }))
         }
         "ping" => Ok(json!({})),
@@ -70,10 +134,8 @@ pub async fn handle(client: &Client, opts: &McpOptions, msg: &Value) -> Option<V
                         o.insert("work_item".into(), json!(wi));
                     }
                 }
-                match client.tool(&name, &args).await {
-                    Ok(v) => Ok(
-                        json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "isError": false}),
-                    ),
+                match call_tool(client, opts, &name, &args).await {
+                    Ok(v) => Ok(tool_result(&name, &v)),
                     Err(e) => Ok(
                         json!({"content": [{"type": "text", "text": e.to_string()}], "isError": true}),
                     ),

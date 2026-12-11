@@ -301,7 +301,7 @@ export const api = {
   decide: (key: string, approve: boolean, note = "") => call<Json>("POST", `/api/approvals/${key}/decide`, { approve, note }),
   notifications: () => call<Json[]>("GET", "/api/notifications?unread=true"),
   readNotification: (key: string) => call<Json>("POST", `/api/notifications/${key}/read`),
-  createWorkItem: (b: { agent_type: string; kind: string; target?: string; task: Json; priority?: number }) => call<Json>("POST", "/api/work-items", b),
+  createWorkItem: (b: { agent_type: string; kind: string; target: string; acceptance_tests?: string[]; task: Json; priority?: number }) => call<Json>("POST", "/api/work-items", b),
   kickoff: (project: string) => call<Json>("POST", `/api/projects/${project}/kickoff`),
   testContainerTypes: () => call<Json[]>("GET", "/api/test-container-types"),
   // the Design graph (UI review 3.1): a person adds nodes and relationships directly

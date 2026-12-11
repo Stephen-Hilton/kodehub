@@ -40,7 +40,8 @@ async fn remote_agents_direct_work_but_never_change_code() {
             "POST",
             "/api/work-items",
             Some(
-                json!({"agent_type": "coding", "kind": "task", "target": "symbols/hash_password",
+                json!({"agent_type": "coding", "kind": "task", "target": "code/hash_password",
+                        "acceptance_tests": ["tests/test_hashes_are_salted_argon2id"],
                         "task": {"note": "from a remote agent"}}),
             ),
         )

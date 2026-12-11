@@ -174,6 +174,16 @@ documentation agent, release documents, the project page and the documentation b
 `app/e2e/docs.spec.ts`. Opening a project shows its project page (its README, kept in the
 graph); the Kodehub mark at the left of the top bar returns to it.
 
+Build spec A4, A4.1, A4.5 and A3.3 (the customer-side CLI: configuration, wrapped agents with a
+heartbeat, locks and leases, files in and out, the two MCP servers with one contract, signed
+profiles): `kodehub-server/tests/s6_workflow.rs` (the hub's side), `kodehub-server/tests/s6_cli.rs`
+(the `kodehub` binary against real hubs, the contract suite, the drift check),
+`kodehub-core/src/nodefile.rs`, `kodehub-core/src/profiles.rs`, `kodehub-cli/src/config.rs`,
+`files.rs`, `agent.rs`, `profile.rs` (unit). `make mcp-drift` (part of `make check`) compares the
+two tool lists with `docs/mcp-contract.json`. `make live-agent-test` starts one real agent
+through the CLI (`KODEHUB_LIVE_AGENT_COMMAND`, default `clauded 2`); it is not part of
+`make check`.
+
 | Milestone | Acceptance tests |
 | --- | --- |
 | M0 | `/health` (server + DB), `make check` |
@@ -201,3 +211,62 @@ KODEHUB_TOKEN=khp_… claude mcp add kodehub -- $(pwd)/target/debug/kodehub mcp
 ```
 
 The embedded terminal offers to do this for you as soon as you run `claude` inside it.
+
+A session connected this way is a direct session: it reads, plans and writes requirements, use
+cases and tests. It cannot claim work or lock nodes; the gateway refuses and says to start a
+CLI-wrapped agent instead.
+
+## Agents that change code: start them with the CLI
+
+Any agent harness works (Claude Code, an OpenAI or Qwen harness, a local model): the CLI takes
+any shell command and runs it in your interactive shell (`$SHELL -ic`), so shell functions and
+aliases from your profile work.
+
+```sh
+# once: where the hub is, who you are, which project (saved in $KODEHUB_HOME/cli.toml, mode 0600)
+printf '%s\n' "$TOKEN" | kodehub config set --hub http://127.0.0.1:17878 --token-stdin --project my_project
+kodehub config show
+
+# start an agent in a working directory; everything after -- is your command
+kodehub agent start --dir ~/work/my_project -- clauded 2
+# one quoted string is shell text, used as it is: variables are expanded by the agent's shell
+kodehub agent start -- 'clauded 2 --mcp-config "$KODEHUB_MCP_CONFIG"'
+kodehub agent start -- 'clauded 2 -p "Call intro, then do the next work item" --mcp-config "$KODEHUB_MCP_CONFIG"'
+```
+
+Several words after `--` are the words of one command (an argument with spaces stays one
+argument). To use a variable the CLI sets, such as `$KODEHUB_MCP_CONFIG`, give the command as
+one quoted string, as above; otherwise your own shell expands it before the CLI runs. A harness
+has to be told about the MCP endpoint (for Claude Code, `--mcp-config`); `clauded 2` on its own
+starts the agent with a heartbeat but without the Kodehub tools.
+
+The CLI opens an agent session at the hub, starts the command, watches its process and sends a
+heartbeat (every 30 seconds by default, the project setting `agent_heartbeat_secs`). When the
+process ends the heartbeat stops; after three missed heartbeats the hub releases the agent's
+locks and its claimed work. The agent is never given a hub credential. It gets a local MCP
+endpoint, which the CLI writes to `.kodehub/mcp.json` in the working directory and exports:
+
+| Variable | What it is |
+| --- | --- |
+| `KODEHUB_MCP_CONFIG` | Path of an MCP configuration file naming the local endpoint (for `--mcp-config`) |
+| `KODEHUB_MCP_URL`, `KODEHUB_MCP_TOKEN` | The local endpoint and its token, for harnesses configured another way |
+| `KODEHUB_WORKDIR` | The working directory the files are written to |
+
+The tools are the same on the local endpoint and on the hub's `/mcp`. An agent calls `intro`
+first; it describes the workflow: `next_work`, `claim`, `declare_intent`, `lock`, `checkout`
+(the locked nodes arrive as ordinary files, one node per file), edit and test, `submit_change`,
+`report_test_results`. Inside the agent's shell the same steps are commands:
+
+```sh
+kodehub checkout                       # write the locked nodes as files (only changed ones are sent)
+kodehub new-file tests/x.rs --component password-hashing --tests-for code/check_password
+kodehub move-file old/path.rs new/path.rs
+kodehub submit --work-item wi-…        # hand everything in; --partial or --file to go step by step
+kodehub agent signal --kind tool_call  # from an agent hook: recorded as activity, prints nothing
+kodehub profile list | fetch <name> | pin <name> <version> | unpin <name>
+```
+
+A submission with code needs unit tests, becomes a proposal on the work item and goes through
+the hub's review and tests like any other; nothing reaches a release until the hub accepts it.
+Inside a Kubernetes cluster the CLI finds the gateway and signs in with its service account
+(bind the account to an agent user first: `PUT /api/agent-users/{key}/service-account`).

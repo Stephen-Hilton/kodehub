@@ -79,6 +79,7 @@ node remote_agents remote_agent global hub:remote_agents | An external AI client
   disabled boolean fill =false spec:status | Stored as a boolean: false is status active, true is status disabled.
   last_seen_at time sys
   rate_limit integer inh | Its hub chain, then the cluster. Requests per minute.
+  service_account text opt + | The Kubernetes service account a CLI inside the cluster signs in as (system:serviceaccount:<namespace>:<name>), when it has one (C-25).
   display_name text fill copy(username) +
   kind enum(agent) fill ="agent" +
   is_admin boolean fill =false +
@@ -101,7 +102,7 @@ node secrets secret global | A credential. Holds ciphertext only.
 node work_items work_item global hub:work_queue | One unit of queued work. Global so every orchestrator replica can claim across projects.
   project ref(projects) req
   title text fill computed | A10.2 says req; when left out it is the work's kind and target, saved (D-083).
-  state text fill ="queued" | queued, claimed, waiting_human, blocked, done, failed, cancelled or absorbed. A10.2 lists queued, claimed, negotiating, in_progress, in_review, accepted, rejected, withdrawn; the stages of the work itself are in proposal.state (D-083).
+  state text fill ="queued" | queued, claimed, in_review (handed in by a CLI-wrapped agent, waiting for the hub's review and tests), waiting_human, blocked, done, failed, cancelled or absorbed. A10.2 lists queued, claimed, negotiating, in_progress, in_review, accepted, rejected, withdrawn; the stages of the work itself are in proposal.state (D-083).
   priority number fill =50 | Score from the decision model; static rules if none.
   intent document opt | What the work declared it will change; also written as intends_changes edges. A10.2 types it as a list of node refs.
   owner text sys spec:claimed_by | Set by the claim-and-lease protocol.
@@ -134,6 +135,11 @@ node work_items work_item global hub:work_queue | One unit of queued work. Globa
   escalated_to text sys +
   absorbed_into text sys +
   negotiation text sys + | The agent_chats thread that negotiated an overlap.
+  acceptance_tests list fill =[] + | The tests, requirements or use cases that decide the work is done (H-6). Checked when the item is queued through the API.
+  flagged_by text sys + | Who flagged the target node, for an item a flag queued (H-7).
+  next_level_item text sys + | The follow-up item that asks for the next level of testing of what this item changed (H-15).
+  submitted_by text sys + | The agent session that handed the work in.
+  agent_test_reports list sys + | Test results the agent reported. Not formal: the hub's own runs decide acceptance.
   updated_at time sys +
   created_at time sys +
   created_by ref sys +
@@ -549,7 +555,9 @@ node deploy_logs deploy_log project immutable | One step or attempt of a deploym
 
 node settings setting system | A layered setting (application, user or org, project).
 node sessions session system | A signed-in browser session.
-node tokens token system | A personal or internal access token, stored as a hash.
+node tokens token system | A personal, internal or agent-session access token, stored as a hash.
+node agent_sessions agent_session system | One agent process wrapped by the Kodehub CLI: its heartbeat and lease (H-10).
+node locks lock system | A lease on an identity node, held by an agent session (H-8).
 node oauth_clients oauth_client system | A registered OAuth client of the remote MCP endpoint.
 node oauth_codes oauth_code system | A one-time OAuth authorization code.
 node usage usage_record system | Token metering for one model call.

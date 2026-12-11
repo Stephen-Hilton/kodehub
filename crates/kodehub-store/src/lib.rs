@@ -30,6 +30,7 @@ pub mod store;
 pub mod test_types;
 pub mod testutil;
 pub mod tree;
+pub mod workflow;
 
 pub use arango::{
     request_actor, request_project, spawn_scoped, with_actor, with_project, Arango, ArangoConfig,

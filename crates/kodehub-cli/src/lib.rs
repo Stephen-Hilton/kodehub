@@ -1,6 +1,12 @@
-//! `kodehub` CLI and MCP server. Both talk to the server only through its HTTP API.
+//! `kodehub` CLI and MCP server. Both talk to the hub only through its API and MCP service
+//! (build spec C-22). The CLI's narrow job (C-23): its configuration, wrapping an agent and
+//! sending its heartbeat, file checkout and path mapping, and a small local MCP endpoint.
 
+pub mod agent;
+pub mod config;
+pub mod files;
 pub mod mcp;
+pub mod profile;
 
 use serde_json::Value;
 
@@ -82,7 +88,19 @@ impl Client {
     }
 }
 
+impl Client {
+    /// The client the CLI's configuration describes (build spec C-22, C-25): inside a
+    /// cluster the gateway's internal address and the service identity, otherwise the
+    /// configured address and token. A flag or the environment overrides either.
+    pub fn from_config(flag_url: Option<String>) -> Self {
+        let r = config::resolve(flag_url);
+        let mut c = Client::new(&r.url);
+        c.token = r.token;
+        c.project = r.project;
+        c
+    }
+}
+
 pub fn server_url(flag: Option<String>) -> String {
-    flag.or_else(|| std::env::var("KODEHUB_SERVER_URL").ok())
-        .unwrap_or_else(|| kodehub_core::config::Config::load().server.url)
+    config::resolve(flag).url
 }
