@@ -51,6 +51,20 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-068 One gateway container; the CLI keeps its name (spec update, 2026-12-10)
+- **Context:** The local gateway idea (D-067) generalised: every cluster needs one entry point, and the CLI
+  now looked too small a name.
+- **Decision:** Every cluster has one container named `gateway`, the same in every configuration, handling
+  API, MCP routing, authentication and authorization. In Local it routes inside the cluster; with a hosted
+  core it forwards to it. The admin web app is its own small container. The CLI keeps its name for the
+  narrow job of wrapping an agent, heartbeat, checkout and a local MCP endpoint. It detects whether it is
+  inside the gateway's cluster, and the gateway authenticates every CLI either way. People may connect
+  Claude Code directly through MCP for additive work, or through the CLI for full agent behaviour.
+  The name `local gateway` is dropped. The web-app separation and the in-cluster-is-not-trusted rule
+  were my recommendations, accepted in conversation.
+- **Consequence:** Build spec O-5, C-23, P-5, A4.5 (C-24 to C-27) and the container table updated.
+  Supersedes the naming in D-067.
+
 ## D-067 Local gateway for a local ephemeral side with a hosted core (spec update, 2026-12-10)
 - **Context:** A hosted customer who runs their own ephemeral cluster needs the CLI to work unchanged.
 - **Decision:** A lightweight local gateway (name is my proposal) beside the local cluster accepts the
