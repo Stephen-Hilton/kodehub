@@ -59,10 +59,11 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   persistent core (graph, queue, locks, releases, API and MCP, access control, backups) and the
   orchestration agent, which tends the cluster and cannot see coding agents' work. The customer chooses
   which other parts Kodehub also runs from a short fixed module list: Testing, Build and release, Agents,
-  or Everything. Pricing is a core fee plus module compute and tokens plus a markup (20% is an example),
-  with an optional budget cap. D-065's placement rules (hub never calls a generative LLM; tier two
+  or Everything, pre-bundled into a few standard packages so there are not as many cluster configurations
+  as customers. Pricing: an entry price for the core, kept as low as possible while revenue positive, plus module
+  compute and tokens plus a markup that must cover all costs (20% is an example), with an optional budget cap. D-065's placement rules (hub never calls a generative LLM; tier two
   work on the customer's side) now describe Hosted with only the core. I renamed the container prefixes
-  to `core-`, `host-` and `agent-` because the tier names are retired; this was my choice.
+  to `core-` and `hosted-` (Stephen: hosting is a range of shades, so host and agent are one family) because the tier names are retired.
 - **Consequence:** Build spec Overview, A1 to A2, A3 intro, A5 to A9, DOC-8, C-22, C-23, H-27, H-30 and
   A12 rewritten. A marketplace for third-party agents is noted as a future feature (F-9). Supersedes D-065.
 
