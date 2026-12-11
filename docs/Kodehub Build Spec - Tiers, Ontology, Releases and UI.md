@@ -172,7 +172,7 @@ tests/                         tests, mirroring the src layout
 ```
 
 - **C-14** The project is the repository. The project document is the root `README.md`. Release documents go under `docs/`.
-- **C-15** Contexts, containers and components are nested folders under `src/`. Each has a `README.md` that is its document. Code nodes do not get their own README. The folder tree follows the `contains` hierarchy. Tests live under `tests/` in the same shape.
+- **C-15** The names context, container and component are used as they are, in the UI, the documents and the folders. This is a deliberate, opinionated choice: Kodehub follows the C4 model and does not offer other names. Contexts, containers and components are nested folders under `src/`. Each has a `README.md` that is its document. Code nodes do not get their own README. The folder tree follows the `contains` hierarchy. Tests live under `tests/` in the same shape.
 - **C-16** GitHub cannot expand accordions. Where the Kodehub UI shows a child directive, the exported README shows a plain link to the child's README in the repository. The top README says "explore the code" and links to the contexts. Nothing is expanded in place.
 - **C-17** A node used in many places in the graph is written once, at one canonical path. Other places use the language's own import or reference. No symlinks, because they do not travel well to Windows and GitHub shows them as plain text. No silent copies, because an edit to a copy could not be mapped back to a single node. If a real copy is ever needed, it is marked generated and read-only, and the sync rejects edits to it. The same applies when code is deployed to a file system.
 - **C-18** The manifest from path to node id (section A4.1) covers this layout, so renames and moves still map back to the right node.
@@ -688,13 +688,12 @@ Each project gets user documentation that is part of the graph, in the same way 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
 2.  Design detail for the bidirectional GitHub sync, which is itself decided and whose push rule is set in 4.2: how changes pulled from GitHub are applied when the graph is ahead, and how repeat imports are handled.
 3.  Documentation: should the coding agent write its own node document, or always a separate lightweight agent (DOC-5)? What default depth (DOC-7)?
-4.  Names for the child levels in documents and folders: contexts, containers and components are used as the C4 names, but a friendlier name may suit the UI and the repository layout.
-5.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
-6.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
-7.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
-8.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
-9.  Federation, discovery and free-tier economics (section 9).
-10.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+4.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
+5.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
+6.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
+7.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
+8.  Federation, discovery and free-tier economics (section 9).
+9.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
 
 ---
 
@@ -724,14 +723,14 @@ Apply this change to the Kodehub data model and code. Read `docs/ontology.md` an
 
 ## B4. Changes to make
 
-11. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
-12. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
-13. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
-14. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
-15. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
-16. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
-17. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
-18. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
+10. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+11. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+12. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+13. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+14. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+15. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+16. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+17. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
 
 ## B5. Acceptance checks
 
@@ -788,11 +787,11 @@ The goal: create nodes and edges freely and intuitively, with as few clicks as p
 
 ## C4. Suggested order within Part C
 
-19. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
-20. Help icons and the explanation text for every setting.
-21. Replace the JSON fields with add-and-remove row editors.
-22. Context menu and fast node and edge creation on the Design graph.
-23. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
+18. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
+19. Help icons and the explanation text for every setting.
+20. Replace the JSON fields with add-and-remove row editors.
+21. Context menu and fast node and edge creation on the Design graph.
+22. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
 
 ## C5. Conflicts with the v0.1 spec and open questions
 
