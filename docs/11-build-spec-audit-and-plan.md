@@ -1,0 +1,690 @@
+# 11 — Build spec audit and build plan
+
+Audit of the code on branch `build/offerings-ontology-releases-ui` (commit `b30dfc0`) against
+`docs/Kodehub Build Spec - Tiers, Ontology, Releases and UI.md` (the build spec), and the step
+plan used to layer it on the working v0.1 system. It follows the pattern of
+`docs/09-v0.1-audit-and-plan.md`.
+
+Status column: ✅ exists · 🟡 partial / needs refit · ❌ missing · ⚠️ conflicts with the spec.
+
+Rules for every step: layer, do not rewrite; the system keeps running; `make check` is green
+before the next step starts; no test is weakened, skipped or ignored; every new behaviour has a
+Rust test and, when visible, a Playwright test; tests pass in recorded-response mode with no
+model credential; choices go to `docs/decisions.md` (next free number: D-076).
+
+## 0. Baseline
+
+`make check` was run on the untouched tree before any step.
+
+- **First run: not green.** The only failure was in `make ui-test`: the Chromium build that
+  the installed Playwright expects (Playwright 1.65.0, Chromium build 1254) was not on this
+  machine, so the two Playwright tests could not launch a browser. Format, clippy, the Rust
+  unit and integration tests and the UI unit tests were not the cause.
+- **Fix (environment, not product code).** The `ui-test` target in the `Makefile` now runs
+  `cd app && npx playwright install chromium` before `npx playwright test`. It does nothing
+  when the browser is already there. Recorded in D-074. No test was changed.
+- **Re-run: green.** `make check` exits 0 and prints "make check: all green": 51 Rust test
+  binaries (0 failed, 0 ignored), 15 UI unit tests in 4 files, 2 Playwright tests, the
+  in-cluster check ("k8s smoke: ok") and the SeaweedFS storage check. The independent
+  verifier's run (Dec 10, 20:20 to 20:26 PST) and the fixer's run after this document was
+  completed gave the same result.
+- **Known noise.** Vite prints "ws proxy error" lines during the Playwright run. They fail
+  nothing.
+- **The tree at the baseline.** Besides this document, the working tree differs from commit
+  `b30dfc0` by the `Makefile` line above, D-074 and D-075 in `docs/decisions.md`, and one
+  addition to the build spec: N-22 with the drawing `docs/img/ontology-drawing-2026-11.png`
+  (see D-075 for where it came from and how it is treated). No product code changed.
+
+## 1. Audit by spec section
+
+### Part A — the hub (A3)
+
+| Id | Topic | Code today | Status |
+| --- | --- | --- | --- |
+| H-1 | Identity nodes with immutable versions | `contexts/containers/components/code/tests` + `*_versions`, `has_version` (`crates/kodehub-store/src/tree.rs`, `c4.rs`); `IMMUTABLE_COLLECTIONS` in `kodehub-core/src/model.rs` | ✅ |
+| H-2 | Versions link to child versions; a release is one pointer | `contains` version tree, `TreeIndex`, `apply_tree_changes` (`tree.rs`); the root is `project_versions` | ✅ (name wrong, see Part B) |
+| H-3 | Whole source files in object storage, hash in the graph | Build artifacts are in storage by `closure_hash` (`deploy.rs::record_build`); code bodies and opaque imported modules (`import_staging`) are stored in the graph | 🟡 |
+| H-4 | Everything recorded in history, undo by moving back | `audit_log` on every mutating call (`store/src/audit.rs`), timeline per project version (`/api/timeline`), environment rollback (`deploy.rs::rollback_target`). No undo of one agent's work | 🟡 |
+| H-5 | Priority queue with claim and lease | `store/src/queue.rs` (`claim_next`, `try_claim`, `heartbeat`), used by the in-process orchestrator only; no API route lets an outside agent claim | 🟡 |
+| H-6 | Every item names a target node and acceptance tests, checked deterministically | Items carry `target`; acceptance tests are not required or checked at enqueue | 🟡 |
+| H-7 | Tools may flag nodes, which queues an item | New failures queue rework items (`orchestrator.rs`); no "flag this node" call | 🟡 |
+| H-8 | Agents lock nodes, others see the holder | No lock records. Coordination is by intents (`store/src/intents.rs`), which are not locks | ❌ |
+| H-9 | Hash comparison before download | None | ❌ |
+| H-10 | Leases: 30 s heartbeat owned by the CLI, expiry after three misses | `lease_secs` setting defaults to 900 s; the heartbeat is sent by the in-process orchestrator; no CLI heartbeat | ⚠️ |
+| H-11, H-12 | Negotiation record, five outcomes | `intents.rs::negotiate` with `agent_chats` threads; outcomes today are absorb, sequence, shared end state | 🟡 |
+| H-13 | Decision model picks; two rounds; priority default | `negotiation_rounds` setting, after which an architect *agent* (an LLM) decides | ⚠️ |
+| H-14 | Submit all at once or one file at a time | Proposals on work items (`store/src/proposals.rs`, `routes/proposals.rs`), driven by the in-process engine; remote agents are refused (`server/src/auth.rs::remote_agent_may_write`) | 🟡 |
+| H-15 | Coding agent submits unit tests and flags for the next level | Tests-before-code exists in the kickoff chain (`agents/src/engine.rs`); no explicit "needs next level" flag | 🟡 |
+| H-16 | A release always builds and runs; markers to return to | Open/frozen project versions, hotfix, rollback (`deploy.rs`) | ✅ |
+| H-17 | Semantic-versioning labels and ordering | Releases have `name` (`r1`, `r2`) and `number`; no major/minor/patch | ❌ |
+| H-18 | One stream, no branches | No branch or line collections | ✅ |
+| H-19, H-20 | Rollback: walk downstream, flag and retest (default) or revert | `impact` query (`store/src/queries.rs`) finds dependants; nothing rolls back an agent's work | ❌ |
+| H-21 | RBAC for agents as for people | Sessions, PATs, `has_access`, agent permissions (`store/src/identity.rs`, `agents.rs`, `server/src/auth.rs`) | ✅ |
+| H-22 | Every claim, lock and submission validated | Proposal gates validate submissions; there are no outside claims or locks yet | 🟡 |
+| H-23 | Write quotas, rate limits, circuit breaker | None (grep finds no quota, rate limit or circuit breaker) | ❌ |
+| H-24, H-25 | Decision-model interface with a rules backend | None; priority is a static number, overlap a Jaccard rule | ❌ |
+| H-26 | Measure decision-model latency | Nothing to measure yet | — (deferred) |
+| H-27 | Cloud durability of the hosted core | Not built | — (deferred by the spec) |
+| H-28 | Platforms are build targets of one release | `builds` has a `target` in its index (`schema.rs`), `deploy_targets` exist; no `build_targets` on components, no `platform`, no per-target completeness | ❌ |
+| H-29 | `root_hash` on every release | `tree_hash` per C4 version (`tree.rs::tree_hash`); none on the release | ❌ |
+| H-30 | Backup and restore of the whole hub | Per-project JSON dump and restore-as-new-project (`store/src/backups.rs`, `routes/queue.rs::backup/restore`), per-project object bundles (`storage/src/backup.rs`). No whole-database dump, no restore into an empty hub, not in the CLI | 🟡 |
+
+### Part A — the customer-side CLI (A4)
+
+| Id | Topic | Code today | Status |
+| --- | --- | --- | --- |
+| C-1 | Heartbeat by watching the agent's pid; hook signals | None | ❌ |
+| C-2 | Small MCP server: intro, next work, claim, intent, lock, check out, submit, report | `kodehub mcp` (stdio, `crates/kodehub-cli/src/mcp.rs`) exposes the graph API catalogue of `kodehub-core/src/tools.rs` (26 tools: read, proposals, releases, deploy). None of the eight workflow tools exist | ⚠️ |
+| C-3, C-6, C-7, C-8 | Checkout as files, manifest, new-file and move-file, unknown-file matching, round trip | None. The renderer (`kodehub-render`) writes files for builds and `orchestrator.rs::export_files` writes them for Git export, one way | ❌ |
+| C-5 | Signed, versioned, pinnable public agent profiles | Prompts are files in `crates/kodehub-agents/prompts/` copied into each project's `agents` nodes; no signature, version or fetch | ❌ |
+| C-22 | Config: hub address, credentials, project | `--server` / `KODEHUB_SERVER_URL` / `config.toml` (`cli/src/lib.rs::server_url`), `KODEHUB_TOKEN`; no project in the config, no `kodehub config` | 🟡 |
+| C-23 | CLI is narrow; the local worker is separate | `kodehub-worker` is a container entrypoint started by the orchestrator, not a customer-side service | 🟡 |
+| C-24 | CLI starts and wraps the agent; agent talks only to the CLI's MCP | None. Agents are started by the server (`agents/src/backend/claude_code.rs`, `scripts/claude-as.sh`) | ❌ |
+| C-25 | In-cluster detection | None | ❌ |
+| C-26, C-27 | Direct Claude Code session for additive work | Works today: remote agent + PAT + `kodehub mcp`, or the HTTP `/mcp` endpoint with OAuth (`routes/oauth.rs`) | ✅ |
+| C-28 | Gateway refuses lock and claim from unwrapped sessions | No lock or claim calls exist to refuse | ❌ |
+| C-29 | Identical tool signatures, contract test, drift check | One catalogue (`tools.rs`) feeds both the stdio MCP and `/mcp`, so the lists cannot drift today; the workflow tools and the contract test do not exist | 🟡 |
+| C-4, C-19 | Bidirectional Git sync run by the CLI | Import and export are container jobs started by the **server** (`worker/src/git.rs`, `routes/queue.rs::git_import/git_export`) — the server reaches into Git | ⚠️ |
+| C-9 – C-13 | Granularity setting, completeness, timer, warning, tag | `git_export` setting `{repo_url, branch, every_hours}` only | ❌ |
+| C-14 – C-18 | Fixed repository layout | Export writes the renderer's layout (crate / package files), not `src/<context>/<container>/<component>/` | ⚠️ |
+| C-20, C-21 | Pull as a work item against the exact release; skip unchanged path+hash | Import stages units for an import agent to map onto C4; no release label, no path+hash memory | 🟡 |
+
+### Part A — Hosted (A5, A6), packaging (A7)
+
+| Id | Topic | Code today | Status |
+| --- | --- | --- | --- |
+| O-1, O-9 | One private core per customer, many people, audited | Multi-user, orgs, audit exist; nothing is "hosted" | 🟡 |
+| O-2, O-12 | Orchestration agent: fixed action list, metadata only | `orchestrator.rs::sysadmin_check` reads CPU load and queue depth deterministically, then queues a `sysadmin` **LLM agent** to change caps (`set_caps`). Not the O-12 list, not rules only, no access-control proof | ⚠️ |
+| O-3 | Deterministic coordination in the core | Queue, overlap and gates are deterministic; negotiation falls back to an LLM architect (see H-13) | 🟡 |
+| O-4, O-6 | Customer-side worker builds and tests, reports through the API | The orchestrator starts build and test Jobs itself and reads results from storage (`runner/src/jobs.rs`); no result-upload API | ❌ |
+| O-5 | The gateway | None. `kodehub-server` is API, MCP, auth, orchestrator and static UI in one process | ❌ |
+| O-7, O-8 | `platform` and worker identity on results; policy | `test_logs` have neither | ❌ |
+| O-10 | Outage reservoir | Not built | — (deferred by the spec) |
+| O-11 | Known limit | Nothing to build | — |
+| F-1 – F-3, F-6 – F-8 | Modules, first-party agents, model per role, delivery | Agents run inside the server process or as Jobs with internal tokens; `agent_model` setting with per-type override | 🟡 |
+| F-5 | Budget cap stops new claims, running work finishes | `budget_usd`, `queue.rs::project_at_budget`, `metering.rs` (tested in `s8_agents.rs`) | ✅ |
+| F-4, F-9 | Pricing, marketplace | Not built | — (open / future) |
+| A2 | The hub never calls a generative LLM | ⚠️ `kodehub-server` links `kodehub-agents` and, with the `local` runtime, runs agent backends in-process (`server/src/lib.rs`, `routes/agents.rs` chat); the architect resolves negotiations | ⚠️ |
+| P-1 | `core-` / `hosted-` names and `kodehub/layer` label | Workloads `kodehub-server`, `kodehub-scheduler`, `storage`; images `kodehub/kodehub:dev`, `kodehub/agent:dev`, `kodehub/test-*`; no label (`deploy/k8s/*.yaml`) | ❌ |
+| P-2, P-6 | Code in the lowest layer; five-container core | One server image plays every role; no gateway, no web container | ❌ |
+| P-3 | Manifests by layer | One flat `deploy/k8s/` | ❌ |
+| P-4 | Build check: core never depends on hosted | No hosted code, no check | ❌ |
+| P-5 | CLI and worker are core | Crates exist (`kodehub-cli`, `kodehub-worker`) | 🟡 |
+| A7 storage | S3-compatible, SeaweedFS or the customer's bucket, chosen in settings | `kodehub-storage` (local / cloud / hybrid modes, D-054) chosen by a ConfigMap at deploy time (`scripts/k8s.sh storage_profile`), not in the web app | 🟡 |
+
+### Part A — ontology (A10)
+
+| Id | Topic | Code today | Status |
+| --- | --- | --- | --- |
+| N-1 | Ontology stored in the graph, readable by API and MCP | Constants in `kodehub-core/src/model.rs` (`DOCUMENT_COLLECTIONS`, `EDGE_COLLECTIONS`, `edge_definitions`) | ❌ |
+| N-2 | Write-boundary enforcement | Edge endpoint pairs are enforced by the named graph (`schema.rs`), tenancy by the store (`arango.rs`). No property, type or unknown-collection checks; no ArangoDB schema validation | 🟡 |
+| N-3 – N-5 | `req` / `fill` / `inh` / `opt` / `sys`; saved fills; read-time inheritance | Not modelled. Layered **settings** resolve app → user/org → project (`store/src/settings.rs`), which is a different mechanism | ❌ |
+| N-6, N-7, N-8 | Edges over properties; immutable versions; `_key`, `project`, `created_at`, `created_by` | Holds in the main (`o1_tenancy.rs`, `o3_version_tree.rs`); `created_by` is not on every document | 🟡 |
+| N-9, N-10, N-12 | `releases`, label fields, `root_hash`, candidate = open | See Part B | ❌ |
+| N-11 | `color`, `language`, `build_targets` inherited; `platform` on builds | None | ❌ |
+| N-13 | Property lists and defaults on every node | Properties are whatever the code writes | ❌ |
+| N-14 – N-21 | `hubs` collection, `has_hub`, `has_member`, defaults, `member_count` | D-056 made the collection the hub; no hub documents | ⚠️ |
+| N-22 | Plural hub → singular member type (`users` --1:M--> `user`), shown in the stored ontology, `docs/ontology.md`, API, MCP and UI | No stored ontology and no hub nodes, so nothing presents the pair. Type names are the plural collection names everywhere: `DOCUMENT_COLLECTIONS` in `kodehub-core/src/model.rs`, the collection tables of `docs/ontology.md`. No singular type label exists | ❌ |
+| A10.2 | Nodes and edges | All collections exist except `hubs`, `docs`, `doc_versions`, `releases`; edges missing: `has_hub`, `has_member`, `has_release`, `documents`, `summarizes`. The code also has `interacts_with` and `exercises` (D-065 UI review) which A10.2 does not list, and work-item states (`queued, claimed, done, failed, blocked, cancelled`) that differ from the A10.2 enum | 🟡 |
+
+### Part A — documentation (A11)
+
+| Id | Topic | Code today | Status |
+| --- | --- | --- | --- |
+| DOC-1 – DOC-16 | `docs`, `doc_versions`, edges, staleness, documentation agent, roll-up, depth, release documents, markdown, child directive, caching | Nothing. The only prose is the `philosophy` document and `description` fields | ❌ |
+
+### Part B — releases and versions
+
+| Item | Code today | Status |
+| --- | --- | --- |
+| B1 / B4.5 rename | `project_version` / `project_versions` in 32 files under `crates/` and `app/src` (179 occurrences on 164 lines, by `grep -rE 'project_versions?'`; other spellings such as `ProjectVersion` and `project-versions` are extra): collection, `has_version` from the project, `has_work_item`, `has_deployment`, `based_on`, routes `/api/project-versions…`, MCP tools `list_project_versions`, `new_project_version`, `freeze_project_version`, CLI `kodehub version`, UI type `ProjectVersion` and strings, `projects.current_version` | ❌ |
+| B2 keep | Stable identity, full child lists, one transaction with compare-and-set on `tree_rev` (`tree.rs::apply_tree_changes_in`), one walk to read, hotfix `based_on` | ✅ |
+| B3 one stream | No branch collections | ✅ |
+| B4.6 label | `name` + `number` only | ❌ |
+| B4.7 defaults | `next_version_number` (max + 1) | ❌ |
+| B4.8 root hash | None on the release | ❌ |
+| B4.9 candidate / frozen | `open` / `frozen` stored; version states candidate / accepted / discarded on `has_version`, live and retired computed (`docs/ontology.md`) | 🟡 (decision to record) |
+| B4.10 platforms | See H-28 | ❌ |
+| B4.11 concurrency | In place, tested in `o3_version_tree.rs`, `o4_work_item_proposals.rs` | ✅ |
+| B4.12 sync hook | A release exposes `state`; no label, no "all tests and use cases passed" | ❌ |
+| "changeset" wording | 26 files still say it: `agents/src/engine.rs` (20), prompts `coder.md`, `reviewer.md`, `orchestrator.md`, `app/src/components/MissionBanner.tsx`, `NodePanel.tsx`, `AgentsPanel.tsx`, `App.tsx`, `theme.css`, `lib/api.ts`, server routes and tests | ⚠️ |
+| Old-terms check | None | ❌ |
+
+### Part C — UI
+
+The UI review was applied once already (decision "D-065 UI review of Dec 1", top of
+`docs/decisions.md`; tests `crates/kodehub-server/tests/s12_ui_review.rs`,
+`app/e2e/v01.spec.ts`). Each item was checked against the code again:
+
+| Item | Code today | Status |
+| --- | --- | --- |
+| C1.1 password manager | Secrets use a masked text field with `autoComplete="off"` and distinct `name`s (`ConfigurationScreen.tsx` Credentials, `kh-*` names); `type="password"` only in `SignIn.tsx`. No test asserts it | 🟡 (test missing) |
+| C1.2 engagement selector | Gone from UI, registry and readers. The only two matches for `human_engagement` in `crates/` and `app/src` are the tests that assert its absence: `crates/kodehub-server/tests/s12_ui_review.rs:156` (resolved settings) and `crates/kodehub-store/src/settings.rs:512` (registry) | ✅ (Rust tests exist; Playwright test to add) |
+| C1.3 Recorded backend | Labelled "Recorded (demo and tests)" with help (`lib/settingsMeta.ts`) | ✅ (test to add) |
+| C1.4 rework label | Exact text in `settingsMeta.ts` | ✅ (test to add) |
+| C1.5 help icons | `components/Help.tsx`; every entry of `PROJECT_SETTINGS` has help, but several `Help` icons have no test id, and settings in the server registry with no UI row (`test_levels_up`, `agent_caps_hard_limit`, `overlap_absorb_threshold`, `negotiation_rounds`, `parent_ready_requires_children`, `lease_secs`, `agent_model`, session and token lifetimes, `open_registration`) are neither shown nor explained | 🟡 |
+| C1.6 row editors | Cadence rows (`SchedulesBody`), cap on each agent type (`AgentBody`); stored shapes unchanged and validated (`settings.rs::validate_value`) | ✅ (per-item test to add) |
+| C1.7 kickoff | Default `false`; `POST /api/projects/{id}/kickoff` starts it (`routes/identity.rs`), tested in `s12_ui_review.rs` | ✅ |
+| C2.1 Configuration graph | `ConfigurationScreen.tsx` draws a Cytoscape graph: project, agent types, schedules, backup, Git, credentials, releases, environments. Worker / test-container nodes on a schedule are not drawn | 🟡 |
+| C2.2 caps on agent types | Done | ✅ |
+| C2.3 releases in the graph | Release nodes and a releases overlay exist, using project versions (names, not labels) | 🟡 (Part B model) |
+| C2.4 use cases on the Design graph | Done (`exercises` edge, `DesignMenu.tsx`); tabs are Design, Requirements, Work, Configuration | ✅ |
+| C2.5 overlays next to the node | `NodeOverlays.tsx`, `DesignMenu.tsx` and the code detail (`NodePanel.tsx` inside a `Popover`, `App.tsx`) open at the node. No test asserts the position | ✅ (test to add) |
+| C2.6 Design label | `DESIGN_LABEL` in `App.tsx` | ✅ |
+| C3.1 context menu | `DesignMenu.tsx` (add child, test, requirement, use case, connect); the requirement pill overlay has "+ Add requirement" | ✅ (tests per action to add) |
+| C3.2 requirements overlay | Overlay next to the node with a "Philosophy (used as tiebreaker)" link | ✅ |
+| C3.3 "path of" pill | Help icon on the pill (`App.tsx`, `help-path`); the spec asks for a tooltip and a consistent close / reopen | 🟡 |
+| C3.4, C3.5 | Find, layout, time slider, status bar, terminal kept; human-defined nodes placed at once | ✅ |
+| C6.1 – C6.9 | Nothing | ❌ |
+
+### Test and environment hygiene
+
+| Topic | Today | Status |
+| --- | --- | --- |
+| Integration tests use their own databases | `store/src/testutil.rs::temp_store` creates `lt_<prefix>_<uuid>` and drops it | ✅ |
+| Playwright uses its own database | `app/playwright.config.ts` starts a host server on port 7989 with database `kodehub_e2e_<time>`, dropped in `e2e/teardown.ts` | ✅ (but the teardown's default ArangoDB URL is `127.0.0.1:8528`, which is wrong when the variable is unset: the Kind cluster's ArangoDB is on `127.0.0.1:18529`. Fix owned by S10, criterion 4) |
+| In-cluster smoke | `scripts/k8s.sh smoke` signs up a new `smoke<time>` user and a `smoke` project in the **live** hub database on every run and leaves them there | ⚠️ pollution |
+| `make deploy` | Restarts the workloads; never drops the live database | ✅ |
+
+## 2. Architecture decisions for the layering
+
+Recorded as D-074 and D-075 (N-22) in `docs/decisions.md`. Summary:
+
+- **Requirement ownership.** Each requirement id has one owning step (section 4). Where part of
+  it is delivered earlier, the earlier step says so, and the owning step closes it.
+- **Processes.** The Rust workspace stays. The five-container core is reached by naming and by
+  adding one binary (`core-gateway`), not by splitting crates for tidiness (P-2). The
+  orchestrator keeps the in-process engine until S9 moves model calls out of the hub.
+- **One tool catalogue.** The workflow tools (C-2) are added to the single catalogue in
+  `kodehub-core/src/tools.rs`, so the CLI's MCP and the gateway's MCP are generated from the
+  same definitions, and the contract test proves it.
+- **Tests never touch the live hub.** Rust tests keep `temp_store`; Playwright keeps its own
+  database; the cluster smoke test cleans up what it creates (S5) and later runs in its own
+  project that it deletes (S10).
+
+## 3. Build plan
+
+Each step ends with `make check` green and every acceptance criterion covered by an automated
+test named in the step's report.
+
+### S1 — Part B: releases and versions
+
+Covers: B1, B2, B3, B4.5 – B4.12, every B5 check, H-1, H-2, H-16, H-17, H-18, H-28, H-29, N-9,
+N-10, N-12, A12 question 1.
+
+- Rename the collection `project_versions` → `releases`; the project's edge `has_version` →
+  `has_release`; `projects.current_version` → `default_release`; routes `/api/project-versions…`
+  → `/api/releases…`; MCP tools `list_releases`, `new_release`, `freeze_release`; CLI
+  `kodehub release new|list|freeze|diff`; UI types and strings; docs (`docs/ontology.md`,
+  `README.md`, `CLAUDE.md` hard rule 1 wording).
+- A start-up migration renames an existing `project_versions` collection and rewrites
+  `has_version` edges from `projects/*`, `_from` / `_to` of `contains`, `based_on`,
+  `has_work_item`, `has_deployment`, and stored references, then updates the named graph.
+- Label fields with saved fill defaults, semantic-versioning ordering in one function in
+  `kodehub-core`, `root_hash`, `build_targets` on containers and components, `platform` on
+  `builds`, release completeness, and the sync hook fields.
+- Remove "changeset" from prompts, UI strings, engine and route names.
+- `scripts/check-terms.sh` wired into `make check`.
+
+**Accept:**
+1. (B5.1, N-9) After bootstrap and after migrating a database created by the previous build,
+   no `project_versions` collection exists; `releases` and `has_release` hold the data; the
+   named graph has no edge definition naming `project_versions`. Test migrates a fixture
+   database and compares release, edge and deployment counts before and after.
+2. (B5.2, B4.6, H-17) Unit tests: `1.2.9 < 1.2.10`, `1.2.3a < 1.2.3b`, `1.2.3-beta.1 < 1.2.3`,
+   `1.2.3+win` equals `1.2.3` for ordering; `GET /api/releases` returns newest first by that
+   order; `label` is computed (`major.minor.patch[-prerelease][+build_metadata]`) and a client
+   cannot set it.
+3. (B5.3, B4.7, N-10) Creating a release with no numbers saves the previous major, minor and
+   patch + 1; with only `minor` given, patch is 0 (recorded choice); the saved numbers do not
+   change when an earlier release is later relabelled.
+4. (B5.4, B4.8, H-29) Every release has `root_hash`; changing one code node changes the root
+   hash of the open release and of no frozen or earlier release; two releases with identical
+   trees have equal root hashes; a `verify` API call recomputes it from the tree and matches.
+5. (B5.5) A test reads release N with 1 and with 30 releases present and asserts the same
+   number of documents and edges read (counted through the store's query statistics).
+6. (B5.6, B4.11) Changing one code node writes exactly one new version per ancestor level
+   plus their `contains` edges and moves the release's root edge, in one transaction; a
+   concurrent writer with a stale `tree_rev` is refused and retried.
+7. (B5.7) Requirements (`applies_to`), intents (`intends_changes`) and, once S6 adds them,
+   locks attach to identity nodes and are unchanged after three new versions of the node.
+8. (B4.9, N-12) `state` is `open` or `frozen`; the API reports `candidate: true` while open
+   and not all tests have passed; freezing on the first deployment beyond the lowest
+   environment still holds; a frozen release refuses edits; a hotfix is a new release
+   `based_on` the frozen one. The reconciliation of candidate / live / retired / discarded is
+   recorded in `docs/decisions.md`.
+9. (B4.10, H-28) A container may set `build_targets`; a component without its own inherits
+   the container's; an interpreted component has none. A build records `platform`. A release
+   reports `complete: false` until every declared target has a build and passing tests, and
+   `true` for a release with no targets whose tests pass.
+10. (B4.12) `GET /api/releases/{key}` returns `label`, `state`, `tests_passed`,
+    `use_cases_passed` and `complete`.
+11. (B3, H-18) A test asserts no collection named for branches or lines exists.
+12. `scripts/check-terms.sh` fails on `project_version`, `changeset`, `validFrom` / `validTo` /
+    `valid_from` / `valid_to`, and release membership by `supports` edges, outside an explicit
+    allow-list (decision log, historical docs 00 – 10, the migration, the check itself); a
+    test plants each term in a temporary file and sees the check fail.
+13. Playwright: the Configuration graph shows release nodes by label; creating a release
+    shows the next label; no visible text says "project version" or "changeset".
+
+### S2 — A10: the stored, enforced ontology
+
+Covers: N-1 – N-8, N-11, N-13 – N-22, the node and edge tables of A10.2.
+
+- One ontology definition in `kodehub-core` (node types, edge types, properties with type,
+  rule and default) written to the graph at bootstrap as `ontology_node_types`,
+  `ontology_edge_types` (properties embedded or as nodes — choose and record), served by
+  `GET /api/ontology` and an MCP tool `get_ontology`. The same definition generates the
+  ArangoDB collection schema validation and the API validator.
+- `hubs`, `has_hub`, `has_member`; `docs`, `doc_versions`, `documents`, `summarizes` as
+  ontology entries (behaviour in S4).
+- Reconcile: `interacts_with` and `exercises` (kept as ontology entries, recorded),
+  work-item states, system collections (listed as system types, outside the graph), D-056.
+
+**Accept:**
+1. (N-1) `GET /api/ontology` and MCP `get_ontology` return every node type and edge type of
+   A10.2 with properties, types, rules and defaults; a test compares the stored documents
+   with the in-code definition and with the collections that exist (no collection without an
+   ontology entry, no entry without a collection).
+2. (N-2) Through the API and directly against ArangoDB: an unknown node type, an unknown
+   property, a wrong type and an edge with a disallowed endpoint pair are each rejected. The
+   direct write is rejected by collection schema validation or the named graph.
+3. (N-3, N-4) A `req` property left out is rejected; a `fill` property left out is saved
+   with its computed value and does not change when its source changes later; an `opt`
+   property left out is absent from the stored document (no null); a client write to a `sys`
+   property is rejected.
+4. (N-5, N-11) Inheritance at read time: a component with no `color` reads its container's;
+   changing the container changes the component's read value with no write to the component
+   (its `_rev` is unchanged); setting the component's own value overrides; clearing restores.
+   The full chain is tested in order: node, `contains` parent, project, nearest hub, parent
+   hubs, owner org, cluster. `language` and `build_targets` use the same resolver (replacing
+   the S1 fallback). The API marks each inherited value with where it came from.
+5. (N-6, N-7, N-8) Every project-scoped document written by the seed has `_key` starting
+   `<project>.`, `project`, `created_at`, `created_by`; version collections refuse updates.
+6. (N-13) Every node and edge in A10.2 exists with the listed properties; a table-driven
+   test creates one of each with only its `req` properties.
+7. (N-14, N-15) Bootstrap creates the six top hubs hanging from `meta/cluster` by `has_hub`;
+   a new user, org, remote agent, project, work item and audit entry each belongs to exactly
+   one hub of its kind, the top hub when none is named; a second membership is refused.
+8. (N-16, N-17, N-18) A child hub of the same kind can be created, of another kind not; a
+   user in `sales` with no `time_zone` reads the sales hub's, then the top hub's, then the
+   cluster's; hub `defaults` with a non-`inh` key or a wrong-typed value are rejected.
+9. (N-19) `member_count` is a maintained counter (correct after 1,000 inserts and 10
+   removals, without counting edges); the traversal and map APIs refuse to expand
+   `work_queue` and `audit_logs` membership, and listing work items uses an indexed query
+   (asserted from the query plan).
+10. (N-20, N-21) Project contents hang from the project node as before; `docs/ontology.md`
+    matches the stored ontology (a test compares the collection and edge names in the file
+    with the definition); the D-056 reconciliation is recorded.
+11. (N-22) Every node type in the stored ontology has a singular type label (`user`,
+    `project`, `requirement`, `context`, `code_version`, …) and the plural name of the
+    collection that stores it; the two are different fields and a table-driven test checks
+    every type has both. For the six hub kinds the ontology holds a `has_member` entry from
+    the plural hub to the singular member type with cardinality `1:M`: `orgs` → `org`,
+    `users` → `user`, `remote_agents` → `remote_agent`, `projects` → `project`,
+    `work_queue` → `work_item`, `audit_logs` → `audit_log`; project-scoped types read
+    `project` --1:M--> type (N-20). Tests: `GET /api/ontology` and MCP `get_ontology` return
+    the six pairs with both names and the cardinality, and equal each other; a member node
+    read through the API reports the singular label as its type; the `docs/ontology.md`
+    comparison of criterion 10 also checks the six pairs, the singular labels and a link to
+    `docs/img/ontology-drawing-2026-11.png`; a Playwright test opens the ontology view in the
+    web app and sees each hub drawn as two things (the plural hub and the singular member
+    type) joined by `has_member` marked 1:M. Collection names, keys and routes do not change.
+12. All earlier tests still pass with enforcement on (no enforcement switch that tests turn
+    off).
+
+### S3 — Part C: UI changes C1-C5
+
+Covers: C1.1 – C1.7, C2.1 – C2.6, C3.1 – C3.5, C4 (order), C5 (conflicts recorded).
+
+Most items exist (audit above). This step closes the gaps and gives every item its own
+Playwright test in `app/e2e/`.
+
+**Accept (each is a Playwright test unless noted):**
+1. (C1.1) Opening Configuration shows no `input[type=password]`; every secret field has
+   `autocomplete` `off` or `new-password` and a distinct `name`; the sign-in form keeps
+   `username` / `current-password`.
+2. (C1.2) No engagement selector is rendered; the settings API has no `human_engagement`
+   key (Rust test); a node no human defined is planned by agents in recorded mode.
+3. (C1.3) The Recorded option's help says it calls no model and replays a recording.
+4. (C1.4) The label reads exactly "Rework cycles before escalating to an architect agent".
+5. (C1.5) Every setting shown has a help icon with a test id whose text states what it does
+   and its default; a unit test walks the server's settings registry and fails if a
+   project-level setting has neither a UI row with help nor an entry in a documented
+   "not shown" list.
+6. (C1.6) Agent caps: add, change and remove a cap on an agent type, including a custom
+   type, with validation; cadence: add and remove rows with units; the stored `agent_caps`
+   and `test_cadence` shapes are unchanged (asserted through the API).
+7. (C1.7) Creating a project queues no work item and starts no agent (API assertion after
+   creation); "Start the build" starts the chain; the help text describes the chain.
+8. (C2.1, C2.2) The Configuration graph has a project node with agent type nodes (each
+   showing its cap), schedule nodes with a worker / test-container node, and a backup node.
+9. (C2.3) Releases are nodes on the Configuration graph with Part B labels; there is no
+   Releases tab.
+10. (C2.4) Use cases are nodes on the Design graph; there is no Use Cases tab.
+11. (C2.5) Editing any node in either graph opens an overlay whose bounding box is adjacent
+    to the node (asserted by geometry); the code-detail panel opens as an overlay too; the
+    graph canvas and the time slider are still present and the node count is unchanged.
+12. (C2.6) The tab reads "Design", from the one constant (unit test on the constant's use).
+13. (C3.1) Right-click on a context, container and component offers the right child, add
+    test, add requirement (business or technical), add use case and connect; each action
+    creates what it says; the requirement pill offers add requirement.
+14. (C3.2) The requirements overlay is next to the node, contains no philosophy text, and
+    its Philosophy link opens the philosophy separately.
+15. (C3.3) The "path of" pill has a tooltip explaining it; close then reopen gives the same
+    state.
+16. (C3.4, C3.5) Find, auto layout, time slider, status bar and terminal still work; a
+    human-added context and container are placed at once and agents plan only below them.
+17. (C5) The conflicts with the v0.1 spec are recorded (already in the UI-review decision;
+    confirm and extend).
+
+### S4 — A11 documentation with C6
+
+Covers: DOC-1 – DOC-16, C6.1 – C6.9.
+
+**Accept:**
+1. (DOC-1) `docs` and `doc_versions` with `documents`, `summarizes` and `has_version`; a
+   node has at most one active document (a second is refused); revisions are immutable.
+2. (DOC-4) A node document records `written_against`; after a new version of the node the
+   API reports it stale with both versions; staleness is not stored.
+3. (DOC-5) A `documentation` agent type is among the defaults with its own cheap model
+   setting. In recorded mode: after a work item's tests pass it writes documents for the
+   stale nodes only, one node per run; the coding agent's permissions do not include writing
+   node documents (refused by the API); the work item's change log is in the agent's input.
+4. (C6.5, DOC-5) A human edit writes a revision authored by the human; the documentation
+   agent's next run does not replace it but adds a `proposed` revision on top.
+5. (DOC-6, DOC-13, DOC-14) A container's document is built from its components' documents
+   through `summarizes` (the agent's input contains child documents and no code); a parent
+   body holds only its own text and a children placeholder; adding a context changes the
+   project page's child list with no new project document revision.
+6. (DOC-7) `documentation_depth` is a layered setting, default `components`: contexts,
+   containers and components get documents, code nodes do not; setting `code` adds them.
+7. (DOC-2, DOC-3, DOC-15) The project document exists from project creation, drawn from the
+   philosophy. Creating a release creates its release document; freezing the release freezes
+   the document and pins each child revision, so a later child revision does not change what
+   the frozen release shows, while the open release follows the latest.
+8. (DOC-8) The documents API is open to any authorised agent under the ontology rules; the
+   public documentation profile is seeded (its signed delivery is closed in S6).
+9. (DOC-9, C6.4) `GET /api/projects/{id}/document` reads by key (one document read, asserted
+   from query statistics); rendered markdown is cached and the cache entry changes when a
+   revision is written. Playwright measures the project page: usable in under one second,
+   markdown visible before the first graph request completes; the number is written to
+   `docs/STATUS.md`.
+10. (DOC-10, DOC-11, C6.6) Bodies are Markdown; tables render; a Mermaid fenced block draws
+    a diagram; `<script>`, `<iframe>`, `<style>` and `on*` handlers in a body are not in the
+    rendered DOM (Playwright asserts no script ran) and the server sanitises on write.
+11. (DOC-12, DOC-16, C6.7) Child directives render as accordions; opening one makes exactly
+    one request and renders that child in place; a control opens it as its own page; the
+    initial load requests only the project document; "explore the code" lists contexts, then
+    containers, then components on demand.
+12. (C6.1, C6.2) Opening a project lands on its project page with links to the Design and
+    Configuration graphs; it lists releases newest first with labels; a frozen release shows
+    its frozen document, an open one is marked "not final".
+13. (C6.3, C6.8, C6.9) Every context, container, component, the project node and release
+    nodes show a documentation button: quiet when current, a stale marker when stale, greyed
+    when none; one click opens the overlay next to the node with the stale versions or the
+    empty state; no new tab or side panel is added for documents.
+
+### S5 — A7 packaging and naming, the gateway
+
+Covers: P-1 – P-6, H-3, H-21, and the Local form of O-5 (O-5 is closed in S9).
+
+**Accept:**
+1. (P-1) Every Kodehub image and workload name starts with `core-` or `hosted-` and every
+   workload has the `kodehub/layer` label; a script in `make check` parses the manifests and
+   image tags and fails otherwise (ArangoDB and SeaweedFS are stock images, exempt).
+2. (P-2, P-6, O-5 Local) The running core is `core-gateway`, `core-orchestrator`, ArangoDB,
+   `core-storage` and `core-web`. The gateway is the only NodePort for API and MCP
+   (`127.0.0.1:17878`); unauthenticated calls get 401 at the gateway; the orchestrator's
+   service is not reachable from outside the cluster (smoke test asserts both). The same
+   API and MCP calls return the same results as before (existing tests pass through it).
+3. (H-21) Sessions, tokens and agent permissions are checked at the gateway for people and
+   agents alike; an in-cluster caller without a credential is refused.
+4. (A7 storage, H-3) The object store is chosen in settings in the web app (local SeaweedFS
+   or the customer's S3 bucket) and the choice takes effect without redeploying; a source
+   body above a size setting is stored in `core-storage` with only its hash and location in
+   the graph, and reads return it unchanged.
+5. (`core-worker`) Build and test containers start from one base image with a role.
+6. (P-3) `deploy/k8s/core/` and `deploy/k8s/hosted/`; `make up` applies only `core/`; a
+   test applies the hosted overlay with `--dry-run=server`.
+7. (P-4) `scripts/check-layers.sh` in `make check` fails when a `core-` crate depends on a
+   `hosted-` crate (tested with a planted dependency).
+8. (P-5) The CLI and worker are built as core artefacts; the real container list is in
+   `deploy/README.md`.
+9. `make up`, the in-cluster smoke test and `make check` pass; the smoke test removes the
+   user and project it creates.
+
+### S6 — A4/A4.1/A4.5 and A3.3: the customer-side CLI
+
+Covers: C-1, C-2, C-3, C-5, C-6, C-7, C-8, C-22, C-24 – C-29, H-5 – H-10, H-14, H-15, H-22,
+and the A8 note on the MCP service.
+
+**Accept:**
+1. (C-22) `kodehub config set|show` holds hub address, credentials and project in a 0600
+   file; every command uses it; nothing else changes when the address changes (a test runs
+   the same commands against two hubs).
+2. (C-25) Inside a cluster (service-account files present) the CLI uses the internal
+   gateway address and its service identity; outside it uses the configured URL and token;
+   the gateway authenticates both (unit test on detection, integration test on auth).
+3. (C-24, C-1, H-10) `kodehub agent start -- <any shell command>` runs the string through
+   the user's interactive shell (`$SHELL -ic`), so functions and aliases work; it records the
+   pid and heartbeats every 30 s while the process is alive (interval is a setting; tests
+   shorten it). Tests: a harmless command and a shell function defined in a temporary rc
+   file both start; heartbeats arrive at the hub; after the process dies the heartbeat stops
+   and the lease expires after three missed beats; a hook signal (`kodehub agent signal`)
+   is recorded as activity without touching the conversation.
+4. (C-2, C-29, A8) The catalogue has the eight workflow tools: `intro`, `next_work`,
+   `claim` (with heartbeat), `declare_intent` (returns overlap), `lock` (and extend),
+   `checkout`, `submit_change`, `report_test_results`. One contract test runs the same suite
+   against the CLI's local MCP endpoint and the gateway's MCP; `scripts/check-mcp-drift.sh`
+   in `make check` fails if either tool list (names, parameters, results) differs.
+5. (C-28, C-26, C-27) A direct session (PAT or OAuth, not CLI-wrapped) can read, plan and
+   write requirements, use cases and tests, and gets a refusal from the gateway on `claim`
+   and `lock` whose text says to start a CLI-wrapped sub-agent; the same calls through the
+   CLI succeed. Wrapping is proved by a credential the CLI obtains, not by a header a
+   session could set.
+6. (H-5, H-6, H-7) `next_work` returns the highest-priority claimable item; an item with no
+   target node or no acceptance tests is refused at enqueue; a flag call on a node queues a
+   follow-up item.
+7. (H-8, H-22) Locks are lease records on identity nodes; the holder is visible to others;
+   a second locker is refused and told who holds it; locks and claims of an agent that goes
+   silent expire; a submission touching a node the agent has not locked is refused.
+8. (H-9) The CLI sends a Merkle hash of its files; the hub answers which differ; only those
+   are downloaded (asserted by counting transfers).
+9. (C-3, A4.1) `checkout` writes locked nodes as ordinary files with the manifest, the
+   extended-attribute hint, and inode tracking; a rename without the command is matched by
+   inode, a delete-and-recreate by content similarity.
+10. (C-6, C-7) `kodehub new-file` and `move-file` update the manifest; the intro text tells
+    agents to use them; at submit an unrecognised file is matched or the submit stops with a
+    question naming the file.
+11. (C-8) Round trip with no edits: checkout then submit leaves the graph exactly the same
+    (no new versions, edges or revisions; counts and hashes compared).
+12. (H-14, H-15) Submit everything at once or one file at a time; a code submission without
+    unit tests is refused; accepted nodes are flagged for the next test level.
+13. (C-5) Agent profiles are served by the MCP server, versioned and signed (Ed25519, the
+    public key shipped with the CLI); the CLI rejects a bad signature and honours a pinned
+    version.
+14. `make live-agent-test` (not in `make check`) starts a real agent with `clauded 2`
+    through the CLI and shows its heartbeat and one claimed item.
+
+### S7 — Local worker, backup and restore, platforms on results
+
+Covers: C-23, O-4, O-6, O-7, O-8, H-4, H-11, H-12, H-13, H-19, H-20, H-23, H-24, H-25, H-30.
+
+**Accept:**
+1. (C-23, O-4, O-6) `core-worker` runs as its own service: it takes build and test work
+   from the hub through the API, runs it in ephemeral containers, and uploads artifacts (by
+   `closure_hash`) and results through the API only. A test runs it with no database or
+   storage credentials and a full build-and-test cycle still completes. No LLM is called in
+   a test container (hard rule 7, existing assertion kept).
+2. (O-7) Every test result has `platform`; a target passes only with a passing result from
+   its platform (a Linux pass does not satisfy a macOS target); an externally reported
+   result (`POST` by a worker or CI token) is accepted; the stated limits (Kind is Linux
+   only, Windows needs a Windows node, macOS is reported from outside) are in the docs and
+   the UI help.
+3. (O-8) Each uploaded result and artifact records the authenticated worker identity,
+   platform and `closure_hash`; with the project policy `required_worker` set, promotion is
+   refused until a result from that worker exists.
+4. (H-28 through O-7) A release with targets linux and macos is complete only after a
+   passing result from each.
+5. (H-30) `kodehub backup` dumps the whole database and the object store to a local folder
+   or an S3-compatible store; `kodehub restore` loads it into an empty hub and refuses a
+   non-empty one; the `schedules` node of kind `backup` drives it and the Configuration
+   graph's backup node edits it. Test: seed, dump, restore into an empty database and
+   storage, compare every collection (documents and edges) and every object.
+6. (H-4, H-19, H-20) Rolling back an agent's work walks downstream from its nodes, flags
+   the dependants and queues retests, keeping them (default); with the `rollback_mode`
+   setting on `revert` they are reverted too; the action is in the audit log and the
+   timeline.
+7. (H-23) Per-agent write quota and rate limit refuse the call over the limit; an agent
+   whose changes fail tests N times in a window is suspended and its recent changes rolled
+   back by criterion 6. No LLM is involved.
+8. (H-24, H-25) One `DecisionModel` trait returning a choice, a score or yes / no, with a
+   rules backend; queue priority, lock recommendation, negotiation outcome and anomaly score
+   call it (tests swap in a stub backend and see each use).
+9. (H-11, H-12, H-13) A blocked agent sees the holder and opens a negotiation record; the
+   five outcomes are selectable; after two rounds without agreement the higher-priority
+   item goes first; no LLM is called.
+
+### S8 — A4.2-A4.4: bidirectional GitHub sync
+
+Covers: C-4, C-9 – C-21.
+
+**Accept (against local bare repositories, no network):**
+1. (C-4, C-19) `kodehub sync push|pull|run` runs on the CLI's side; the server-side Git
+   jobs and routes are removed or refuse; a test asserts no hub process runs `git`.
+2. (C-9) `git_sync_granularity` is a layered setting with the six levels, default every
+   release; user, org and project layers resolve as other settings.
+3. (C-10) A release that is open, incomplete or has a failing test or use case does not
+   sync; it syncs once complete; with `context` granularity a passing context syncs while a
+   failing one waits.
+4. (C-11, C-12) The timer accepts 15, 30, 45 … and refuses 10 and 20; each run commits
+   what changed since the last run minus the overlap buffer; the UI shows a "not
+   recommended" warning on the timer (Playwright); there is no per-change option.
+5. (C-13) One sync is exactly one commit; a release sync tags it with the label.
+6. (C-14, C-15, C-16) The repository has `README.md` (project document), `docs/<label>.md`,
+   `src/<context>/<container>/<component>/` with `README.md` at each level and code files,
+   `tests/` mirroring `src/`; child directives are plain relative links; the top README
+   links "explore the code" to the contexts.
+7. (C-17, C-18) Each node is written at one path; no symlink is created; a generated copy
+   is marked and an edit to it is rejected on pull; the manifest maps every path to its
+   node and survives a rename.
+8. (C-20) A commit made in the remote becomes a work item labelled with the release it was
+   based on; the hub's code is unchanged until the item is accepted through the normal
+   gates. The spec's example is a test: push 1.2.0, edit in Git, the hub moves to 1.2.1,
+   pull creates an item labelled 1.2.0.
+9. (C-21) 200 files with 2 changed produce an item naming exactly 2 files and no new
+   version for the other 198.
+10. Push then pull with no edits changes nothing in either system.
+
+### S9 — A5/A6: the hosted service layer
+
+Covers: O-1, O-2, O-3, O-5, O-9, O-12, F-1, F-2, F-3, F-5, F-6, F-7, F-8, A2 (no LLM in the
+hub).
+
+**Accept:**
+1. (O-5) A gateway in forward mode sends every API and MCP call to a second hub and returns
+   the same results as a local gateway (the S6 contract suite runs against it); locks and
+   claims are granted only by the core; a write is reported successful only after the core
+   confirms (a test kills the core mid-call and the client gets an error and nothing is
+   stored).
+2. (O-1, O-9) One core serves several people and agents under their roles, and every action
+   is in the audit log.
+3. (O-2, O-12) The orchestration agent is deterministic rules in `core-orchestrator` with
+   exactly six actions; each is logged; setting "pause all work" in the web app stops new
+   claims and clearing it resumes. Its credential can read operational metadata and is
+   refused (403) on code, diffs, prompts, documents and test output — tested per endpoint.
+4. (O-3, A2) No hub crate links a generative-model client: `scripts/check-no-llm.sh` in
+   `make check` fails if `core-gateway` or `core-orchestrator` depend on the agent backends;
+   coordination tests run with no model configured.
+5. (F-1) `hosted-ops` switches Core, Testing, Build and release, Agents by role and
+   Everything, and the standard bundles; an unknown module is refused.
+6. (F-2, F-3, F-8) `hosted-agent` is one image run with a role; it uses a token with no
+   more access than a customer's agent (a direct database or storage call from it fails);
+   the model is chosen per role; the kickoff, cadence and escalation behaviour of v0.1 is
+   unchanged (existing tests).
+7. (F-5) Metering per module; at the cap new claims stop and running agents finish.
+8. (F-6, F-7) A finished release and its artifacts can be downloaded; deploy-to-target
+   runs only with a stored customer credential, which is encrypted, never logged and given
+   to the deploy container only for its run.
+
+### S10 — System test hardening
+
+No new features. **Accept:**
+1. `make up` from a deleted cluster, then `make check`, both green.
+2. Playwright drives every screen and flow added by S1 – S9 against the real server.
+3. One API-level end-to-end test (Rust, recorded mode, its own database, a local bare Git
+   repository) runs this sequence through the gateway and asserts the stated result of each
+   step: (a) sign up a user and create a personal access token; (b) create a project, which
+   has its project document; (c) add a context, container, component and code node with a
+   requirement and a unit test, and create release 0.1.0 (label and `root_hash` returned);
+   (d) enqueue a work item with a target node and acceptance tests; (e) start an agent with
+   `kodehub agent start -- <a scripted shell command>` and see its heartbeat at the hub;
+   (f) through the CLI's MCP: `intro`, `next_work`, `claim`, `declare_intent`, `lock`;
+   (g) `checkout` writes the files and manifest; (h) the script edits one file and calls
+   `submit_change` with a unit test; (i) the worker builds and runs the tests and reports
+   results with `platform`; the item is accepted and the release's `root_hash` changes;
+   (j) the documentation agent (recorded) writes the stale node's document; (k) the release
+   reports `complete`, is deployed beyond the lowest environment and is `frozen`;
+   (l) `kodehub sync push` makes exactly one commit tagged `0.1.0` with the fixed layout;
+   (m) a commit made in the bare repository and `kodehub sync pull` create a work item
+   labelled `0.1.0` and change no code until it is accepted; (n) the audit log holds an
+   entry for every step above.
+4. Integration tests, Playwright and the smoke test leave the live hub database at
+   `127.0.0.1:17878` without new users or projects (a test lists both before and after).
+   `app/e2e/teardown.ts` takes its ArangoDB address from the same source as
+   `app/playwright.config.ts` instead of the wrong default `127.0.0.1:8528`, and after a
+   Playwright run with `KODEHUB_ARANGO_URL` unset no `kodehub_e2e_*` database is left
+   (asserted by listing databases).
+5. `README.md` and `docs/STATUS.md` describe the system as built, with evidence per step.
+
+### S11 — Completeness review
+
+**Accept:** every id in section 4 is checked against the code and its test; each is marked
+done with the test's name, or moved to the deferred list with a reason; gaps found are fixed
+and `make check` is green.
+
+### S12 — UAT
+
+Covers: the A9 milestone (Kodehub in Kodehub).
+
+**Accept:** in the deployed hub a project named KodeHub exists whose graph represents this
+repository (contexts, containers, components and code from the real crates and the app,
+requirements from the specs, the project document, a first release with label and root
+hash); an agent is started through the CLI with the shell command `clauded 2`, its
+heartbeat is seen by the hub, and it claims and submits one work item; the project survives
+a later `make check`.
+
+## 4. Requirement ownership
+
+Every id has one owning step.
+
+| Ids | Step |
+| --- | --- |
+| B1 – B3, B4.5 – B4.12, B5 (seven checks), H-1, H-2, H-16, H-17, H-18, H-28, H-29, N-9, N-10, N-12 | S1 |
+| N-1 – N-8, N-11, N-13 – N-22 | S2 |
+| C1.1 – C1.7, C2.1 – C2.6, C3.1 – C3.5, C4, C5 | S3 |
+| DOC-1 – DOC-16, C6.1 – C6.9 | S4 |
+| P-1 – P-6, H-3, H-21 | S5 |
+| C-1, C-2, C-3, C-5, C-6, C-7, C-8, C-22, C-24 – C-29, H-5 – H-10, H-14, H-15, H-22 | S6 |
+| C-23, O-4, O-6, O-7, O-8, H-4, H-11, H-12, H-13, H-19, H-20, H-23, H-24, H-25, H-30 | S7 |
+| C-4, C-9 – C-21 | S8 |
+| O-1, O-2, O-3, O-5, O-9, O-12, F-1, F-2, F-3, F-5, F-6, F-7, F-8 | S9 |
+
+Parts delivered before the owning step: O-5's Local form in S5; the CLI half of C-23 in S6;
+`build_targets` with a plain container fallback (N-11) in S1; the seeded documentation
+profile (DOC-8) is signed in S6; documents are exported (DOC-10) in S8.
+
+### Deferred or not built, with reason
+
+| Id | Reason |
+| --- | --- |
+| H-26 | A measurement of an external decision model (Jev). Only the rules backend is built; there is nothing to measure. |
+| H-27 | The spec: "after the first working release". |
+| O-10 | The spec: "to be built after version one" (D-073). |
+| O-11 | A stated limit, nothing to build; kept in the docs. |
+| F-4 | Pricing is open (A12 question 2). Metering is built in S9; prices are not. |
+| F-9 | The spec: "future, not now". |
+| A9 licensing limit, A12 questions 2 – 5 | Open in the spec. |
+| B3 second head | The spec: "do not build it now". |
+| Windows and macOS test clusters (part of O-7) | Kind runs Linux only; results for other platforms are reported from outside, as the spec states. |

@@ -4,6 +4,54 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-075 N-22 (plural hub to singular member type): where it came from and how it is planned
+- **Context:** While step S0 was being verified, the build spec gained N-22 in A10.4 and the
+  drawing `docs/img/ontology-drawing-2026-11.png` appeared (both last written Dec 10, 20:20
+  PST). N-22 is labelled "owner's clarification, 2026-12-10" and contains a passage marked
+  "Build agent's reading, to be corrected if wrong". That clarification is not in the request
+  that started this build, and the build steps cannot confirm who wrote it. For a short time the
+  paragraph was unfinished; it is complete now and the file has not changed since. N-22 does not
+  contradict N-14 to N-21: it makes the same hub pattern explicit and adds a singular type label.
+- **Decision:**
+  - N-22 is treated as a governing requirement, because it is in the build spec and the spec
+    wins. It is owned by S2 (audit row, Covers line, criterion 11, section 4 of the plan).
+  - The reading written in N-22 is the one built: each node type in the stored ontology has a
+    singular type label and its plural collection name; the six hub kinds are presented as hub
+    and member type joined by `has_member` with 1:M; for project-scoped types the project is the
+    hub. Collection names, keys and routes stay as they are.
+  - Where the drawing differs from the spec, the spec wins, as N-22 itself says.
+  - Nothing in the spec was edited by the fixer of S0.
+- **Consequence:** **For Stephen to confirm:** that N-22 and the drawing are yours and that the
+  "build agent's reading" is what you meant. If not, S2 criterion 11 changes and nothing else.
+  The next free number is D-076.
+
+## D-074 Build-spec audit and plan: ownership of requirements, deferrals, the gate
+- **Context:** Build spec instruction 2 asks for an audit and a step plan before any change
+  (`docs/11-build-spec-audit-and-plan.md`). Some requirement ids span two steps, some are marked
+  open or later, and the baseline `make check` was not green on the untouched tree.
+- **Decision:**
+  - **One owning step per id.** H-28 is owned by S1 (declared targets, `platform` on builds,
+    completeness); S7 supplies per-platform results through O-7. O-5 is owned by S9 (forward
+    mode); S5 delivers its Local form. C-23 is owned by S7 (the local worker); S6 delivers the
+    CLI half. N-11 is owned by S2 (the inheritance resolver); S1 adds `build_targets` with a
+    plain container fallback that S2 replaces. H-3 and H-21 go with the gateway and storage
+    step (S5), H-5 to H-7, H-14, H-15 and H-22 with the CLI step (S6), H-4 with rollback (S7).
+  - **Not built, with reason:** H-26 (nothing to measure without an external decision model),
+    H-27, O-10 and F-9 (the spec defers them), F-4, the licence limit and A12 questions 2 to 5
+    (open), O-11 (a stated limit), a second release head (B3), Windows and macOS test clusters
+    (Kind is Linux; other platforms report results from outside, O-7).
+  - **Workflow tools live in the one catalogue** (`kodehub-core/src/tools.rs`), so the CLI's
+    MCP and the gateway's MCP are generated from the same definitions (C-29).
+  - **The five-container core is reached by naming plus one new binary** (`core-gateway`),
+    not by splitting crates (P-2).
+  - **The gate installs its own browser.** The baseline failed only because the Chromium
+    build for the installed Playwright (1.65.0, build 1254) was not on this machine.
+    `make ui-test` now runs `npx playwright install chromium` first (a no-op when present).
+  - **Numbering.** Two entries are numbered D-065 (the UI review of Dec 1, below, and the tier
+    model). They are left as they are; refer to the first as "D-065 (UI review)".
+- **Consequence:** Steps S1 to S12 in `docs/11-build-spec-audit-and-plan.md` each list the ids
+  they close. The next free number after D-075 is D-076.
+
 ## D-065 UI review of Dec 1, 2026: two graphs, fewer clicks, settings that explain themselves
 - **Context:** Stephen's review of the v0.1 build
   (`docs/reviews/20261201-Kodehub UI Feedback Update Guide for Claude Code.md`). Where the guide

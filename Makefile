@@ -100,6 +100,8 @@ live-test: db build
 	KODEHUB_LIVE_TOKEN_ENV=$${KODEHUB_LIVE_TOKEN_ENV:-DEV1_TOKEN} KODEHUB_LIVE_DEMO=1 cargo test -p kodehub-server --test m4_claude_mcp --test m5_live_claude_code -- --nocapture
 
 ui-test: db build
+	@# the browser build must match the installed Playwright (no-op when it is already there)
+	cd app && npx playwright install chromium >/dev/null
 	cd app && npx playwright test
 
 clean:
