@@ -61,7 +61,7 @@ Costs are a relative gauge only; real pricing comes later.
 
 ### A1.2 Who each tier is for
 
-- **Tier 1** is for individuals who want the coordination hub on their own hardware, free. They run it, back it up, and pay their own model costs.
+- **Tier 1** is the hub on the customer's own hardware, free. They run it, back it up, and pay their own model costs. It is for individuals, and nothing stops a company from running the same software on its own shared cluster for many people and agents (decided). That is self-hosting, it is tier 1, and Kodehub does not prevent it. It costs Kodehub nothing to serve. Agents need far less hardware than people do: a person needs about one computer, while one laptop can host perhaps five agents and a server perhaps twenty.
 - **Tier 2** is for teams where several people each run agents and still want one shared view, one queue and one set of locks. It also fits companies with rules about what may leave the business, or about which language models may be used. A large bank that requires all model use to come from an internal model it built or tuned is the model case. They push finished code to a central repository the way they would push to a private repository on GitHub, but continuously, and all the work that produces it happens inside the company with the models of their choice. The central repository can be marked private.
 - **Tier 3** is for companies, and for people who may not know how to create software at all, that want automation as a service. They do not want to own any build agents. They log in, define contexts, containers, requirements and use cases, hit build, and say where the result should be deployed.
 
@@ -266,6 +266,7 @@ Where this section conflicts with v0.1, this spec wins.
 ## A9. Business notes
 
 - This is a disruption of an existing idea and depends on network effects. Growth will start slowly, then could speed up once it becomes a standard. GitHub could add locks and agent coordination itself, so the moat is speed to adoption.
+- **Licensing (note for when the legal terms are written).** Self-hosting by companies is allowed and free up to a limit, such as a number of projects or a number of nodes. Beyond the limit a paid license applies. The cost should not be onerous, but enterprises should not run it free forever. Enterprises are unlikely to break such terms because the liability is not worth the savings. The limit and the price are open.
 - Tier 1 costs Kodehub almost nothing to serve, because customers run it on their own hardware, and the hub has no LLM. A free hosted offering for public projects, in the manner of GitHub's free tier, is not part of this model and could cost hundreds of thousands of dollars at scale (open, A12).
 - Tier 2 is where Kodehub hosts the central hub and pays for storage and backups, but not for model tokens or build compute, which stay on the customer's side. That keeps it cheap to serve and suits the regulated customer.
 - Tier 3 passes tokens and compute through to the customer.
@@ -767,7 +768,7 @@ Each project gets user documentation that is part of the graph, in the same way 
 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
 2.  Pricing for tiers 2 and 3. The tier names are settled as tier 1, 2 and 3. Tier 2 is hosted by Kodehub (A5).
-3.  Can a company run the hub itself on its own shared cluster for a team, with no Kodehub hosting at all? That would be the tier 1 software used by several people, and the line between it and tier 2 is then one of licensing and support, not of software.
+3.  The self-hosting license limit (A9): how many projects or nodes are free, and the price beyond. Self-hosting by companies itself is decided and is tier 1.
 4.  Tier 2 orchestrator roles (O-4) are proposed to run on the customer's side with their own models. Confirm, or add a hosted option for customers who allow it.
 5.  Tier 3 deployment: where a finished build goes and how the customer picks it (F-5).
 6.  Federation, discovery, and whether any free hosted offering for public projects exists (A9).
