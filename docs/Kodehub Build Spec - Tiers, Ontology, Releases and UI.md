@@ -196,7 +196,7 @@ An optional real-time monitor of what is happening in a project. Customers can r
 - **O-3** Watches write quotas and the circuit breaker (H-23), and runs rollback with flag and retest (H-19, H-20).
 - **O-4** Keeps tests healthy and marks suspicious nodes, which adds queue items (H-7).
 
-Open choice: either the hub runs deterministic shell tests in its own sandbox, which keeps tier 1 free of LLMs, or customers report results from their own CI and the hub gates promotion by policy.
+- **O-5** Where tests run (decided). In tier 1 and tier 2, tests run on the customer's own local cluster, in ephemeral containers on a Kubernetes cluster managed by the Kodehub software on the customer's machine. Kodehub's hosted service never runs the customer's code. Results are reported back to the hub, which gates promotion by policy. A customer may also report results from their own CI. Tier 2 is best thought of as tier 1 plus an extra layer of LLM orchestration, so it follows the same rule. In tier 3, Kodehub runs tests in its own containers as part of the managed service. Test containers stay deterministic and make no LLM calls (hard rule 7 in `CLAUDE.md`).
 
 ## A6. Tier 3: software factory
 
@@ -735,12 +735,11 @@ Each project gets user documentation that is part of the graph, in the same way 
 ## A12. Open questions
 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
-2.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
-3.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
-4.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
-5.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
-6.  Federation, discovery and free-tier economics (section 9).
-7.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+2.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
+3.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
+4.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
+5.  Federation, discovery and free-tier economics (section 9).
+6.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
 
 ---
 
@@ -770,14 +769,14 @@ Apply this change to the Kodehub data model and code. Read `docs/ontology.md` an
 
 ## B4. Changes to make
 
-8. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
-9. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
-10. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
-11. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
-12. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
-13. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
-14. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
-15. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
+7. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+8. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+9. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+10. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+11. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+12. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+13. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+14. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
 
 ## B5. Acceptance checks
 
@@ -835,11 +834,11 @@ The goal: create nodes and edges freely and intuitively, with as few clicks as p
 
 ## C4. Suggested order within Part C
 
-16. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
-17. Help icons and the explanation text for every setting.
-18. Replace the JSON fields with add-and-remove row editors.
-19. Context menu and fast node and edge creation on the Design graph.
-20. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
+15. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
+16. Help icons and the explanation text for every setting.
+17. Replace the JSON fields with add-and-remove row editors.
+18. Context menu and fast node and edge creation on the Design graph.
+19. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
 
 ## C5. Conflicts with the v0.1 spec and open questions
 
