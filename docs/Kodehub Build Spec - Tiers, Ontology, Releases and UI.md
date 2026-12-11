@@ -12,7 +12,7 @@ Status: draft for the build, 2026-12-10. This is the single document to build fr
    2. **Part A, section A10, the ontology.** Make the stored ontology and write-time enforcement real, including the two kinds of defaults. Reconcile with `docs/ontology.md` and update that file to match.
    3. **Part C, UI changes,** in the order given there.
    4. **Part A, section A11, documentation, with Part C, C6.** The `docs` and `doc_versions` nodes, the `documents` and `summarizes` edges, the documentation agent, and the project page, release documents and node documents in the UI.
-   5. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2). Do not build the sync before Part B is done.
+   5. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2) and the repository layout (A4.3). Do not build the sync before Part B is done.
 5. Section numbers written inside Part A text without a prefix (for example "section 4.2" or "3.6") mean the Part A section with that number (A4.2, A3.6). Requirement ids (H-, C-, O-, F-, P-, N-) are unique across this document.
 6. Anything marked "proposed" or "open" is a suggestion or a question, not a requirement. Choose the simplest option and record it.
 
@@ -152,6 +152,30 @@ Kodehub is a constant stream of changes, and GitHub wants commits. The user deci
 - **C-11** Code and component changes sync only on the timer. The user picks the interval in 15-minute steps, and 15 minutes is the minimum. This limit is there so GitHub is not flooded. Each timer run commits what changed since the last run, with a small overlap buffer so nothing is missed.
 - **C-12** Timer commits are not named releases or features and say little about the work, so the UI warns that they are not recommended. Syncing on every change is not offered.
 - **C-13** Proposed: a release sync tags the commit with its release number.
+
+### A4.3 Repository layout for GitHub sync
+
+The sync writes an opinionated layout. The layout is fixed, not configurable, so a path always maps back to one node.
+
+```
+README.md                      the project document
+docs/                          release documents, one file per release label
+src/
+  <context>/
+    README.md                  that context's document
+    <container>/
+      README.md                that container's document
+      <component>/
+        README.md              that component's document
+        <code files>
+tests/                         tests, mirroring the src layout
+```
+
+- **C-14** The project is the repository. The project document is the root `README.md`. Release documents go under `docs/`.
+- **C-15** Contexts, containers and components are nested folders under `src/`. Each has a `README.md` that is its document. Code nodes do not get their own README. The folder tree follows the `contains` hierarchy. Tests live under `tests/` in the same shape.
+- **C-16** GitHub cannot expand accordions. Where the Kodehub UI shows a child directive, the exported README shows a plain link to the child's README in the repository. The top README says "explore the code" and links to the contexts. Nothing is expanded in place.
+- **C-17** A node used in many places in the graph is written once, at one canonical path. Other places use the language's own import or reference. No symlinks, because they do not travel well to Windows and GitHub shows them as plain text. No silent copies, because an edit to a copy could not be mapped back to a single node. If a real copy is ever needed, it is marked generated and read-only, and the sync rejects edits to it. The same applies when code is deployed to a file system.
+- **C-18** The manifest from path to node id (section A4.1) covers this layout, so renames and moves still map back to the right node.
 
 ## A5. Tier 2: monitoring orchestrator
 
@@ -648,19 +672,29 @@ Each project gets user documentation that is part of the graph, in the same way 
 - **DOC-7** Documentation depth is a layered setting (user, organization, project). Not every function needs a document. The default is to document down to components, so a reader can understand every context, container and component of a release. The user can go deeper or stay higher.
 - **DOC-8** Documentation is part of tier 3 as a default agent. In tier 1, the customer's own agents can write documents through the API under the same ontology rules, and the project document and release documents are still shown.
 - **DOC-9** The UI shows the project document as the project front page, release documents per release, and node documents in an overlay (Part C, C6). The project document must render fast: it is read by key from its current revision, not found by walking the graph, and its rendered form is cached.
-- **DOC-10** Document bodies are plain markdown. They are exported with the GitHub sync (section A4.2): the project document becomes the repository's `README.md`, and release documents are included with each synced release.
+- **DOC-10** Document bodies are Markdown, extended only as described in A11.1. They are exported with the GitHub sync as a README in each folder (A4.3).
+
+### A11.1 Format and loading
+
+- **DOC-11** Documents are stored as Markdown. It is cheap for agents to write, easy for humans to edit, and it syncs to GitHub as a README without conversion. Tables are plain Markdown tables. Diagrams are fenced blocks (for example Mermaid) that the UI draws. Images are references to files in object storage. Raw HTML is not allowed, or only a small fixed list of safe tags, with iframes, scripts, styles and event handlers always stripped.
+- **DOC-12** One small extension: a **child directive** that names a child document. The UI draws it as an accordion, and loads and renders the child document only when the user opens it. Nothing below the opened level is fetched. The user can also open a child as its own page.
+- **DOC-13** A parent document references its children and never copies them. A change deep in the tree therefore never makes the project document stale, and no one has to keep a large parent document up to date.
+- **DOC-14** The list of children comes from the graph's child edges (`contains`), not from text typed into the parent, so adding a context needs no edit to the project document. A parent's own Markdown holds only its own description and a place where its children appear.
+- **DOC-15** An open release and the live project page follow the latest revision of each child. A frozen release document pins the exact revision of each child, so it cannot drift.
+- **DOC-16** The "explore the code" entry on the project page lists the contexts, then their containers, then components, each opened on demand. This works at any size because only the opened level is read.
 
 ## A12. Open questions
 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
 2.  Design detail for the bidirectional GitHub sync, which is itself decided and whose push rule is set in 4.2: how changes pulled from GitHub are applied when the graph is ahead, and how repeat imports are handled.
 3.  Documentation: should the coding agent write its own node document, or always a separate lightweight agent (DOC-5)? What default depth (DOC-7)?
-4.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
-5.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
-6.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
-7.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
-8.  Federation, discovery and free-tier economics (section 9).
-9.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+4.  Names for the child levels in documents and folders: contexts, containers and components are used as the C4 names, but a friendlier name may suit the UI and the repository layout.
+5.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
+6.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
+7.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
+8.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
+9.  Federation, discovery and free-tier economics (section 9).
+10.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
 
 ---
 
@@ -690,14 +724,14 @@ Apply this change to the Kodehub data model and code. Read `docs/ontology.md` an
 
 ## B4. Changes to make
 
-10. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
-11. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
-12. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
-13. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
-14. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
-15. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
-16. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
-17. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
+11. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+12. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+13. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+14. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+15. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+16. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+17. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+18. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
 
 ## B5. Acceptance checks
 
@@ -754,11 +788,11 @@ The goal: create nodes and edges freely and intuitively, with as few clicks as p
 
 ## C4. Suggested order within Part C
 
-18. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
-19. Help icons and the explanation text for every setting.
-20. Replace the JSON fields with add-and-remove row editors.
-21. Context menu and fast node and edge creation on the Design graph.
-22. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
+19. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
+20. Help icons and the explanation text for every setting.
+21. Replace the JSON fields with add-and-remove row editors.
+22. Context menu and fast node and edge creation on the Design graph.
+23. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
 
 ## C5. Conflicts with the v0.1 spec and open questions
 
@@ -777,5 +811,6 @@ This is the UI side of section A11.
 - **C6.3 Node documents.** Any node in the Design graph opens its document in an overlay next to the node, like requirements (C3.2). A stale document is marked as stale, with the version it was written against and the current version. A node with no document shows a plain empty state.
 - **C6.4 Speed.** The project page must render fast, because it is the web's front door. Read the document directly by key from its current revision, without walking the graph. Cache rendered markdown and invalidate it when a new revision is written. Target: the project page is usable in under one second on a normal connection, and the markdown is rendered before any graph data has loaded. Check this with a test and record the measurement.
 - **C6.5 Editing.** Humans can edit the project document and any node document in place (markdown with preview). A human edit writes a new revision with the human as author, and the documentation agent never overwrites it with a worse one: it proposes a new revision on top.
-- **C6.6 Safety.** Rendering markdown must not run scripts: sanitize the output, and do not allow raw HTML or remote scripts in documents.
+- **C6.7 Child sections.** Child directives (DOC-12) render as accordions. Opening one fetches and renders only that child document, then shows it in place. A control also opens it as its own page. The initial page load fetches the project document only.
+- **C6.6 Safety.** Rendering markdown must not run scripts: sanitize the output, and allow no iframes, scripts, styles or event handlers (DOC-11).
 
