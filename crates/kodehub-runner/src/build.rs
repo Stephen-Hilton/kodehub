@@ -59,6 +59,11 @@ pub struct BuildOutcome {
     pub target: String,
     pub closure_hash: String,
     pub cache_hit: bool,
+    /// The artifact was not there when this build was asked for: it appeared while this call
+    /// waited for another build of the same target to finish. Nothing was compiled by this
+    /// call (`cache_hit` is true), but it was not served straight from the cache either.
+    #[serde(default)]
+    pub waited: bool,
     pub ok: bool,
     pub dir: PathBuf,
     pub duration_ms: u64,
@@ -146,10 +151,11 @@ impl Runner {
         };
         let tname = format!("{tname}{ns_tag}");
         let dir = self.cache_dir(&closure, &tname);
-        let hit = |m: Marker, dir: PathBuf| BuildOutcome {
+        let hit = |m: Marker, dir: PathBuf, waited: bool| BuildOutcome {
             target: t.name().into(),
             closure_hash: closure.clone(),
             cache_hit: true,
+            waited,
             ok: m.status == "ok",
             dir,
             duration_ms: start.elapsed().as_millis() as u64,
@@ -157,11 +163,12 @@ impl Runner {
             packages: m.packages,
         };
         if let Some(m) = Self::read_marker(&dir) {
-            return Ok(hit(m, dir));
+            return Ok(hit(m, dir, false));
         }
         let _guard = self.build_lock.lock().await;
         if let Some(m) = Self::read_marker(&dir) {
-            return Ok(hit(m, dir));
+            // another caller built it while this one waited for the lock
+            return Ok(hit(m, dir, true));
         }
         std::fs::create_dir_all(&dir)?;
         let packages: Vec<String> = project
@@ -194,6 +201,7 @@ impl Runner {
             target: t.name().into(),
             closure_hash: closure,
             cache_hit: false,
+            waited: false,
             ok,
             dir,
             duration_ms: start.elapsed().as_millis() as u64,

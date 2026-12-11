@@ -11,12 +11,11 @@ import { OntologyView } from "../components/OntologyView";
 import { Popover } from "../components/NodeOverlays";
 import { useToast } from "../components/Toasts";
 import { api, releaseKey, type Json, type Release } from "../lib/api";
+import { CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
-import { cadenceRows, cadenceValue, capError, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
+import { cadenceRows, cadenceValue, capError, numberError, withCap, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
 
-/** Tab label (UI review 2.1 / 2.6: names kept in one place). */
-export const CONFIGURATION_LABEL = "Configuration";
 
 type Kind = "project" | "agent" | "schedules" | "schedule" | "containers" | "container" | "backup" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
 interface CNode { id: string; kind: Kind; label: string; sub?: string; ref?: Json }
@@ -71,7 +70,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
   const [containers, setContainers] = useState<Json[]>([]);
   const [creds, setCreds] = useState<number>(0);
   const [mcp, setMcp] = useState<number>(0);
-  const [open, setOpen] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [open, setOpen] = useState<{ id: string; x: number; y: number; nodeLeft: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
 
@@ -178,7 +177,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       const n = e.target as cytoscape.NodeSingular;
       const bb = n.renderedBoundingBox({});
       const box = (c.container() as HTMLElement).getBoundingClientRect();
-      setOpen({ id: n.id(), x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0) });
+      setOpen({ id: n.id(), x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0), nodeLeft: box.left + bb.x1 });
     };
     const bg = (e: cytoscape.EventObject) => { if (e.target === c) setOpen(null); };
     c.on("tap", "node", tap);
@@ -213,23 +212,27 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
         </div>
       </div>
       {/* testids for the node list (graph nodes are canvas-drawn) */}
-      <div className="config-index" aria-label="Configuration nodes">
+      <div className="config-index" aria-label={`${CONFIGURATION_LABEL} nodes`}>
         {nodes.map((n) => (
           <button key={n.id} className="chip" data-testid={`cfg-${n.id}`} onClick={() => {
             const c = cy.current; const el = c?.getElementById(n.id);
             if (!c || !el?.nonempty()) return;
             const bb = el.renderedBoundingBox({}); const box = (c.container() as HTMLElement).getBoundingClientRect();
-            setOpen({ id: n.id, x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0) });
+            setOpen({ id: n.id, x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0), nodeLeft: box.left + bb.x1 });
           }}>{n.label}</button>
         ))}
       </div>
       {open && node && (
-        <Popover x={open.x} y={open.y} width={node.kind === "agent" || node.kind === "project" || node.kind === "schedules" ? 480 : 400} onClose={close} testid={`cfg-overlay-${node.kind}`}>
+        <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" || node.kind === "project" || node.kind === "schedules" ? 480 : 400} onClose={close} testid={`cfg-overlay-${node.kind}`}>
           {node.kind === "project" && (
             <>
               <div className="pop-head"><b>Project settings</b><span className="faint">{project}</span></div>
               <div className="pop-body">
-                {s && PROJECT_SETTINGS.filter((d) => d.key !== "test_budget_pct").map((d) => (
+                {s && PROJECT_SETTINGS.filter((d) => d.key !== "test_budget_pct" && !d.advanced).map((d) => (
+                  <SettingRow key={d.key} d={d} v={s.resolved?.[d.key]} editable={editable} onSave={(v) => set(d.key, v)} onClear={() => clear(d.key)} />
+                ))}
+                <div className="cascade-label" style={{ marginTop: 10 }} data-testid="settings-advanced">Advanced</div>
+                {s && PROJECT_SETTINGS.filter((d) => d.advanced).map((d) => (
                   <SettingRow key={d.key} d={d} v={s.resolved?.[d.key]} editable={editable} onSave={(v) => set(d.key, v)} onClear={() => clear(d.key)} />
                 ))}
               </div>
@@ -237,7 +240,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
           )}
           {node.kind === "agent" && (
             <AgentBody a={node.ref} catalogue={catalogue} editable={editable} cap={caps[node.ref.name]} caps={caps}
-              onCap={(n) => set("agent_caps", { ...caps, [node.ref.name]: n })} onSaved={loadAgents} />
+              onCap={(n) => set("agent_caps", withCap(caps, node.ref.name, n))} onSaved={loadAgents} />
           )}
           {node.kind === "schedules" && s && (
             <SchedulesBody s={s} editable={editable} onSave={set} onClear={clear} onReplan={() => api.replanSchedules().then(loadSchedules)} />
@@ -245,7 +248,8 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
           {node.kind === "schedule" && <ScheduleBody x={node.ref} onChange={loadSchedules} />}
           {(node.kind === "container" || node.kind === "containers") && (
             <>
-              <div className="pop-head"><b>{node.kind === "container" ? node.label : "Test containers"}</b></div>
+              <div className="pop-head"><b>{node.kind === "container" ? node.label : "Test containers"}</b>
+                <Help testid="help-test-container"><span className="help-p">A test container type is the fixed image a scheduled or formal test runs in, built from the layers listed here. It is shown for reference: test author agents add a type when a test needs one, and nothing here is set by hand.</span></Help></div>
               <div className="pop-body">
                 <p className="faint" style={{ marginTop: 0 }}>Tests run in these deterministic containers: no model is called while a test runs. The test author agent adds a type when a test needs one.</p>
                 {(node.kind === "container" ? [node.ref] : containers).map((c: Json) => (
@@ -279,10 +283,10 @@ function AddAgentType({ onAdded }: { onAdded: () => void }) {
     <div className="config-toolbar glass">
       {!open ? <button className="btn sm" onClick={() => setOpen(true)} data-testid="add-agent-type">+ Agent type</button> : (
         <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim()) add(); }} autoComplete="off">
-          <input className="input" autoFocus placeholder="e.g. policy" value={name} onChange={(e) => setName(e.target.value)} name="kh-agent-type" data-testid="agent-type-name" />
+          <input className="input" autoFocus placeholder="e.g. policy" value={name} onChange={(e) => setName(e.target.value)} name="kh-agent-type" autoComplete="off" data-testid="agent-type-name" />
           <button className="btn sm primary" disabled={!name.trim()}>Add</button>
           <button type="button" className="btn sm ghost-btn" onClick={() => setOpen(false)}>Cancel</button>
-          <Help><span className="help-p">A custom agent type with its own start-up prompt and permissions (it starts with permission to create work items only; open it to change that). Its concurrency cap starts at 1.</span></Help>
+          <Help testid="help-add-agent-type"><span className="help-p">A custom agent type with its own start-up prompt and permissions (it starts with permission to create work items only; open it to change that). Its concurrency cap starts at 1.</span></Help>
         </form>
       )}
     </div>
@@ -293,7 +297,8 @@ function SettingRow({ d, v, editable, onSave, onClear }: { d: SettingMeta; v: Js
   const value = v?.value;
   const [draft, setDraft] = useState<string>(String(value ?? ""));
   useEffect(() => { setDraft(String(value ?? "")); }, [value]);
-  const bad = d.kind === "number" && draft.trim() !== "" && !(Number(draft) >= 0);
+  const err = d.kind === "number" ? numberError(d, draft) : null;
+  const bad = !!err;
   return (
     <div className="setting-row" data-testid={`setting-${d.key}`}>
       <div>
@@ -302,16 +307,17 @@ function SettingRow({ d, v, editable, onSave, onClear }: { d: SettingMeta; v: Js
       </div>
       <div className="row">
         {d.kind === "select" && (
-          <select className="input" value={String(value)} disabled={!editable} onChange={(e) => onSave(e.target.value)} name={`kh-${d.key}`} autoComplete="off">
+          <select className="input" value={String(value)} disabled={!editable} onChange={(e) => onSave(e.target.value)} name={`kh-${d.key}`} autoComplete="off" data-testid={`input-${d.key}`}>
             {d.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         )}
-        {d.kind === "bool" && <input type="checkbox" checked={value === true} disabled={!editable} onChange={(e) => onSave(e.target.checked)} name={`kh-${d.key}`} />}
+        {d.kind === "bool" && <input type="checkbox" checked={value === true} disabled={!editable} onChange={(e) => onSave(e.target.checked)} name={`kh-${d.key}`} data-testid={`input-${d.key}`} />}
         {d.kind === "number" && (
           <>
             <input className={`input ${bad ? "invalid" : ""}`} inputMode="decimal" value={draft} disabled={!editable} onChange={(e) => setDraft(e.target.value)}
-              style={{ width: 90 }} name={`kh-${d.key}`} autoComplete="off" />
-            <button className="btn sm" disabled={!editable || bad || draft === String(value ?? "")} onClick={() => onSave(draft.trim() === "" ? null : Number(draft))}>Save</button>
+              style={{ width: 90 }} name={`kh-${d.key}`} autoComplete="off" data-testid={`input-${d.key}`} />
+            <button className="btn sm" disabled={!editable || bad || draft === String(value ?? "")} onClick={() => onSave(draft.trim() === "" ? null : Number(draft))} data-testid={`save-${d.key}`}>Save</button>
+            {err && <span className="field-error" data-testid={`error-${d.key}`}>{err}</span>}
           </>
         )}
         {String(v?.source ?? "").startsWith("project:") && <button className="btn sm ghost-btn" onClick={onClear} title="Use the inherited value">Reset</button>}
@@ -323,7 +329,8 @@ function SettingRow({ d, v, editable, onSave, onClear }: { d: SettingMeta; v: Js
 /** An agent type (D-062) with its start-up prompt, its permissions and its concurrency cap. */
 function AgentBody({ a, catalogue, editable, cap, onCap, onSaved }: {
   a: Json; catalogue: { name: string; description: string }[]; editable: boolean; cap: number | undefined; caps: Record<string, number>;
-  onCap: (n: number) => void; onSaved: () => void;
+  /** Set this type's cap, or remove it (`null`: the type goes back to one at a time). */
+  onCap: (n: number | null) => void; onSaved: () => void;
 }) {
   const toast = useToast();
   const [draft, setDraft] = useState<{ prompt: string; permissions: string[] }>({ prompt: a.prompt ?? "", permissions: [...(a.permissions ?? [])] });
@@ -341,17 +348,20 @@ function AgentBody({ a, catalogue, editable, cap, onCap, onSaved }: {
           <div className="setting-label">At most this many at once <Help testid="help-agent-cap">
             <span className="help-p">How many agents of this type may work on this project at the same time. Work beyond the cap waits in the queue. Default: {a.name === "coding" ? 3 : a.name === "test_author" || a.name === "review" || a.name === "planning" ? 2 : 1}.</span>
             <span className="help-p">Raise it to finish more work in parallel (more spend at once, more merge negotiation); lower it to slow spending. 0 stops this type. The sysadmin agent may tune caps; a person's hard limit always wins.</span>
+            <span className="help-p">A type with no cap set runs one at a time. Remove cap takes the cap off this type again.</span>
           </Help></div>
           <div className="row">
             <input className={`input ${err ? "invalid" : ""}`} inputMode="numeric" style={{ width: 70 }} value={capDraft} disabled={!editable}
               onChange={(e) => setCapDraft(e.target.value)} data-testid="agent-cap-input" name="kh-agent-cap" autoComplete="off" />
-            <button className="btn sm" disabled={!editable || !!err || Number(capDraft) === cap} onClick={() => onCap(Number(capDraft))} data-testid="agent-cap-save">Save</button>
+            <button className="btn sm" disabled={!editable || !!err || Number(capDraft) === cap} onClick={() => onCap(Number(capDraft))} data-testid="agent-cap-save">{cap === undefined ? "Add cap" : "Save"}</button>
+            {cap !== undefined && <button className="btn sm ghost-btn" disabled={!editable} onClick={() => onCap(null)} data-testid="agent-cap-remove" title="Take the cap off this agent type: it runs one at a time">Remove cap</button>}
           </div>
         </div>
-        {err && <div className="field-error">{err}</div>}
-        <label className="label">Start-up prompt{a.builtin ? " (added to the built-in role prompt)" : ""}</label>
-        <textarea className="textarea" value={draft.prompt} disabled={!editable} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
-        <label className="label">Permissions <Help><span className="help-p">What this agent type may do in this project. Whatever is allowed here, an agent never reviews its own work, and review and test writing stay with their own agents.</span></Help></label>
+        <div className="faint" style={{ fontSize: 11 }} data-testid="agent-cap-state">{cap === undefined ? "No cap set: one at a time" : `Cap: ${cap} at once`}</div>
+        {err && <div className="field-error" data-testid="agent-cap-error">{err}</div>}
+        <label className="label">Start-up prompt{a.builtin ? " (added to the built-in role prompt)" : ""} <Help testid="help-agent-prompt"><span className="help-p">Instructions every agent of this type reads before it starts a task in this project. Default: empty{a.builtin ? " (the built-in role prompt alone)" : ""}. Use it for house rules such as naming, libraries to prefer or things never to do. It never widens what the type is permitted to do.</span></Help></label>
+        <textarea className="textarea" value={draft.prompt} disabled={!editable} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} name="kh-agent-prompt" autoComplete="off" data-testid="agent-prompt" />
+        <label className="label">Permissions <Help testid="help-agent-permissions"><span className="help-p">What this agent type may do in this project. Whatever is allowed here, an agent never reviews its own work, and review and test writing stay with their own agents.</span></Help></label>
         <div className="perm-grid">
           {catalogue.map((p) => (
             <label key={p.name} className="row" style={{ fontSize: 12, gap: 6 }} title={p.description}>
@@ -428,7 +438,7 @@ function SchedulesBody({ s, editable, onSave, onClear, onReplan }: {
         </div>
         <SettingRow d={budget} v={s.resolved?.test_budget_pct} editable={editable} onSave={(v) => onSave("test_budget_pct", v)} onClear={() => onClear("test_budget_pct")} />
       </div>
-      <div className="pop-foot"><span className="faint">Saving re-plans the schedules.</span><span className="spacer" /><button className="btn sm" onClick={onReplan}>Re-plan now</button></div>
+      <div className="pop-foot"><span className="faint">Saving re-plans the schedules.</span><span className="spacer" /><button className="btn sm" onClick={onReplan} data-testid="replan-schedules">Re-plan now</button></div>
     </>
   );
 }
@@ -437,7 +447,8 @@ function ScheduleBody({ x, onChange }: { x: Json; onChange: () => void }) {
   const toast = useToast();
   return (
     <>
-      <div className="pop-head"><b className="mono">{x.target}</b><span className={`badge ${x.enabled ? "pass" : ""}`}>{x.enabled ? "on" : "off"}</span></div>
+      <div className="pop-head"><b className="mono">{x.target}</b><span className={`badge ${x.enabled ? "pass" : ""}`}>{x.enabled ? "on" : "off"}</span>
+        <Help testid="help-schedule"><span className="help-p">One planned, repeating run. The interval comes from the test cadence on the Test schedule node; change it there. Default: on. Pause stops this one schedule until you resume it; the daily full-project run cannot be paused. Test now queues one run at once without changing the schedule.</span></Help></div>
       <div className="pop-body" data-testid={`sched-${x.target}`}>
         <div className="faint">every {hours(x.interval_secs)} · next {x.next_due ? relTime(x.next_due) : "—"}{x.always ? " · always kept" : ""}</div>
       </div>
@@ -460,10 +471,10 @@ function BackupBody({ v, editable, onSave }: { v: Json; editable: boolean; onSav
       <div className="pop-head"><b>Backups</b><span className="faint">from {v?.source ?? "default"}</span></div>
       <div className="pop-body">
         <div className="setting-row">
-          <div className="setting-label">Back up every (hours) <Help><span className="help-p">How often this project's graph is copied into storage, so it survives the loss of the database. Default: every 24 hours. 0 turns scheduled backups off (you can still back up by hand).</span></Help></div>
+          <div className="setting-label">Back up every (hours) <Help testid="help-db_backup_hours"><span className="help-p">How often this project's graph is copied into storage, so it survives the loss of the database. Default: every 24 hours. 0 turns scheduled backups off (you can still back up by hand).</span></Help></div>
           <div className="row">
-            <input className="input" inputMode="decimal" style={{ width: 70 }} value={draft} disabled={!editable} onChange={(e) => setDraft(e.target.value)} name="kh-backup" autoComplete="off" />
-            <button className="btn sm" disabled={!editable || !(n >= 0) || draft.trim() === ""} onClick={() => onSave(n)}>Save</button>
+            <input className="input" inputMode="decimal" style={{ width: 70 }} value={draft} disabled={!editable} onChange={(e) => setDraft(e.target.value)} name="kh-backup" autoComplete="off" data-testid="input-db_backup_hours" />
+            <button className="btn sm" disabled={!editable || !(n >= 0) || draft.trim() === ""} onClick={() => onSave(n)} data-testid="save-db_backup_hours">Save</button>
           </div>
         </div>
       </div>
@@ -480,7 +491,7 @@ function GitBody() {
   const [exp, setExp] = useState("");
   return (
     <>
-      <div className="pop-head"><b>Git bridge</b><Help><span className="help-p">Kodehub is the source of truth. Import brings an existing repository in once; Export writes the current code to a Git mirror. Edits made in Git are not merged back.</span></Help></div>
+      <div className="pop-head"><b>Git bridge</b><Help testid="help-git"><span className="help-p">Kodehub is the source of truth. Import brings an existing repository in once; Export writes the current code to a Git mirror. Edits made in Git are not merged back.</span></Help></div>
       <div className="pop-body" data-testid="git">
         <div className="row">
           <input className="input" placeholder="https://github.com/you/repo (one-time import)" value={url} onChange={(e) => setUrl(e.target.value)} name="kh-git-import" autoComplete="off" />
@@ -521,7 +532,7 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
   };
   return (
     <>
-      <div className="pop-head"><b>Credentials</b><Help><span className="help-p">Model and Git credentials. Stored encrypted; never shown again, never logged. Agents receive them only for the duration of a task. A credential on this project wins over one on your account.</span></Help></div>
+      <div className="pop-head"><b>Credentials</b><Help testid="help-credentials"><span className="help-p">Model and Git credentials. Stored encrypted; never shown again, never logged. Agents receive them only for the duration of a task. A credential on this project wins over one on your account.</span></Help></div>
       <div className="pop-body" data-testid="credentials">
         {[...proj, ...mine].map((c) => (
           <div key={c.id} className="row"><span className="chip">{c.kind.replace("_", " ")}</span><span className="faint">{c.scope} · …{c.fingerprint}</span><span className="spacer" />
@@ -568,7 +579,7 @@ function AgentUsers({ project, onChange }: { project: string; onChange: () => vo
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <div className="pop-head"><b>External agents (MCP)</b><Help><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements and start tests; they never change code or deploy.</span></Help></div>
+      <div className="pop-head"><b>External agents (MCP)</b><Help testid="help-mcp"><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements and start tests; they never change code or deploy.</span></Help></div>
       <div className="pop-body" data-testid="agent-users">
         {agents.map((a) => (
           <div key={a.key} className="row">
@@ -590,7 +601,7 @@ function AgentUsers({ project, onChange }: { project: string; onChange: () => vo
             <button className="btn sm ghost-btn" onClick={() => api.revokeToken(t.id).then(load)}>Revoke</button></div>
         ))}
         <div className="row">
-          <input className="input" placeholder="New agent user, e.g. Claude Code on my laptop" value={name} onChange={(e) => setName(e.target.value)} name="kh-agent-user" autoComplete="off" />
+          <input className="input" placeholder="New agent user, e.g. Claude Code on my laptop" value={name} onChange={(e) => setName(e.target.value)} name="kh-external-agent" autoComplete="off" data-testid="external-agent-name" />
           <button className="btn sm" disabled={!name.trim()} onClick={() => api.createAgentUser(name).then(() => { setName(""); load(); }).catch((e) => toast("error", e.message))}>Add</button>
         </div>
       </div>
@@ -635,7 +646,7 @@ function ReleasesBody({ versions, onChanged }: { versions: Release[]; onChanged?
   const taken = versions.some((v) => v.label.split("+")[0] === next);
   return (
     <>
-      <div className="pop-head"><b>Releases</b><Help><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. It is open while work goes into it, and frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. An open release whose tests have not all passed is the candidate release. A fix to a frozen release is a hotfix: a new release based on it. Numbers you leave empty are filled from the previous release: the same major and minor, patch plus one.</span></Help></div>
+      <div className="pop-head"><b>Releases</b><Help testid="help-releases"><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. It is open while work goes into it, and frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. An open release whose tests have not all passed is the candidate release. A fix to a frozen release is a hotfix: a new release based on it. Numbers you leave empty are filled from the previous release: the same major and minor, patch plus one.</span></Help></div>
       <div className="pop-body" data-testid="releases-drawer">
         {versions.map((v) => (
           <div key={v._key} className="pop-row-main static" data-testid={`release-${v.label}`}>
@@ -682,7 +693,8 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: R
     <>
       <div className="pop-head"><b>Release {live.label}</b>{live.name && <span className="faint">{live.name}</span>}
         {detail?.candidate && <span className="badge ghost" data-testid={`release-candidate-${live.label}`} title="An open release whose tests have not all passed">candidate</span>}
-        <span className={`badge ${live.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${live.label}`}>{live.state}</span></div>
+        <span className={`badge ${live.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${live.label}`}>{live.state}</span>
+        <Help testid="help-release"><span className="help-p">One release: the full snapshot of the project under this label. Deploy puts it into the lowest environment; deploying it any further freezes it for good. Freeze does the same by hand. A frozen release is fixed only by a hotfix, which is a new release based on it. Verify recomputes the root hash from everything in the release and compares it with the stored one.</span></Help></div>
       <div className="pop-body" data-testid={`release-${live.label}`}>
         <div className="faint">
           {live.current ? "New work goes into this release. " : ""}{relTime(live.frozen_at ?? live.created_at)}
@@ -749,7 +761,8 @@ function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; 
   };
   return (
     <>
-      <div className="pop-head"><b>{String(env.name).toUpperCase()}</b>{live.requires_human_approval && <span className="chip">needs your sign-off</span>}</div>
+      <div className="pop-head"><b>{String(env.name).toUpperCase()}</b>{live.requires_human_approval && <span className="chip">needs your sign-off</span>}
+        <Help testid="help-env"><span className="help-p">An environment a release runs in. Releases move up one environment at a time: each deployment must pass that environment's gate (the checks are listed here after a deployment), and an environment marked "needs your sign-off" also waits for a person to approve. Rollback puts back the release that ran here before. Default order: dev, test, qa, preprod, prod, with sign-off on prod only.</span></Help></div>
       <div className="pop-body" data-testid={`env-${env.name}`}>
         <div>Running: <b data-testid={`env-${env.name}-release`}>{running.length ? running.map((d) => nameOf(d.release)).join(", ") : "—"}</b>
           {running[0]?.finished_at && <span className="faint"> · {relTime(running[0].finished_at)}</span>}</div>

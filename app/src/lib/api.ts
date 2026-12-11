@@ -306,6 +306,8 @@ export const api = {
   testContainerTypes: () => call<Json[]>("GET", "/api/test-container-types"),
   // the Design graph (UI review 3.1): a person adds nodes and relationships directly
   createDesignNode: (b: { level: string; name: string; parent?: string | null; description?: string }) => call<{ id: string }>("POST", "/api/design/nodes", b),
+  /** Change a node's own properties (the server's ontology check refuses anything else). */
+  patchNode: (collection: string, key: string, patch: Json) => call<Json>("PATCH", `/api/nodes/${collection}/${encodeURIComponent(key)}`, patch),
   createEdge: (collection: string, from: string, to: string, data: Json = {}) => call<Json>("POST", `/api/edges/${collection}`, { from, to, data }),
   deleteEdge: (collection: string, from: string, to: string) =>
     call<Json>("DELETE", `/api/edges/${collection}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),

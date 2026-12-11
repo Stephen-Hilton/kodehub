@@ -1,3 +1,5 @@
+import { DESIGN_LABEL } from "./labels";
+
 // Labels and explanations for the project settings shown on the Configuration graph
 // (UI review 1.3–1.7). Each explanation says what the setting does, its default, what turning
 // it on or off changes, and when to change it.
@@ -7,7 +9,14 @@ export interface SettingMeta {
   label: string;
   kind: "select" | "bool" | "number";
   options?: { value: string; label: string }[];
+  /** What it does, its default, what changing it does, when to change it. */
   help: string[];
+  /** Tuning most projects never touch: listed under "Advanced" on the project node. */
+  advanced?: boolean;
+  /** The largest value the server accepts (numbers). */
+  max?: number;
+  /** Whole numbers only. */
+  integer?: boolean;
 }
 
 export const PROJECT_SETTINGS: SettingMeta[] = [
@@ -79,11 +88,76 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
     kind: "bool",
     help: [
       "The kickoff chain is how agents start on a new project: an architect agent tidies a spoken philosophy and evaluates the requirements, then one planning agent per context plans its containers and components; the planners queue the test writers, and the test writers the coders.",
-      "Default: off. Creating a project starts no agents; you start the build yourself with Start the build, once the Design graph says what you want.",
+      `Default: off. Creating a project starts no agents; you start the build yourself with Start the build, once the ${DESIGN_LABEL} graph says what you want.`,
       "On: the chain starts the moment a project is created from this scope.",
     ],
   },
+  {
+    key: "agent_caps_hard_limit",
+    label: "Most agents at once, of all types together",
+    kind: "number",
+    integer: true,
+    advanced: true,
+    help: [
+      "A ceiling on how many agents of the built-in types work on this project at the same moment, whatever the cap on each agent type says. Work beyond it waits in the queue. Default: empty, no ceiling (only the caps on the agent types apply).",
+      "The sysadmin agent may tune the caps of the agent types; it can never raise this number. Set it to bound spending and load at once; clear the field to remove the ceiling. 0 stops all agents.",
+    ],
+  },
+  {
+    key: "negotiation_rounds",
+    label: "Negotiation rounds before an architect agent decides",
+    kind: "number",
+    integer: true,
+    advanced: true,
+    help: [
+      "When two work items want to change the same code, their agents negotiate who changes what. After this many rounds without agreement, an architect agent decides for them. Default: 3.",
+      "Lower it to settle conflicts sooner (the architect decides more often); raise it to give the agents more tries. 0 sends every conflict straight to the architect.",
+    ],
+  },
+  {
+    key: "overlap_absorb_threshold",
+    label: "Overlap at which one work item absorbs another (0 to 1)",
+    kind: "number",
+    max: 1,
+    advanced: true,
+    help: [
+      "Before work starts, each work item says which nodes it intends to touch. When two items overlap by at least this share (shared nodes divided by all nodes of both), the newer one is folded into the older; below it they run one after the other. Default: 0.6.",
+      "Lower it to merge overlapping work more eagerly (fewer agents, larger changes); raise it towards 1 to keep work items separate unless they are nearly the same.",
+    ],
+  },
+  {
+    key: "parent_ready_requires_children",
+    label: "A parent waits for all its children before it is ready for test",
+    kind: "bool",
+    advanced: true,
+    help: [
+      "A context, container or component is shown as ready for test only when nothing beneath it is still planned or in build. Default: on.",
+      "Off: a parent counts as ready for test as soon as one part beneath it is, so its tests can be scheduled while other parts are still being built. Turn it off only if you want early, partial test runs.",
+    ],
+  },
 ];
+
+/** Settings in the server's registry that have their own editor on another node of the
+ *  Configuration graph (each with a help icon there), so they have no row on the project node. */
+export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
+  agent_caps: "each agent type node (At most this many at once)",
+  test_cadence: "the Test schedule node (rows of level and interval)",
+  db_backup_hours: "the Backups node",
+  environments: "the environment nodes beside the releases",
+};
+
+/** Settings in the server's registry that the Configuration graph does not show, with the
+ *  reason. A test walks the registry and fails when a setting is neither shown with help nor
+ *  listed here (build spec C1.5). */
+export const NOT_SHOWN: Record<string, string> = {
+  session_ttl_hours: "belongs to a person's account, not to a project",
+  token_max_lifetime_days: "belongs to a person's account, not to a project",
+  open_registration: "applies to the whole installation (app scope only)",
+  git_export: "the scheduled Git mirror is replaced by GitHub sync (build spec A4.2); the Git bridge node exports on demand",
+  lease_secs: "registered, but no code reads it yet (workers pass their own lease length)",
+  test_levels_up: "registered, but no code reads it yet",
+  agent_model: "registered, but no code reads it yet (the backend's own configuration picks the model)",
+};
 
 export const CADENCE_LEVELS = ["code", "component", "container", "context", "project"] as const;
 export type CadenceLevel = (typeof CADENCE_LEVELS)[number];
@@ -124,9 +198,27 @@ export function cadenceValue(rows: CadenceRow[]): { value?: Record<string, unkno
   return { value: out };
 }
 
-/** The stored `agent_caps` object → rows; validation of a cap. */
+/** Validation of one agent type's concurrency cap (a value of the stored `agent_caps` map). */
 export function capError(v: string): string | null {
   if (!v.trim()) return "enter a number";
   const n = Number(v);
   return Number.isInteger(n) && n >= 0 ? null : "a whole number, 0 or more";
+}
+
+/** The stored `agent_caps` map with one type's cap set, or removed (`null`). Other types are
+ *  kept as they are, so the stored shape never changes. */
+export function withCap(caps: Record<string, number>, type: string, cap: number | null): Record<string, number> {
+  const out = { ...caps };
+  if (cap === null) delete out[type]; else out[type] = cap;
+  return out;
+}
+
+/** Validation of a number setting's draft: empty clears it; otherwise 0 or more, within `max`. */
+export function numberError(d: Pick<SettingMeta, "max" | "integer">, draft: string): string | null {
+  if (!draft.trim()) return null;
+  const n = Number(draft);
+  if (!Number.isFinite(n) || n < 0) return "a number, 0 or more";
+  if (d.integer && !Number.isInteger(n)) return "a whole number";
+  if (d.max !== undefined && n > d.max) return `at most ${d.max}`;
+  return null;
 }

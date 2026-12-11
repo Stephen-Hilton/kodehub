@@ -9,9 +9,12 @@ import { AddRequirement } from "./DesignMenu";
 import { LIFECYCLE_LABEL, type BadgeKind } from "./NodeBadges";
 import { useToast } from "./Toasts";
 
-/** A floating card anchored at a viewport point, kept on screen. */
-export function Popover({ x, y, onClose, children, width = 380, testid }: {
-  x: number; y: number; onClose: () => void; children: React.ReactNode; width?: number; testid?: string;
+/** A floating card anchored at a viewport point, kept on screen. `x` is just right of the node
+ *  it belongs to; when there is no room on that side and `nodeLeft` (the node's left edge) is
+ *  given, the card goes to the node's left instead, so it stays next to the node and never
+ *  covers it (build spec C2.5). */
+export function Popover({ x, y, onClose, children, width = 380, testid, nodeLeft }: {
+  x: number; y: number; onClose: () => void; children: React.ReactNode; width?: number; testid?: string; nodeLeft?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
@@ -19,10 +22,15 @@ export function Popover({ x, y, onClose, children, width = 380, testid }: {
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8));
+    const fits = x + r.width <= window.innerWidth - 8;
+    const flipped = nodeLeft !== undefined ? nodeLeft - 10 - r.width : -1;
+    // Whichever side it goes, the card stays inside the viewport: a node that is itself off
+    // screen (still animating into view, or panned away) must not drag its card off with it.
+    const maxLeft = window.innerWidth - r.width - 8;
+    const left = Math.max(8, Math.min(!fits && flipped >= 8 ? flipped : x, maxLeft));
     const top = y + r.height > window.innerHeight - 8 ? Math.max(8, y - r.height - 24) : y;
     setPos({ left, top });
-  }, [x, y]);
+  }, [x, y, nodeLeft]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
@@ -88,9 +96,11 @@ function TestsBody({ node }: { node: MapNode }) {
 
 /** The requirements on a node and inherited from above (UI review 3.2): the philosophy is not
  *  printed here, only linked, and a requirement can be added in place. */
-function RequirementsBody({ node, onOpenRequirement, onChanged }: { node: MapNode; onOpenRequirement: (k: string) => void; onChanged?: () => void }) {
+function RequirementsBody({ node, onOpenRequirement, onChanged, onPhilosophy }: {
+  node: MapNode; onOpenRequirement: (k: string) => void; onChanged?: () => void; onPhilosophy: (text: string) => void;
+}) {
   const [c, setC] = useState<Json>(null);
-  const [mode, setMode] = useState<"list" | "add" | "philosophy">("list");
+  const [mode, setMode] = useState<"list" | "add">("list");
   const load = () => api.cascade(node.id).then(setC).catch(() => setC({ requirements: [], chain: [] }));
   useEffect(() => { load(); }, [node.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const rq = node.requirements;
@@ -98,15 +108,6 @@ function RequirementsBody({ node, onOpenRequirement, onChanged }: { node: MapNod
   if (mode === "add") {
     return <AddRequirement inline node={node} x={0} y={0} onClose={() => setMode("list")}
       onDone={() => { load(); onChanged?.(); setMode("list"); }} onOpenRequirement={onOpenRequirement} />;
-  }
-  if (mode === "philosophy") {
-    return (
-      <>
-        <div className="pop-head"><b>Philosophy</b><span className="faint">the tiebreaker when requirements pull apart</span></div>
-        <div className="pop-body philosophy-text" data-testid="philosophy-popup">{c?.philosophy || "No philosophy yet."}</div>
-        <div className="pop-foot"><button className="btn sm ghost-btn" onClick={() => setMode("list")}>← Requirements</button></div>
-      </>
-    );
   }
   return (
     <>
@@ -134,7 +135,7 @@ function RequirementsBody({ node, onOpenRequirement, onChanged }: { node: MapNod
         })}
       </div>
       <div className="pop-foot">
-        {c?.philosophy && <button className="link-btn" onClick={() => setMode("philosophy")} data-testid="philosophy-link">Philosophy (used as tiebreaker)</button>}
+        {c?.philosophy && <button className="link-btn" onClick={() => onPhilosophy(c.philosophy)} data-testid="philosophy-link">Philosophy (used as tiebreaker)</button>}
         <span className="spacer" />
         <button className="btn sm primary" onClick={() => setMode("add")} data-testid="add-requirement-here">+ Add requirement</button>
       </div>
@@ -203,15 +204,26 @@ function WorkBody({ node }: { node: MapNode }) {
   );
 }
 
-export function NodeOverlay({ node, kind, x, y, onClose, onOpenRequirement, onChanged }: {
-  node: MapNode; kind: BadgeKind; x: number; y: number; onClose: () => void; onOpenRequirement: (k: string) => void; onChanged?: () => void;
+export function NodeOverlay({ node, kind, x, y, nodeLeft, onClose, onOpenRequirement, onChanged }: {
+  node: MapNode; kind: BadgeKind; x: number; y: number; nodeLeft?: number; onClose: () => void; onOpenRequirement: (k: string) => void; onChanged?: () => void;
 }) {
+  // the philosophy opens in its own overlay beside the requirements, never inside them (C3.2)
+  const [philosophy, setPhilosophy] = useState<string | null>(null);
+  const beside = x + 380 + 12 + 420 <= window.innerWidth - 8 ? x + 380 + 12 : Math.max(8, x - 420 - 12);
   return (
-    <Popover x={x} y={y} onClose={onClose} testid={`overlay-${kind}`}>
-      {kind === "tests" && <TestsBody node={node} />}
-      {kind === "requirements" && <RequirementsBody node={node} onOpenRequirement={onOpenRequirement} onChanged={onChanged} />}
-      {kind === "lifecycle" && <LifecycleBody node={node} />}
-      {kind === "work" && <WorkBody node={node} />}
-    </Popover>
+    <>
+      <Popover x={x} y={y} nodeLeft={nodeLeft} onClose={onClose} testid={`overlay-${kind}`}>
+        {kind === "tests" && <TestsBody node={node} />}
+        {kind === "requirements" && <RequirementsBody node={node} onOpenRequirement={onOpenRequirement} onChanged={onChanged} onPhilosophy={setPhilosophy} />}
+        {kind === "lifecycle" && <LifecycleBody node={node} />}
+        {kind === "work" && <WorkBody node={node} />}
+      </Popover>
+      {philosophy !== null && (
+        <Popover x={beside} y={y} width={420} onClose={() => setPhilosophy(null)} testid="philosophy-popup">
+          <div className="pop-head"><b>Philosophy</b><span className="faint">the tiebreaker when requirements pull apart</span></div>
+          <div className="pop-body philosophy-text" data-testid="philosophy-popup-text">{philosophy || "No philosophy yet."}</div>
+        </Popover>
+      )}
+    </>
   );
 }

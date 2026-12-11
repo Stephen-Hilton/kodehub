@@ -520,6 +520,97 @@ mod tests {
         assert_eq!((definition("kickoff").unwrap().default)(), json!(false));
     }
 
+    /// Build spec C1.5: every setting in the registry is either shown on the Configuration
+    /// graph with a help text that states its default (`PROJECT_SETTINGS`), edited on another
+    /// node of that graph (`SHOWN_ON_OTHER_NODES`), or listed with a reason in `NOT_SHOWN`.
+    /// The three lists live in the UI's `app/src/lib/settingsMeta.ts`; this test reads that
+    /// file, so adding a setting to the registry without explaining it fails here.
+    #[test]
+    fn every_registry_setting_is_explained_or_listed_as_not_shown() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../app/src/lib/settingsMeta.ts"
+        );
+        let src = std::fs::read_to_string(path).expect("app/src/lib/settingsMeta.ts");
+        // the text of one exported constant, from its declaration to the closing line
+        let block = |name: &str, close: &str| -> String {
+            let start = src
+                .find(&format!("export const {name}"))
+                .unwrap_or_else(|| panic!("{name} is missing from settingsMeta.ts"));
+            let rest = &src[start..];
+            let end = rest
+                .find(&format!("\n{close}\n"))
+                .unwrap_or_else(|| panic!("{name} is not closed"));
+            rest[..end].to_string()
+        };
+        // rows of the project node: `key: "x"` ... `help: [ "..." ]`
+        let mut shown: BTreeMap<String, String> = BTreeMap::new();
+        let rows = block("PROJECT_SETTINGS", "];");
+        for entry in rows.split("\n  {\n").skip(1) {
+            let key = entry
+                .split("key: \"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .expect("a settings row has a key")
+                .to_string();
+            let help = entry
+                .split("help: [")
+                .nth(1)
+                .and_then(|r| r.split("\n    ],").next())
+                .unwrap_or_default()
+                .to_string();
+            shown.insert(key, help);
+        }
+        let listed = |name: &str| -> BTreeMap<String, String> {
+            block(name, "};")
+                .lines()
+                .skip(1)
+                .filter_map(|l| {
+                    let (k, v) = l.trim().split_once(": \"")?;
+                    Some((k.to_string(), v.trim_end_matches("\",").to_string()))
+                })
+                .collect()
+        };
+        let elsewhere = listed("SHOWN_ON_OTHER_NODES");
+        let not_shown = listed("NOT_SHOWN");
+        assert!(shown.len() >= 10, "parsed too few rows: {:?}", shown.keys());
+        assert!(!elsewhere.is_empty() && !not_shown.is_empty());
+
+        let known: Vec<&str> = registry().iter().map(|d| d.key).collect();
+        for key in &known {
+            let places = [
+                shown.contains_key(*key),
+                elsewhere.contains_key(*key),
+                not_shown.contains_key(*key),
+            ]
+            .iter()
+            .filter(|x| **x)
+            .count();
+            assert_eq!(
+                places, 1,
+                "setting `{key}` must be in exactly one of PROJECT_SETTINGS (a row with help), \
+                 SHOWN_ON_OTHER_NODES or NOT_SHOWN in app/src/lib/settingsMeta.ts"
+            );
+        }
+        for (key, help) in &shown {
+            assert!(known.contains(&key.as_str()), "`{key}` is not a setting");
+            assert!(
+                help.contains("Default: "),
+                "the help of `{key}` must state its default"
+            );
+            assert!(
+                help.len() > 120,
+                "the help of `{key}` is too short to explain it"
+            );
+        }
+        for (key, why) in elsewhere.iter().chain(not_shown.iter()) {
+            assert!(known.contains(&key.as_str()), "`{key}` is not a setting");
+            assert!(why.len() > 15, "`{key}` needs a reason");
+        }
+        // the removed engagement selector is in none of them (C1.2)
+        assert!(!src.contains("human_engagement"));
+    }
+
     #[test]
     fn registry_has_spec_defaults() {
         let d = |k: &str| (definition(k).unwrap().default)();

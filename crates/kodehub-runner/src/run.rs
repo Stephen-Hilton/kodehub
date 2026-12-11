@@ -41,6 +41,8 @@ pub struct RunRecord {
     pub stderr: String,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
+    /// The run was served straight from the build cache: nothing was compiled for it, and it
+    /// did not wait for a build of the same code that was still under way.
     pub cache_hit: bool,
     pub build_ms: u64,
     pub exec_ms: u64,
@@ -79,7 +81,7 @@ impl Runner {
             stderr: String::new(),
             exit_code: None,
             timed_out: false,
-            cache_hit: b.cache_hit,
+            cache_hit: b.cache_hit && !b.waited,
             build_ms: b.duration_ms,
             exec_ms: 0,
             duration_ms: 0,

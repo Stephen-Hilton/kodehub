@@ -180,6 +180,11 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     c.on("tap", (e) => { if (e.target === c) onSelectRef.current(null); });
     c.on("dbltap", "node", (e) => {
       const id = e.target.id();
+      // a double-click on a node that holds others folds or unfolds it; it is not a request to
+      // edit it, so the overlay its first click opened goes away. (Cytoscape reports any two
+      // clicks within 250ms as a double-click, also on two different nodes: code and use cases
+      // have nothing to fold, and stay selected.)
+      if (["context", "container", "component"].includes(String(e.target.data("level")))) onSelectRef.current(null);
       setExpanded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
     });
     c.on("zoom", () => { if (!auto.current) setZoomDepth(depthForZoom(c.zoom() / (fitZoom.current || 1))); });

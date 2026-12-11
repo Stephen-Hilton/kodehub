@@ -5,6 +5,7 @@
 import type { Core, EventObject, NodeSingular } from "cytoscape";
 import { useEffect, useRef, useState } from "react";
 import { api, localKey, type Json, type MapNode } from "../lib/api";
+import { DESIGN_LABEL } from "../lib/labels";
 import { Popover } from "./NodeOverlays";
 import { useToast } from "./Toasts";
 
@@ -121,7 +122,7 @@ export function DesignMenu({ cy, nodes, disabled, onForm, onChanged, onConnectCh
           <div className="ctx-backdrop" onMouseDown={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
           <div className="ctx-menu glass" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: Math.min(menu.y, window.innerHeight - 40 - items.length * 34) }}
             role="menu" data-testid="design-menu">
-            <div className="ctx-title">{n ? n.label : menu.edge ? "Relationship" : "Design"}</div>
+            <div className="ctx-title">{n ? n.label : menu.edge ? "Relationship" : DESIGN_LABEL}</div>
             {items.map((it) => (
               <button key={it.action} role="menuitem" className="ctx-item" onClick={() => pick(it.action)} data-testid={`menu-${it.action}`}>
                 <span>{it.label}</span>{it.hint && <span className="faint">{it.hint}</span>}
@@ -256,6 +257,46 @@ export function AddRequirement({ node, x, y, onClose, onDone, onOpenRequirement,
   );
   if (inline) return body;
   return <Popover x={x} y={y} width={380} onClose={onClose} testid="form-add_requirement">{body}</Popover>;
+}
+
+/** A context, container or component, opened in an overlay next to it (build spec C2.5): its
+ *  description is edited here, and the same actions as its right-click menu are one click away. */
+export function DesignNodeBody({ node, onChanged, onAction }: { node: MapNode; onChanged: () => void; onAction: (a: DesignAction) => void }) {
+  const toast = useToast();
+  const [text, setText] = useState(node.description ?? "");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setText(node.description ?? ""); }, [node.id, node.description]);
+  const child = CHILD[node.level];
+  const [collection, key] = node.id.split("/");
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.patchNode(collection, key, { description: text });
+      toast("success", `${node.label} saved`);
+      onChanged();
+    } catch (err) { toast("error", (err as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={save} autoComplete="off" data-testid={`design-node-${node.level}`}>
+      <div className="pop-head"><b>{node.label}</b><span className="chip">{node.level}</span></div>
+      <div className="pop-body">
+        <label className="form-field"><span className="label">Description</span>
+          <textarea className="textarea" rows={3} value={text} onChange={(e) => setText(e.target.value)} data-testid="design-node-description" name="kh-design-description"
+            placeholder="What this part is for. Agents read it when they plan and build what is inside." /></label>
+        <div className="row wrap" style={{ gap: 6, flexWrap: "wrap" }}>
+          {child && <button type="button" className="btn sm" onClick={() => onAction("add_child")} data-testid="node-add_child">{child.label}</button>}
+          {node.level === "component" && <button type="button" className="btn sm" onClick={() => onAction("add_code")} data-testid="node-add_code">Add code</button>}
+          <button type="button" className="btn sm" onClick={() => onAction("add_test")} data-testid="node-add_test">Add a test</button>
+          <button type="button" className="btn sm" onClick={() => onAction("add_requirement")} data-testid="node-add_requirement">Add a requirement</button>
+          <button type="button" className="btn sm" onClick={() => onAction("add_use_case")} data-testid="node-add_use_case">Add a use case</button>
+        </div>
+        <div className="faint" style={{ fontSize: 12 }}>Right-click the node for the same menu, and to connect it to another node. Double-click opens or folds what is inside.</div>
+      </div>
+      <div className="pop-foot"><span className="spacer" />
+        <button className="btn sm primary" disabled={busy || text === (node.description ?? "")} data-testid="design-node-save">Save</button></div>
+    </form>
+  );
 }
 
 /** A use case on the Design graph, opened in an overlay (UI review 2.4). */

@@ -4,6 +4,87 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-088 A run that waited for a build under way is not a cache hit
+- **Context:** `make check` failed at `m5_agents_demo` on `duration_ms < 1000` for a run reported
+  as a cache hit (about two runs in three on this machine). The run had asked for a build while
+  the warm-up build of the same code, started when the proposal was accepted, was still
+  compiling. It waited about 0.8 s for the build lock, found the finished artifact, and was
+  reported as `cache_hit: true` with the wait counted in its duration. The UI would have shown
+  that run as "cache hit · 1028 ms".
+- **Decision:** A build outcome now carries `waited`: true when the artifact was not there when
+  the build was asked for and appeared while the caller waited for another build. For a build,
+  `cache_hit` keeps its meaning (this call compiled nothing), so build artifacts are still
+  recorded once. For a run, `cache_hit` is true only when the run was served straight from the
+  cache (`cache_hit && !waited`). The test was not changed.
+- **Consequence:** A run that waits for someone else's compile is shown as "compiled", with its
+  real duration; the next run is the cache hit, and it is fast. Covered by
+  `a_run_that_waited_for_a_build_under_way_is_not_a_cache_hit` in
+  `crates/kodehub-runner/tests/m2_render_build_run.rs`.
+
+---
+
+## D-087 Part C of the build spec: what was confirmed, chosen and left out in the UI
+- **Context:** Build spec Part C (C1 to C5) is the product owner's UI review. Most of it was
+  applied once already (D-065). Step S3 audited every item against the running UI, closed the
+  gaps and gave each item its own Playwright test (`app/e2e/s3_ui.spec.ts`). C5 asks for the
+  conflicts with the v0.1 spec and the open choices to be recorded.
+- **Decision:**
+  - **Names (C2.1, C2.6, C5 "Names").** The former Map is **Design**; the former Settings is
+    **Configuration**. Both words live in `app/src/lib/labels.ts` and nowhere else:
+    `app/src/lib/labels.test.ts` reads every source file of the app and fails when either
+    word is typed outside that file.
+  - **Recorded backend (C1.3, C5).** Confirmed in the code: `recorded` calls no model and
+    replays the answers saved in a recording file (`kodehub-agents/src/engine.rs`,
+    `default_recording`); it needs no credential. It is explained in the help text and stays
+    selectable, because the demo and every automated test depend on it. It is not hidden.
+  - **Kickoff (C1.7, C5).** v0.1 spec 14.2 started the chain when a project was created. The
+    `kickoff` setting stays, default off; creating a project queues nothing; a person starts
+    the chain with "Start the build" (`POST /api/projects/{id}/kickoff`), once.
+  - **Human engagement (C1.2, C5).** v0.1 spec 4.5 and 11.2 are overridden: there is no such
+    setting in the registry, the API refuses to set it, and nothing reads it. What a person
+    has not defined on the Design graph is planned by agents. The v0.1 rule that a context
+    *an agent* proposes waits for a person's approval is kept; a node a person adds is placed
+    at once.
+  - **Tabs (C2.3, C2.4, C5).** v0.1 spec 8.4 listed screens for use cases and releases. The
+    tabs are Design, Requirements, Work, Configuration. Use cases are nodes on the Design
+    graph; releases are nodes on the Configuration graph.
+  - **Agent caps (C1.6 against C2.2).** C1.6 asks for a list of rows (agent type + number);
+    C2.2 says the cap is a property of the agent type node. C2.2 is later in the order of C4
+    and wins: each agent type node carries its own row, where the cap is added, changed or
+    removed, validated as a whole number of 0 or more. The stored `agent_caps` value is the
+    same map of type to number as before; removing a type's entry makes that type run one at
+    a time, which is what the queue already did for a type without an entry.
+  - **Test containers on the graph (C2.1).** Test container types hang from the Test schedule
+    node (the node that holds the cadence), one node per type up to four and one node standing
+    for all of them above that. They are not repeated under every single schedule, because any
+    schedule's run may use any container type; drawing each type under each schedule would
+    multiply nodes without saying more.
+  - **Which settings are shown (C1.5).** Every row has a help icon that states what the
+    setting does and its default. Four settings that had no row got one, under "Advanced":
+    `agent_caps_hard_limit`, `negotiation_rounds`, `overlap_absorb_threshold`,
+    `parent_ready_requires_children`. `app/src/lib/settingsMeta.ts` lists the settings edited
+    on other nodes (`SHOWN_ON_OTHER_NODES`) and those not shown, each with its reason
+    (`NOT_SHOWN`). A unit test in `kodehub-store/src/settings.rs` walks the registry and fails
+    when a setting is in none of the three lists, or when a row's help does not state a
+    default.
+  - **Editing next to the node (C2.5).** A click on a context, container or component now
+    opens an overlay beside it, where its description is edited (through the existing
+    `PATCH /api/nodes/{collection}/{key}`) and the menu's actions are one click away. A
+    double-click still folds and unfolds, and closes that overlay. An overlay opens to the
+    right of its node, or to the left when the right has no room, so it does not cover it.
+  - **Philosophy (C3.2).** The requirements overlay never prints the philosophy. Its link
+    opens the philosophy in a second overlay beside the first.
+- **Consequence:**
+  - Found while writing the help texts, and **not fixed here**: three settings are in the
+    registry but no code reads them: `lease_secs` (workers and the scheduler pass their own
+    lease length), `test_levels_up` and `agent_model`. Showing a control that changes nothing
+    would mislead, so they are in `NOT_SHOWN` with that reason. Proposed fix: wire each one or
+    delete it, in the step that owns leases (S6) and in the completeness review (S11).
+  - `git_export` (the scheduled Git mirror) has no editor on the graph; the Git bridge node
+    exports on demand. GitHub sync (S8, build spec A4.2) replaces it.
+  - A node as wide as the window leaves no room on either side; its overlay is then kept on
+    screen and overlaps the node. The tests use nodes that leave room.
+
 ## D-086 Hubs are nodes again (D-056 reversed), kept apart from project walks
 - **Context:** D-056 made each collection its own hub: "all users" was a query on `users` and no
   hub documents or membership edges existed. Build spec A10.4 (N-14 to N-19, N-22) asks for hub

@@ -19,6 +19,13 @@ build targets and `platform` on builds; a start-up migration; a retired-terms ch
 `make check` (D-076 to D-081, plan `docs/11-build-spec-audit-and-plan.md`). The paragraphs below
 are the v0.1 status as written then and keep the names used then.
 
+**Build spec step S3 (Part C, the UI review)** is built: every setting on the Configuration graph
+has a help icon that states what it does and its default, agent caps and the test cadence are
+rows, a new project starts no agents, the tabs are Design, Requirements, Work and Configuration
+(the two graph names live in `app/src/lib/labels.ts`), every node of both graphs is edited in an
+overlay beside it, and the Design graph's right-click menu adds children, tests, requirements,
+use cases and edges (D-087; tests in `app/e2e/s3_ui.spec.ts`).
+
 **Ontology v2** (`docs/ontology.md`, plan `docs/10-ontology-plan.md`, D-055 … D-063) is in
 place: shared collections, project-version trees, proposals on work items, project versions as
 releases with deployments, requirement versions with tags, per-project agent types. The Kind

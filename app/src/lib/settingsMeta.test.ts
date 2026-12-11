@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import { cadenceRows, cadenceValue, capError, numberError, withCap, NOT_SHOWN, PROJECT_SETTINGS, SHOWN_ON_OTHER_NODES } from "./settingsMeta";
+
+describe("setting explanations (build spec C1.3 to C1.5, C1.7)", () => {
+  it("every row says what it does and what its default is", () => {
+    for (const d of PROJECT_SETTINGS) {
+      const text = d.help.join(" ");
+      expect(text, d.key).toMatch(/Default: /);
+      expect(text.length, d.key).toBeGreaterThan(120);
+      expect(d.label.length, d.key).toBeGreaterThan(8);
+    }
+  });
+
+  it("no key is listed twice, and the engagement selector is gone", () => {
+    const keys = [...PROJECT_SETTINGS.map((d) => d.key), ...Object.keys(SHOWN_ON_OTHER_NODES), ...Object.keys(NOT_SHOWN)];
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).not.toContain("human_engagement");
+  });
+
+  it("uses the reviewed wording", () => {
+    const by = (k: string) => PROJECT_SETTINGS.find((d) => d.key === k)!;
+    expect(by("retry_limit").label).toBe("Rework cycles before escalating to an architect agent");
+    const recorded = by("agent_backend").help.join(" ");
+    expect(recorded).toMatch(/Recorded calls no model at all/);
+    expect(recorded).toMatch(/replay answers saved in a recording/);
+    expect(by("agent_backend").options!.map((o) => o.value)).toEqual(["claude_code", "api", "recorded"]);
+    const kickoff = by("kickoff").help.join(" ");
+    expect(kickoff).toMatch(/Default: off/);
+    expect(kickoff).toMatch(/architect agent.*planning agent per context.*test writers.*coders/);
+    expect(by("blind_review").help.join(" ")).toMatch(/without seeing the coder's reasoning/);
+  });
+});
+
+describe("row editors keep the stored shapes (build spec C1.6)", () => {
+  it("agent caps: add, change and remove one type, leaving the others", () => {
+    const stored = { coding: 3, review: 2 };
+    expect(withCap(stored, "custom:policy", 2)).toEqual({ coding: 3, review: 2, "custom:policy": 2 });
+    expect(withCap(stored, "coding", 5)).toEqual({ coding: 5, review: 2 });
+    expect(withCap(stored, "review", null)).toEqual({ coding: 3 });
+    expect(stored).toEqual({ coding: 3, review: 2 });
+  });
+
+  it("agent caps are whole numbers, 0 or more", () => {
+    expect(capError("4")).toBeNull();
+    expect(capError("0")).toBeNull();
+    expect(capError("")).toBe("enter a number");
+    expect(capError("-1")).not.toBeNull();
+    expect(capError("1.5")).not.toBeNull();
+    expect(capError("many")).not.toBeNull();
+  });
+
+  it("test cadence: rows and the stored object convert both ways", () => {
+    const stored = { code: "on_landing", component_hours: 2, container_hours: 4, context_hours: 12, project_hours: 24 };
+    const rows = cadenceRows(stored);
+    expect(rows.map((r) => r.level)).toEqual(["code", "component", "container", "context", "project"]);
+    expect(rows[4]).toEqual({ level: "project", every: "1", unit: "days" });
+    expect(cadenceValue(rows).value).toEqual(stored);
+    // minutes and days are stored as hours
+    expect(cadenceValue([{ level: "component", every: "30", unit: "minutes" }, { level: "context", every: "2", unit: "days" }]).value)
+      .toEqual({ component_hours: 0.5, context_hours: 48 });
+    // removing a row removes its key and nothing else
+    expect(cadenceValue(rows.filter((r) => r.level !== "container")).value)
+      .toEqual({ code: "on_landing", component_hours: 2, context_hours: 12, project_hours: 24 });
+  });
+
+  it("test cadence: bad rows are refused", () => {
+    expect(cadenceValue([{ level: "component", every: "0", unit: "hours" }]).error).toMatch(/above 0/);
+    expect(cadenceValue([{ level: "component", every: "", unit: "hours" }]).error).toMatch(/above 0/);
+    expect(cadenceValue([{ level: "project", every: "2", unit: "days" }]).error).toMatch(/at least daily/);
+  });
+
+  it("number settings are validated before they are sent", () => {
+    expect(numberError({}, "")).toBeNull();
+    expect(numberError({}, "3")).toBeNull();
+    expect(numberError({}, "-1")).not.toBeNull();
+    expect(numberError({ max: 1 }, "1.5")).toBe("at most 1");
+    expect(numberError({ max: 1 }, "0.6")).toBeNull();
+    expect(numberError({ integer: true }, "2.5")).toBe("a whole number");
+  });
+});

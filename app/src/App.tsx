@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import "./theme.css";
 import { Eye, Logo, X } from "./components/icons";
 import { MissionBanner } from "./components/MissionBanner";
-import { DesignForm, DesignMenu, UseCaseBody, type FormState } from "./components/DesignMenu";
+import { DesignForm, DesignMenu, DesignNodeBody, UseCaseBody, type FormState } from "./components/DesignMenu";
 import { Help } from "./components/Help";
 import { NodeBadges, type BadgeClick } from "./components/NodeBadges";
 import { NodeOverlay, Popover } from "./components/NodeOverlays";
@@ -18,14 +18,12 @@ import { ToastProvider, useToast } from "./components/Toasts";
 import { api, session, type Json, type MapNode } from "./lib/api";
 import { relTime } from "./lib/health";
 import { useKodehub } from "./lib/useKodehub";
-import { ConfigurationScreen, CONFIGURATION_LABEL } from "./screens/ConfigurationScreen";
+import { CONFIGURATION_LABEL, DESIGN_LABEL } from "./lib/labels";
+import { ConfigurationScreen } from "./screens/ConfigurationScreen";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { RequirementsScreen } from "./screens/RequirementsScreen";
 import { WorkScreen } from "./screens/WorkScreen";
 
-/** The graph of what we are building, from contexts down to the code (UI review 2.6; was "Map").
- *  One constant, so the name is easy to change. */
-export const DESIGN_LABEL = "Design";
 
 // Use cases live on the Design graph and releases on the Configuration graph (UI review 2.3–2.4)
 type Screen = "map" | "requirements" | "work" | "configuration" | "projects";
@@ -70,7 +68,7 @@ function Shell({ me }: { me: Json }) {
   const [compareAt, setCompareAt] = useState<string | null>(null);
   const [compare, setCompare] = useState<{ names: string[] } | null>(null);
   const data = useKodehub(at);
-  const [selected, setSelected] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [selected, setSelected] = useState<{ id: string; x: number; y: number; nodeLeft?: number } | null>(null);
   const [highlight, setHighlight] = useState<Set<string> | null>(null);
   const [selectedReq, setSelectedReq] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ key: string | null; edge: boolean } | null>(null);
@@ -156,7 +154,7 @@ function Shell({ me }: { me: Json }) {
     const box = cy?.container()?.getBoundingClientRect();
     if (!n || n.empty() || !box) return { x: window.innerWidth / 2, y: 120 };
     const bb = n.renderedBoundingBox({});
-    return { x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0) };
+    return { x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0), nodeLeft: box.left + bb.x1 };
   }, [cy]);
 
   const selectNode = useCallback((id: string | null, node?: MapNode) => {
@@ -181,6 +179,8 @@ function Shell({ me }: { me: Json }) {
   const selectedNode = selected && data.map?.nodes.find((n) => n.id === selected.id);
   const symbolKey = selectedNode && selectedNode.level === "symbol" && !at ? selectedNode.key : null;
   const useCaseKey = selectedNode && selectedNode.level === "use_case" ? selectedNode.key : null;
+  // a context, container or component a person can edit in place (not while viewing a past release)
+  const designNode = selectedNode && !at && ["context", "container", "component"].includes(selectedNode.level) ? selectedNode : null;
   const contexts = (data.map?.nodes ?? []).filter((n) => n.level === "context" && !n.ghost).length;
   const testsTotal = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).length, [data.map]);
   const tests = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).map((n) => ({ id: n.id, label: n.label })), [data.map]);
@@ -223,7 +223,7 @@ function Shell({ me }: { me: Json }) {
                 onConnectChange={setConnecting} />}
               {!at && started === false && contexts > 0 && (
                 <div className="start-build glass" data-testid="start-build-bar">
-                  <span>Nothing is being built yet. When the Design graph says what you want, start the agents.</span>
+                  <span>Nothing is being built yet. When the {DESIGN_LABEL} graph says what you want, start the agents.</span>
                   <Help testid="help-start-build"><span className="help-p">Starts the kickoff chain: an architect agent evaluates the requirements (and tidies a spoken philosophy), then one planning agent per context plans its containers and components. The planners queue test writers, and the test writers queue coders. Creating a project never starts agents on its own.</span></Help>
                   <button className="btn sm primary" disabled={starting} onClick={startBuild} data-testid="start-build">{starting ? <span className="spin" /> : null} Start the build</button>
                 </div>
@@ -252,7 +252,7 @@ function Shell({ me }: { me: Json }) {
               <div className="welcome glass" data-testid="welcome">
                 <Logo size={44} />
                 <h2>Nothing built yet</h2>
-                <p className="muted">Agents plan contexts into containers and components, write tests first, then the code. Right-click the empty graph to add a context, start from the proof-of-concept project, write a requirement, or import a repository (Configuration → Git bridge).</p>
+                <p className="muted">Agents plan contexts into containers and components, write tests first, then the code. Right-click the empty graph to add a context, start from the proof-of-concept project, write a requirement, or import a repository ({CONFIGURATION_LABEL} → Git bridge).</p>
                 <div className="row" style={{ justifyContent: "center", marginTop: 14 }}>
                   <button className="btn primary" data-testid="load-example" onClick={async () => {
                     try { await api.seed("examples/auth-poc"); toast("success", "Loaded the auth-poc example"); data.refresh(); } catch (e) { toast("error", String((e as Error).message)); }
@@ -261,17 +261,23 @@ function Shell({ me }: { me: Json }) {
                 </div>
               </div>
             )}
-            {badge && screen === "map" && <NodeOverlay node={badge.node} kind={badge.kind} x={badge.x} y={badge.y} onClose={() => setBadge(null)}
+            {badge && screen === "map" && <NodeOverlay node={badge.node} kind={badge.kind} x={badge.x} y={badge.y} nodeLeft={badge.nodeLeft} onClose={() => setBadge(null)}
               onOpenRequirement={(k) => setEditor({ key: k, edge: false })} onChanged={refreshDesign} />}
             {form && screen === "map" && <DesignForm f={form} onClose={() => setForm(null)} onDone={refreshDesign}
               onOpenRequirement={(k) => { setForm(null); setEditor({ key: k, edge: false }); }} />}
             {useCaseKey && selected && screen === "map" && (
-              <Popover x={selected.x} y={selected.y} width={420} onClose={() => setSelected(null)} testid="use-case-overlay">
+              <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={420} onClose={() => setSelected(null)} testid="use-case-overlay">
                 <UseCaseBody ucKey={useCaseKey} tests={tests} onChanged={refreshDesign} />
               </Popover>
             )}
+            {designNode && selected && screen === "map" && (
+              <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={400} onClose={() => setSelected(null)} testid="design-node-overlay">
+                <DesignNodeBody node={designNode} onChanged={refreshDesign}
+                  onAction={(action) => { const { x, y } = selected; setSelected(null); setForm({ action, node: designNode, x, y }); }} />
+              </Popover>
+            )}
             {symbolKey && selected && screen === "map" && (
-              <Popover x={selected.x} y={selected.y} width={460} onClose={() => setSelected(null)} testid="node-overlay">
+              <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={460} onClose={() => setSelected(null)} testid="node-overlay">
                 <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
                   onNavigate={(id) => goToNode(id)} onOpenRequirement={(k) => setEditor({ key: k, edge: false })} requirements={data.requirements} />
               </Popover>

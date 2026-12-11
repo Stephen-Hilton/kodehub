@@ -351,6 +351,18 @@ Covers: N-1 – N-8, N-11, N-13 – N-22, the node and edge tables of A10.2.
 
 Covers: C1.1 – C1.7, C2.1 – C2.6, C3.1 – C3.5, C4 (order), C5 (conflicts recorded).
 
+**Status: built** (decision D-087). Tests: `app/e2e/s3_ui.spec.ts` (one Playwright test per
+item, named by its C number), `app/src/lib/settingsMeta.test.ts` and
+`app/src/lib/labels.test.ts` (unit), `kodehub-store/src/settings.rs`
+(`every_registry_setting_is_explained_or_listed_as_not_shown`, the registry walk of criterion
+5), and the earlier `kodehub-server/tests/s12_ui_review.rs` and `app/e2e/v01.spec.ts`. What the
+audit table above marks 🟡 was closed here: help icons with test ids on every node of the
+Configuration graph and rows for four settings that had none; a cap can be added to and
+removed from an agent type; a click on a context, container or component opens an overlay
+beside it; the philosophy opens in its own overlay; overlays go to the node's left when the
+right has no room. Open, recorded in D-087: three settings in the registry are read by no code
+(`lease_secs`, `test_levels_up`, `agent_model`); they are listed as not shown, not wired.
+
 Most items exist (audit above). This step closes the gaps and gives every item its own
 Playwright test in `app/e2e/`.
 

@@ -15,6 +15,8 @@ export interface BadgeClick {
   /** Viewport position to anchor the overlay at. */
   x: number;
   y: number;
+  /** Viewport x of the node's left edge (the overlay goes there when the right has no room). */
+  nodeLeft?: number;
 }
 
 interface Placed {

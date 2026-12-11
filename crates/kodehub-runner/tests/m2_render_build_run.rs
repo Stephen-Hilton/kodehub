@@ -228,3 +228,60 @@ async fn methods_and_unsupported_params_are_not_runnable() {
     assert!(e.unwrap_err().to_string().contains("method"));
     s.drop_db().await.unwrap();
 }
+
+/// A run that had to wait for a build of the same code that was still under way is not a
+/// cache hit: only a run served straight from the cache is, and that one is fast.
+#[tokio::test]
+async fn a_run_that_waited_for_a_build_under_way_is_not_a_cache_hit() {
+    let s = seeded("runwait").await;
+    let r = runner();
+    let g = s.load_code_graph().await.unwrap();
+    let req = RunRequest {
+        symbol: s.db.pkey("verify_credentials").unwrap(),
+        args: json!({"store": {"users": {}}, "username": "bob", "password": "x"}),
+        environment: "dev".into(),
+        release: None,
+    };
+    let target = BuildTarget::Run {
+        language: Language::Rust,
+        symbol: req.symbol.clone(),
+    };
+
+    // two callers ask at the same moment, with a cold cache: one compiles, the other waits
+    let (a, b) = tokio::join!(r.run_now(&g, &req, None), r.build(&g, &target));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert!(a.ok, "{a:?}");
+    assert!(b.ok, "{}", b.log);
+    assert!(!a.cache_hit, "the first caller compiled");
+    assert!(
+        b.cache_hit && b.waited,
+        "the second caller compiled nothing, but waited for the first: {b:?}"
+    );
+
+    // the same again with two runs: neither is reported as served from the cache
+    edit_body(&s, "verify_password", |b| format!("// helper changed\n{b}")).await;
+    let g2 = s.load_code_graph().await.unwrap();
+    let (c, d) = tokio::join!(r.run_now(&g2, &req, None), r.run_now(&g2, &req, None));
+    let (c, d) = (c.unwrap(), d.unwrap());
+    assert!(c.ok && d.ok, "{c:?} {d:?}");
+    assert_eq!(c.result, json!("invalid_credentials"));
+    assert_eq!(d.result, json!("invalid_credentials"));
+    assert!(!c.cache_hit, "the first run compiled");
+    assert!(
+        !d.cache_hit,
+        "the second run waited for that compile: {d:?}"
+    );
+
+    // once the build is there, a run is a cache hit and does not wait
+    let t = Instant::now();
+    let hit = r.run_now(&g2, &req, None).await.unwrap();
+    let elapsed = t.elapsed();
+    assert!(hit.cache_hit && hit.ok, "{hit:?}");
+    assert!(
+        elapsed.as_millis() < 1000,
+        "the cached run took {elapsed:?}"
+    );
+    let again = r.build(&g2, &target).await.unwrap();
+    assert!(again.cache_hit && !again.waited, "{again:?}");
+    s.drop_db().await.unwrap();
+}
