@@ -545,6 +545,7 @@ A document is stale when the documented node's current version is not the one it
 | Property      | Type                       | Rule                          | Default or source |
 |---------------|----------------------------|-------------------------------|-------------------|
 | `kind`        | enum test\|run             | `req` |                   |
+| `platform`    | text                       | `opt` | The operating system the test ran on. Required when the component has build targets. |
 | `status`      | enum passed\|failed\|error | `sys` |                   |
 | `output`      | text                       | `sys` |                   |
 | `duration_ms` | integer                    | `sys` |                   |
