@@ -103,13 +103,13 @@ Two words, two meanings. A *version* belongs to any node in the graph: every obj
 ### A3.7 Rollback, flag and retest
 
 - **H-19** To undo a bad agent's work, the hub walks the graph downstream from the affected nodes and collects everything that may depend on them.
-- **H-20** The default is to flag those dependent changes and retest them, keeping the good work. Reverting them as well is a setting the user can choose.
+- **H-20** The default is to flag those dependent changes and retest them, keeping the good work. Reverting them as well is a setting the user can choose. (Decided.)
 
 ### A3.8 Access control and guardrails
 
 - **H-21** Role-based access control applies to agents exactly as it does to humans. Humans mostly define and monitor, and can code if they want to.
 - **H-22** Agents are untrusted code on machines Kodehub does not control. Every claim, lock and submission is validated, and a bad agent must not be able to hold locks or damage the graph.
-- **H-23** Proposed deterministic guardrails, none needing an LLM: per-agent write quotas and rate limits, and a circuit breaker that suspends an agent whose changes keep failing tests and rolls back its recent changes using H-19 and H-20.
+- **H-23** Deterministic guardrails, none needing an LLM (decided): per-agent write quotas and rate limits, and a circuit breaker that suspends an agent whose changes keep failing tests and rolls back its recent changes using H-19 and H-20.
 
 ### A3.9 Decision model interface
 
@@ -737,10 +737,9 @@ Each project gets user documentation that is part of the graph, in the same way 
 ## A12. Open questions
 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
-2.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
-3.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
-4.  Federation, discovery and free-tier economics (section 9).
-5.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+2.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
+3.  Federation, discovery and free-tier economics (section 9).
+4.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
 
 ---
 
@@ -770,14 +769,14 @@ Apply this change to the Kodehub data model and code. Read `docs/ontology.md` an
 
 ## B4. Changes to make
 
-6. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
-7. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
-8. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
-9. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
-10. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
-11. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
-12. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
-13. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
+5. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+6. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+7. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+8. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+9. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+10. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+11. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+12. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
 
 ## B5. Acceptance checks
 
@@ -835,11 +834,11 @@ The goal: create nodes and edges freely and intuitively, with as few clicks as p
 
 ## C4. Suggested order within Part C
 
-14. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
-15. Help icons and the explanation text for every setting.
-16. Replace the JSON fields with add-and-remove row editors.
-17. Context menu and fast node and edge creation on the Design graph.
-18. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
+13. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
+14. Help icons and the explanation text for every setting.
+15. Replace the JSON fields with add-and-remove row editors.
+16. Context menu and fast node and edge creation on the Design graph.
+17. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
 
 ## C5. Conflicts with the v0.1 spec and open questions
 
