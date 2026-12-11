@@ -40,6 +40,83 @@ tokio::task_local! {
     pub static REQUEST_PROJECT: String;
 }
 
+tokio::task_local! {
+    /// Who is writing in the current request or task (a user, remote agent or agent id). New
+    /// documents are stamped `created_by` with it (N-8); outside any scope it is `system`.
+    pub static REQUEST_ACTOR: String;
+}
+
+/// The actor stamped on documents written outside any request.
+pub const SYSTEM_ACTOR: &str = "system";
+
+/// Run `fut` with `actor` as the writer stamped on new documents.
+pub async fn with_actor<F: std::future::Future>(actor: String, fut: F) -> F::Output {
+    REQUEST_ACTOR.scope(actor, fut).await
+}
+
+/// The writer of the current request or task.
+pub fn request_actor() -> String {
+    REQUEST_ACTOR
+        .try_with(|a| a.clone())
+        .unwrap_or_else(|_| SYSTEM_ACTOR.to_string())
+}
+
+/// The stamp put on a document created now (N-8).
+pub fn stamp() -> kodehub_core::ontology::Stamp {
+    kodehub_core::ontology::Stamp {
+        at: kodehub_core::model::now_iso(),
+        by: request_actor(),
+    }
+}
+
+/// The ontology's check of a document about to be inserted into `coll` (N-2, N-3): nulls are
+/// dropped, the creation stamp and saved defaults are added, and anything the ontology does
+/// not describe is refused.
+pub fn ontology_insert(coll: &str, doc: &mut Value) -> Result<()> {
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| StoreError::Invalid(format!("a `{coll}` document must be an object")))?;
+    kodehub_core::ontology::ontology()
+        .prepare_insert(coll, obj, &stamp())
+        .map_err(StoreError::Invalid)
+}
+
+/// The ontology's check of a patch to a document in `coll`. Immutable types refuse (N-7).
+pub fn ontology_patch(coll: &str, patch: &Value) -> Result<()> {
+    let o = kodehub_core::ontology::ontology();
+    let Some(obj) = patch.as_object() else {
+        return Err(StoreError::Invalid(format!(
+            "a patch of a `{coll}` document must be an object"
+        )));
+    };
+    if o.node(coll).is_some() && !o.immutable_allows(coll, obj) {
+        return Err(StoreError::Immutable(format!(
+            "documents in `{coll}` are immutable"
+        )));
+    }
+    o.check_patch(coll, obj).map_err(StoreError::Invalid)
+}
+
+/// `(collection, has key)` when `path` is a document endpoint (`/_api/document/<coll>[/<key>]`).
+fn document_path(path: &str) -> Option<(&str, bool)> {
+    let rest = path.strip_prefix("/_api/document/")?;
+    let rest = rest.split('?').next().unwrap_or(rest);
+    match rest.split_once('/') {
+        Some((c, k)) => Some((c, !k.is_empty())),
+        None => Some((rest, false)),
+    }
+}
+
+fn with_query(path: &str, param: &str) -> String {
+    if path.contains(param) {
+        path.to_string()
+    } else if path.contains('?') {
+        format!("{path}&{param}")
+    } else {
+        format!("{path}?{param}")
+    }
+}
+
 /// Run `fut` with `project` as the request-scoped project.
 pub async fn with_project<F: std::future::Future>(project: String, fut: F) -> F::Output {
     REQUEST_PROJECT.scope(project, fut).await
@@ -56,9 +133,10 @@ where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
 {
+    let actor = request_actor();
     match request_project() {
-        Some(p) => tokio::spawn(REQUEST_PROJECT.scope(p, fut)),
-        None => tokio::spawn(fut),
+        Some(p) => tokio::spawn(REQUEST_ACTOR.scope(actor, REQUEST_PROJECT.scope(p, fut))),
+        None => tokio::spawn(REQUEST_ACTOR.scope(actor, fut)),
     }
 }
 
@@ -351,13 +429,15 @@ impl Arango {
     }
 
     /// Prepare a document for insertion into `coll`: stamp `project`, check or generate the
-    /// key, and check edge endpoints.
+    /// key, check edge endpoints, then apply the ontology (creation stamp, saved defaults,
+    /// refusal of anything it does not describe).
     fn prepare(&self, coll: &str, doc: &Value) -> Result<Value> {
+        let mut d = doc.clone();
         if !is_project_collection(coll) {
-            return Ok(doc.clone());
+            ontology_insert(coll, &mut d)?;
+            return Ok(d);
         }
         let p = self.require_project()?;
-        let mut d = doc.clone();
         let obj = d
             .as_object_mut()
             .ok_or_else(|| StoreError::Invalid(format!("a `{coll}` document must be an object")))?;
@@ -388,6 +468,7 @@ impl Arango {
                 self.check_id(&id, end)?;
             }
         }
+        ontology_insert(coll, &mut d)?;
         Ok(d)
     }
 
@@ -510,7 +591,44 @@ impl Arango {
     }
 
     /// Database-level call (schema and admin endpoints, global collections).
+    ///
+    /// A write to a document endpoint passes the ontology like every other write (N-2): an
+    /// insert or replace is prepared (`ontology_insert`), a patch is checked and can only
+    /// remove a property by setting it to null.
     pub async fn db_raw(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        if let (Some((coll, has_key)), Some(b)) = (document_path(path), body) {
+            if method == Method::POST && !has_key || method == Method::PUT && has_key {
+                let mut b = b.clone();
+                match b.as_array_mut() {
+                    Some(docs) => {
+                        for d in docs.iter_mut() {
+                            ontology_insert(coll, d)?;
+                        }
+                    }
+                    None => ontology_insert(coll, &mut b)?,
+                }
+                return self
+                    .send_raw(method, self.db_url(path), Some(&b), None)
+                    .await;
+            }
+            if method == Method::PATCH && has_key {
+                ontology_patch(coll, b)?;
+                let path = with_query(path, "keepNull=false");
+                return self.send_raw(method, self.db_url(&path), body, None).await;
+            }
+        }
+        self.send_raw(method, self.db_url(path), body, None).await
+    }
+
+    /// A database-level call that writes exactly what it is given, with no ontology check in
+    /// the store (the collection's own schema, if it has one, still applies). For migrations,
+    /// and for tests that build a database the way an earlier build left it.
+    pub async fn db_raw_unchecked(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
         self.send_raw(method, self.db_url(path), body, None).await
     }
 
@@ -738,6 +856,7 @@ impl Arango {
             return Err(StoreError::NotFound(format!("{coll}/{key}")));
         }
         let mut doc = doc.clone();
+        ontology_patch(coll, &doc)?;
         if let Some(m) = doc.as_object_mut() {
             m.remove("project");
             m.remove("_key");
@@ -751,7 +870,7 @@ impl Arango {
         self.send_raw(
             Method::PATCH,
             self.db_url(&format!(
-                "/_api/document/{coll}/{key}?returnNew=true&mergeObjects=false"
+                "/_api/document/{coll}/{key}?returnNew=true&mergeObjects=false&keepNull=false"
             )),
             Some(&doc),
             trx,

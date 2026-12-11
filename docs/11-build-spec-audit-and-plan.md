@@ -275,6 +275,14 @@ N-10, N-12, A12 question 1.
 
 ### S2 — A10: the stored, enforced ontology
 
+**Status: built** (decisions D-083 to D-086). Tests: `kodehub-core/src/ontology.rs` (unit,
+including the comparison with the A10.2 tables and with `docs/ontology.md`),
+`kodehub-store/tests/a10_ontology.rs`, `kodehub-server/tests/a10_ontology_api.rs`,
+`app/src/lib/ontology.test.ts`, `app/e2e/ontology.spec.ts`. Open, for the owner: A10.2 property
+names differ from the stored names in many places and are carried as `spec_name` (D-083);
+ArangoDB on its own refuses an edge that leaves its graph but not every disallowed pair inside
+it (D-084).
+
 Covers: N-1 – N-8, N-11, N-13 – N-22, the node and edge tables of A10.2.
 
 - One ontology definition in `kodehub-core` (node types, edge types, properties with type,

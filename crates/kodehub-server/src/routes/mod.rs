@@ -7,6 +7,7 @@ pub mod deploy;
 pub mod graph;
 pub mod identity;
 pub mod oauth;
+pub mod ontology;
 pub mod project_init;
 pub mod proposals;
 pub mod queue;
@@ -138,6 +139,24 @@ pub fn api() -> Router<AppState> {
         .route("/api/projects/restore", post(queue::restore))
         .route("/api/agent-types/{name}", put(queue::put_agent_type))
         .route("/api/events", get(crate::events::ws_events))
+        // the ontology, hubs and inherited properties (build spec A10)
+        .route("/api/ontology", get(ontology::get))
+        .route("/api/hubs", get(ontology::hubs).post(ontology::create_hub))
+        .route("/api/hubs/{key}", patch(ontology::patch_hub))
+        .route(
+            "/api/hubs/{key}/members",
+            get(ontology::hub_members).put(ontology::move_member),
+        )
+        .route("/api/cluster", get(ontology::cluster))
+        .route("/api/cluster/defaults", put(ontology::put_cluster_defaults))
+        .route(
+            "/api/inherited",
+            get(ontology::inherited).put(ontology::put_inherited),
+        )
+        .route(
+            "/api/global/inherited",
+            get(ontology::global_inherited).put(ontology::put_global_inherited),
+        )
         // generic graph access
         .route("/api/node", get(graph::get_node))
         .route(

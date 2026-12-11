@@ -71,6 +71,9 @@ pub struct NewWorkItem {
     /// current version).
     #[serde(default)]
     pub release: Option<String>,
+    /// A short title; when left out it is made from the kind and the target, and saved.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 fn normal() -> i64 {
@@ -80,6 +83,23 @@ fn normal() -> i64 {
 fn lease_until(secs: i64) -> String {
     (chrono::Utc::now() + chrono::Duration::seconds(secs))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The query that lists work items. Work items are read from their own collection through an
+/// index (`project, state` or `state, priority`), never by walking the `work_queue` hub's
+/// members (N-19). Each row carries its singular type (N-22).
+pub fn work_items_query(by_project: bool, by_state: bool) -> String {
+    format!(
+        "FOR w IN @@w {} {}
+           SORT w.state == 'claimed' DESC, w.priority DESC, w.created_at ASC LIMIT @l
+           RETURN MERGE(UNSET(w, '_rev'), {{type: 'work_item'}})",
+        if by_project {
+            "FILTER w.project == @p"
+        } else {
+            ""
+        },
+        if by_state { "FILTER w.state == @s" } else { "" },
+    )
 }
 
 /// A claim that lost the race, or a record that is no longer claimable.
@@ -110,6 +130,18 @@ impl Store {
                 }
             }
         }
+        // the title is filled in and saved when the caller gives none (N-4, D-083)
+        if doc["title"].as_str().is_none_or(|t| t.trim().is_empty()) {
+            let kind = if w.kind.is_empty() {
+                &w.agent_type
+            } else {
+                &w.kind
+            };
+            doc["title"] = json!(match doc["target"].as_str() {
+                Some(t) => format!("{kind} {t}"),
+                None => kind.to_string(),
+            });
+        }
         doc["state"] = json!("queued");
         doc["owner"] = Value::Null;
         doc["lease_expires"] = Value::Null;
@@ -124,7 +156,7 @@ impl Store {
             None => None,
         };
         doc["release"] = json!(pv);
-        let created = self.g_insert(WORK_ITEMS, &doc).await?;
+        let created = self.insert_member(WORK_ITEMS, &doc, None).await?;
         if let Some(pv) = pv {
             let wid = format!("{WORK_ITEMS}/{key}");
             ps.db
@@ -160,13 +192,15 @@ impl Store {
         state: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Value>> {
-        self.g_aql(
-            "FOR w IN @@w FILTER (@p == null OR w.project == @p) AND (@s == null OR w.state == @s)
-               SORT w.state == 'claimed' DESC, w.priority DESC, w.created_at ASC LIMIT @l
-               RETURN UNSET(w, '_rev')",
-            json!({"@w": WORK_ITEMS, "p": project, "s": state, "l": limit.clamp(1, 2000)}),
-        )
-        .await
+        let mut bind = json!({"@w": WORK_ITEMS, "l": limit.clamp(1, 2000)});
+        if let Some(p) = project {
+            bind["p"] = json!(p);
+        }
+        if let Some(s) = state {
+            bind["s"] = json!(s);
+        }
+        self.g_aql(&work_items_query(project.is_some(), state.is_some()), bind)
+            .await
     }
 
     /// Active claims (unexpired) per (project, agent type).
@@ -431,6 +465,7 @@ impl Store {
             },
             target: w["target"].as_str().map(str::to_string),
             release: w["release"].as_str().map(str::to_string),
+            title: None,
             priority: PRIORITY_HIGH,
             task: if escalate {
                 json!({"escalated_from": key, "original": w["task"], "reason": reason,
@@ -517,7 +552,8 @@ impl Store {
         let rows = self
             .g_aql(
                 "FOR w IN @@w FILTER w.project == @p AND w.state == 'blocked'
-                   UPDATE w WITH {state: 'queued', blocked_reason: null, updated_at: @now} IN @@w RETURN 1",
+                   UPDATE w WITH {state: 'queued', blocked_reason: null, updated_at: @now} IN @@w
+                     OPTIONS {keepNull: false} RETURN 1",
                 json!({"@w": WORK_ITEMS, "p": project, "now": now_iso()}),
             )
             .await?;

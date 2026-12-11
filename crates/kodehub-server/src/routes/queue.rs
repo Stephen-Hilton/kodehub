@@ -86,10 +86,11 @@ pub async fn get(
     Extension(p): Extension<ProjectCtx>,
     Path(k): Path<String>,
 ) -> ApiResult<Value> {
-    let w = s.store.work_item(&k).await?;
+    let mut w = s.store.work_item(&k).await?;
     if w["project"] != json!(p.id) {
         return Err(ApiError::not_found(format!("work item {k}")));
     }
+    w["type"] = json!("work_item");
     Ok(Json(w))
 }
 

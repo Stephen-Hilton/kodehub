@@ -368,6 +368,10 @@ export const api = {
   nearDuplicates: (t: number) => call<{ exact: Json[]; near: Json[] }>("GET", `/api/duplicates?near=${t}`),
   settings: () => call<Json>("GET", "/api/settings"),
   patchAgents: (p: Json) => call<Json>("PATCH", "/api/settings/agents", p),
+  /** The ontology as stored in the graph (build spec A10). */
+  ontology: () => call<import("./ontology").Ontology>("GET", "/api/ontology"),
+  /** The cluster and its hubs (plural nodes) with their member counts. */
+  hubs: () => call<Json>("GET", "/api/hubs"),
   // releases are project-level snapshots; deployments carry them into environments (D-059, D-060)
   releases: () => call<Release[]>("GET", "/api/releases"),
   /** One release with whether it is the candidate release and whether everything passed. */

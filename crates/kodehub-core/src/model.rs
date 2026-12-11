@@ -169,6 +169,8 @@ pub const DOCUMENT_COLLECTIONS: &[&str] = &[
     "components",
     "code",
     "tests",
+    "docs",
+    "doc_versions",
     "releases",
     "context_versions",
     "container_versions",
@@ -203,6 +205,8 @@ pub const EDGE_COLLECTIONS: &[&str] = &[
     "relates_to",
     "interacts_with",
     "exercises",
+    "documents",
+    "summarizes",
     "has_message",
     "authored",
     "refers_to",
@@ -219,143 +223,28 @@ pub const EDGE_COLLECTIONS: &[&str] = &[
     "runs",
 ];
 
-const C4: &[&str] = &["contexts", "containers", "components"];
-const LEAVES: &[&str] = &["code", "tests"];
-const NODES: &[&str] = &["contexts", "containers", "components", "code", "tests"];
-const NODE_VERSIONS: &[&str] = &[
-    "context_versions",
-    "container_versions",
-    "component_versions",
-    "code_versions",
-    "test_versions",
-];
-/// Everything a `contains` walk passes through: the release root and the node versions.
-const VERSIONS: &[&str] = &[
-    "releases",
-    "context_versions",
-    "container_versions",
-    "component_versions",
-    "code_versions",
-    "test_versions",
-];
-
-/// The named graph's edge definitions: which collections each edge may connect (from, to).
-/// The database refuses an edge between any other pair. `projects`, `users`, `orgs`,
-/// `remote_agents` and `work_items` are global collections that project edges may touch.
+/// The project graph's edge definitions: which collections each edge may connect (from, to),
+/// taken from the ontology (`ontology.def`). The database refuses an edge between any other
+/// pair when it is written through the graph; the store checks the exact pair on every write.
 pub fn edge_definitions() -> Vec<(&'static str, Vec<&'static str>, Vec<&'static str>)> {
-    let cat = |a: &[&[&'static str]]| -> Vec<&'static str> {
-        let mut v: Vec<&'static str> = a.iter().flat_map(|x| x.iter().copied()).collect();
-        v.sort();
-        v.dedup();
-        v
-    };
-    let all_nodes: Vec<&'static str> = DOCUMENT_COLLECTIONS
+    let o = crate::ontology::ontology();
+    o.edges
         .iter()
-        .copied()
-        .filter(|c| *c != "import_staging")
-        .chain(["projects", "work_items"])
-        .collect();
-    vec![
-        (
-            "owns",
-            vec!["projects"],
-            vec![
-                "philosophy",
-                "requirements",
-                "use_cases",
-                "agents",
-                "agent_chats",
-                "container_images",
-                "schedules",
-                "environments",
-                "deploy_targets",
-            ],
-        ),
-        (
-            "contains",
-            cat(&[&["projects"], C4, VERSIONS]),
-            cat(&[NODES, VERSIONS]),
-        ),
-        // a version belongs to a node; a release belongs to a project (N-9)
-        (
-            "has_version",
-            cat(&[&["requirements"], NODES]),
-            cat(&[NODE_VERSIONS, &["requirement_versions"]]),
-        ),
-        ("has_release", vec!["projects"], vec!["releases"]),
-        ("based_on", vec!["releases"], vec!["releases"]),
-        ("calls", LEAVES.to_vec(), vec!["code"]),
-        ("depends_on", LEAVES.to_vec(), vec!["code"]),
-        ("member_of", vec!["code"], vec!["code"]),
-        ("binds_to", vec!["code"], vec!["code"]),
-        ("tested_with", cat(&[&["code"], C4]), vec!["tests"]),
-        (
-            "applies_to",
-            vec!["requirements"],
-            cat(&[&["projects"], C4, &["code"]]),
-        ),
-        (
-            "verified_by",
-            vec!["requirements", "use_cases"],
-            vec!["tests"],
-        ),
-        ("relates_to", vec!["use_cases"], vec!["requirements"]),
-        // design-level relationships a human draws on the Design graph (UI review 3.1)
-        (
-            "interacts_with",
-            cat(&[C4, &["code"]]),
-            cat(&[C4, &["code"]]),
-        ),
-        ("exercises", vec!["use_cases"], cat(&[C4, &["code"]])),
-        ("has_message", vec!["agent_chats"], vec!["agent_chat_msgs"]),
-        (
-            "authored",
-            vec!["agents", "users", "remote_agents"],
-            vec!["agent_chat_msgs"],
-        ),
-        ("refers_to", vec!["agent_chat_msgs"], all_nodes.clone()),
-        ("has_work_item", vec!["releases"], vec!["work_items"]),
-        ("intends_changes", vec!["work_items"], NODES.to_vec()),
-        ("targets", vec!["schedules"], cat(&[&["projects"], NODES])),
-        (
-            "build_of",
-            vec!["builds"],
-            vec![
-                "code_versions",
-                "component_versions",
-                "container_versions",
-                "test_versions",
-            ],
-        ),
-        ("built_for", vec!["builds"], vec!["deploy_targets"]),
-        (
-            "logs_to",
-            vec!["test_versions", "code_versions", "builds", "deployments"],
-            vec!["test_logs", "deploy_logs"],
-        ),
-        (
-            "deployed_to",
-            vec![
-                "context_versions",
-                "container_versions",
-                "component_versions",
-                "code_versions",
-            ],
-            vec!["deploy_targets"],
-        ),
-        (
-            "has_deployment",
-            vec!["releases", "environments"],
-            vec!["deployments"],
-        ),
-        ("uses", vec!["deployments"], vec!["deployers"]),
-        (
-            "has_deployer",
-            vec!["environments", "deploy_targets"],
-            vec!["deployers"],
-        ),
-        ("runs", vec!["deployers"], vec!["container_images"]),
-    ]
+        .filter(|e| e.scope == crate::ontology::Scope::Project)
+        .map(|e| {
+            let side = |from: bool| -> Vec<&'static str> {
+                let mut v: Vec<&'static str> = e
+                    .pairs
+                    .iter()
+                    .map(|(f, t)| if from { f.as_str() } else { t.as_str() })
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            };
+            (e.name.as_str(), side(true), side(false))
+        })
+        .collect()
 }
 
 /// Collections whose documents may never be updated after creation.
@@ -370,6 +259,7 @@ pub const IMMUTABLE_COLLECTIONS: &[&str] = &[
     "test_logs",
     "deploy_logs",
     "agent_chat_msgs",
+    "doc_versions",
 ];
 
 /// Default environments, lowest first (the `environments` setting may change them).
@@ -448,21 +338,42 @@ pub fn now_iso() -> String {
 mod tests {
     use super::*;
 
+    /// The collection lists and the ontology are the same set (one definition, N-1).
     #[test]
-    fn every_edge_collection_has_a_definition() {
+    fn collection_lists_match_the_ontology() {
+        use crate::ontology::{ontology, Scope};
+        let o = ontology();
+        let mut docs: Vec<&str> = DOCUMENT_COLLECTIONS
+            .iter()
+            .copied()
+            .filter(|c| *c != "import_staging")
+            .collect();
+        docs.sort();
+        let mut want = o.collections(Scope::Project, false);
+        want.sort();
+        assert_eq!(docs, want);
+        let mut edges: Vec<&str> = EDGE_COLLECTIONS.to_vec();
+        edges.sort();
+        let mut want = o.collections(Scope::Project, true);
+        want.sort();
+        assert_eq!(edges, want);
         let defs = edge_definitions();
         for e in EDGE_COLLECTIONS {
             assert!(defs.iter().any(|(c, _, _)| c == e), "{e}");
         }
-        for (c, from, to) in &defs {
-            assert!(EDGE_COLLECTIONS.contains(c), "{c}");
-            for x in from.iter().chain(to) {
-                assert!(
-                    DOCUMENT_COLLECTIONS.contains(x)
-                        || ["projects", "work_items", "users", "remote_agents"].contains(x),
-                    "{c}: {x}"
-                );
-            }
+        for c in IMMUTABLE_COLLECTIONS {
+            assert!(o.node(c).is_some_and(|t| t.immutable), "{c}");
+        }
+        for t in o
+            .nodes
+            .iter()
+            .filter(|t| t.immutable && t.scope == Scope::Project)
+        {
+            assert!(
+                IMMUTABLE_COLLECTIONS.contains(&t.collection.as_str()),
+                "{}",
+                t.collection
+            );
         }
     }
 

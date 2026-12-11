@@ -42,6 +42,11 @@ const UNSCOPED: &[&str] = &[
     "/api/users",
     // speech-to-text runs before a project exists (the new-project form)
     "/api/transcribe",
+    // the ontology, hubs and cluster-wide nodes are not about one project (A10)
+    "/api/ontology",
+    "/api/hubs",
+    "/api/cluster",
+    "/api/global/",
 ];
 
 /// The only writes a remote agent may make (D-061): add work items, edit requirements and use
@@ -232,9 +237,17 @@ pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next)
     if let Some(p) = &project {
         req.extensions_mut().insert(p.clone());
     }
+    // new documents are stamped with who made the call (`created_by`, N-8)
+    let actor = principal.id();
     let resp = match &project {
-        Some(p) => kodehub_store::with_project(p.id.clone(), next.run(req)).await,
-        None => next.run(req).await,
+        Some(p) => {
+            kodehub_store::with_actor(
+                actor,
+                kodehub_store::with_project(p.id.clone(), next.run(req)),
+            )
+            .await
+        }
+        None => kodehub_store::with_actor(actor, next.run(req)).await,
     };
     if method != Method::GET {
         let _ = s

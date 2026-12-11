@@ -8,6 +8,7 @@ pub mod config;
 pub mod graph;
 pub mod infer;
 pub mod model;
+pub mod ontology;
 pub mod semver;
 pub mod sig;
 pub mod tools;

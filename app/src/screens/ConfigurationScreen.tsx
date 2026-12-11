@@ -7,6 +7,7 @@
 import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Help } from "../components/Help";
+import { OntologyView } from "../components/OntologyView";
 import { Popover } from "../components/NodeOverlays";
 import { useToast } from "../components/Toasts";
 import { api, releaseKey, type Json, type Release } from "../lib/api";
@@ -191,13 +192,17 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
   const clear = (key: string) => api.clearSetting(scope, key).then(setS).catch((e) => toast("error", e.message));
   const editable = !!s?.can_edit;
   const close = () => setOpen(null);
+  const [ontology, setOntology] = useState(false);
 
   return (
     <div className="screen config-screen" data-testid="configuration-screen">
       <div className="screen-head">
         <h2>{CONFIGURATION_LABEL}</h2>
         <span className="faint">how this project is built · click a node to change it · values fall back to the owner, then the app default</span>
+        <span style={{ flex: 1 }} />
+        <button className="btn sm" onClick={() => setOntology(true)} data-testid="open-ontology" title="Every kind of node and edge Kodehub stores, and how they connect">Ontology</button>
       </div>
+      {ontology && <OntologyView onClose={() => setOntology(false)} />}
       <div className="config-graph glass" data-testid="config-graph">
         <div className="config-canvas" ref={ref} />
         {editable && <AddAgentType onAdded={loadAgents} />}

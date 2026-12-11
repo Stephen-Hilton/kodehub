@@ -25,6 +25,8 @@ pub fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef { name: "get_node", description: "Fetch one node by id (collection/key), e.g. code/verify_credentials or requirements/r1-generic-failure.",
             input_schema: obj(json!({"id": s("collection/key")}), &["id"]), method: "GET", path: "/api/node?id={id}", read_only: true },
+        ToolDef { name: "get_ontology", description: "The ontology as stored in the graph: every node type (singular type name, plural collection, scope) and edge type (allowed from → to pairs, cardinality) with each property's type, rule (req, fill, inh, opt, sys) and default; and the six hubs, each a plural hub joined to its singular member type by has_member, 1:M.",
+            input_schema: obj(json!({}), &[]), method: "GET", path: "/api/ontology", read_only: true },
         ToolDef { name: "query_nodes", description: "List documents in a collection, optionally filtered by exact field values. Collections (docs/ontology.md): philosophy, requirements, requirement_versions, use_cases, contexts, containers, components, code, tests, code_versions, test_versions, releases, environments, deployments, test_logs, builds, agents.",
             input_schema: obj(json!({"collection": s("collection name"), "filter": {"type": "object", "description": "field → exact value"}, "limit": {"type": "integer"}}), &["collection"]),
             method: "POST", path: "/api/query", read_only: true },

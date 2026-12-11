@@ -26,15 +26,80 @@ pub struct IdQuery {
     pub id: String,
 }
 
+/// What the generic graph API may read: the node and edge types of the request's project, the
+/// project node itself and the project's own work items. Anything the ontology does not
+/// describe is refused as unknown (N-2); cluster-wide and system collections (users, secrets,
+/// tokens, sessions, …) are never read through here.
+fn readable(collection: &str) -> Result<(), ApiError> {
+    use kodehub_core::ontology::{ontology, Scope};
+    let o = ontology();
+    let scope = o
+        .node(collection)
+        .map(|t| t.scope)
+        .or_else(|| o.edge(collection).map(|e| e.scope));
+    match scope {
+        None => Err(ApiError::bad_request(format!(
+            "ontology: `{collection}` is not a node or edge type"
+        ))),
+        Some(Scope::Project) => Ok(()),
+        Some(_) if kodehub_store::arango::is_project_collection(collection) => Ok(()),
+        Some(_) if matches!(collection, "projects" | "work_items") => Ok(()),
+        Some(_) => Err(ApiError::forbidden(format!(
+            "`{collection}` is not read through the generic graph API"
+        ))),
+    }
+}
+
+/// A node read through the generic API, checked against the request's project and labelled
+/// with its singular type (N-22).
+async fn read_node(s: &AppState, id: &str) -> ApiResult<Value> {
+    let coll = key_of_coll(id);
+    if coll.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "node id must be collection/key: {id}"
+        )));
+    }
+    readable(coll)?;
+    let project = kodehub_store::request_project().unwrap_or_default();
+    let mut v = s.store.get_node(id).await?;
+    let own = match coll {
+        "projects" => v["_key"] == project.as_str(),
+        "work_items" => v["project"] == project.as_str(),
+        _ => true,
+    };
+    if !own {
+        return Err(ApiError::not_found(id.to_string()));
+    }
+    if let Some(l) = kodehub_core::ontology::ontology().label_of(coll) {
+        v["type"] = json!(l);
+    }
+    Ok(Json(v))
+}
+
 pub async fn get_node(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
-    Ok(Json(s.store.get_node(&q.id).await?))
+    read_node(&s, &q.id).await
 }
 
 pub async fn get_node_path(
     State(s): State<AppState>,
     Path((c, k)): Path<(String, String)>,
 ) -> ApiResult<Value> {
-    Ok(Json(s.store.get_node(&format!("{c}/{k}")).await?))
+    read_node(&s, &format!("{c}/{k}")).await
+}
+
+/// The filter a generic listing of a cluster-wide collection is held to: its own project.
+fn scoped_filter(collection: &str, mut filter: Map<String, Value>) -> Map<String, Value> {
+    let project = kodehub_store::request_project().unwrap_or_default();
+    match collection {
+        "projects" => {
+            filter.insert("_key".into(), json!(project));
+        }
+        "work_items" => {
+            filter.insert("project".into(), json!(project));
+        }
+        _ => {}
+    }
+    filter
 }
 
 pub async fn list_nodes(
@@ -48,6 +113,8 @@ pub async fn list_nodes(
         .filter(|(k, _)| !matches!(k.as_str(), "limit" | "project" | "token"))
         .map(|(k, v)| (k, json!(v)))
         .collect();
+    readable(&c)?;
+    let filter = scoped_filter(&c, filter);
     Ok(Json(s.store.query_nodes(&c, &filter, limit).await?))
 }
 
@@ -64,9 +131,11 @@ pub async fn query_nodes(
     State(s): State<AppState>,
     Json(b): Json<QueryBody>,
 ) -> ApiResult<Vec<Value>> {
+    readable(&b.collection)?;
+    let filter = scoped_filter(&b.collection, b.filter);
     Ok(Json(
         s.store
-            .query_nodes(&b.collection, &b.filter, b.limit.unwrap_or(500))
+            .query_nodes(&b.collection, &filter, b.limit.unwrap_or(500))
             .await?,
     ))
 }
@@ -86,6 +155,27 @@ fn default_dir() -> String {
 }
 
 pub async fn traverse(State(s): State<AppState>, Json(b): Json<TraverseBody>) -> ApiResult<Value> {
+    // a walk starts inside the project and follows project edges only: it can never reach a
+    // hub and expand its members (N-19)
+    let start = key_of_coll(&b.start);
+    readable(start)?;
+    if !kodehub_store::arango::is_project_collection(start) {
+        let project = kodehub_store::request_project().unwrap_or_default();
+        if b.start != format!("projects/{project}") {
+            return Err(ApiError::forbidden(format!(
+                "a traversal starts at a node of the project, not at `{}`",
+                b.start
+            )));
+        }
+    }
+    for e in &b.edges {
+        readable(e)?;
+        if !kodehub_store::arango::is_project_collection(e) {
+            return Err(ApiError::forbidden(format!(
+                "`{e}` is not walked through the graph API"
+            )));
+        }
+    }
     Ok(Json(
         s.store
             .traverse(&b.start, &b.direction, &b.edges, b.depth.unwrap_or(3))
@@ -98,6 +188,7 @@ pub async fn create_node(
     Path(c): Path<String>,
     Json(doc): Json<Value>,
 ) -> ApiResult<Value> {
+    client_write(&c, &doc)?;
     let v = s.store.insert_node(&c, doc).await?;
     s.events
         .emit("node.changed", json!({"id": v["_id"], "change": "created"}));
@@ -109,12 +200,30 @@ pub async fn patch_node(
     Path((c, k)): Path<(String, String)>,
     Json(p): Json<Value>,
 ) -> ApiResult<Value> {
+    client_write(&c, &p)?;
     let v = s.store.update_node(&c, &k, &p).await?;
     s.events.emit(
         "node.changed",
         json!({"id": format!("{c}/{k}"), "change": "updated"}),
     );
     Ok(Json(v))
+}
+
+/// The ontology's check of what a client sent for a node or edge (N-2, N-3): an unknown type,
+/// an unknown property, a value of the wrong type and a `sys` property are refused here, with
+/// a message that names the property.
+fn client_write(collection: &str, body: &Value) -> Result<(), ApiError> {
+    let o = kodehub_core::ontology::ontology();
+    if !o.knows(collection) {
+        return Err(ApiError::bad_request(format!(
+            "ontology: `{collection}` is not a node or edge type"
+        )));
+    }
+    let Some(obj) = body.as_object() else {
+        return Err(ApiError::bad_request("the body must be a JSON object"));
+    };
+    o.check_client(collection, obj)
+        .map_err(ApiError::bad_request)
 }
 
 #[derive(Deserialize)]
@@ -192,6 +301,11 @@ pub async fn create_edge(
     Path(c): Path<String>,
     Json(b): Json<EdgeBody>,
 ) -> ApiResult<Value> {
+    if b.data.is_object() {
+        client_write(&c, &b.data)?;
+    } else {
+        client_write(&c, &json!({}))?;
+    }
     guard_api_edge(&c)?;
     let v = s.store.insert_edge(&c, &b.from, &b.to, b.data).await?;
     s.events.emit(

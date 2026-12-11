@@ -10,6 +10,10 @@ Code.md`; the build plan is `docs/09-v0.1-audit-and-plan.md`; every decision is 
 The design to build next is one document: `docs/Kodehub Build Spec - Tiers, Ontology, Releases and
 UI.md` (it extends the v0.1 spec and wins where they differ). The section below is its summary.
 
+The data model is `docs/ontology.md`. The ontology is also stored in the graph and enforced on
+every write: read it with `GET /api/ontology`, the MCP tool `get_ontology`, or the **Ontology**
+button on the Configuration tab of the web app.
+
 ## Reference architecture: Local and Hosted
 
 Kodehub is a hub where AI agents lock what they work on, negotiate conflicts while the work is

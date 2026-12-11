@@ -220,6 +220,8 @@ fn expired(at: &Value) -> bool {
 /// Public view of a user document (no password hash).
 pub fn public_user(u: &Value) -> Value {
     json!({
+        // the singular type of the node (N-22): `user`, or `remote_agent` for an agent user
+        "type": if u["kind"] == "agent" { "remote_agent" } else { "user" },
         "id": u["_id"], "key": u["_key"], "username": u["username"], "kind": u["kind"],
         "display_name": u["display_name"], "is_admin": u["is_admin"] == true,
         "disabled": u["disabled"] == true, "created_at": u["created_at"],
@@ -308,7 +310,7 @@ impl Store {
             "password_hash": hash_password(password)?,
             "is_admin": first, "disabled": false, "created_at": now_iso(),
         });
-        let created = match self.g_insert(USERS, &doc).await {
+        let created = match self.insert_member(USERS, &doc, None).await {
             Err(e) if e.is_unique_violation() => {
                 return Err(StoreError::Conflict(format!(
                     "username `{username}` is taken"
@@ -443,7 +445,7 @@ impl Store {
             "_key": key, "username": key, "kind": "agent", "display_name": name.trim(),
             "is_admin": false, "disabled": false, "created_at": now_iso(), "created_by": by.id(),
         });
-        let created = match self.g_insert(REMOTE_AGENTS, &doc).await {
+        let created = match self.insert_member(REMOTE_AGENTS, &doc, None).await {
             Err(e) if e.is_unique_violation() => {
                 return Err(StoreError::Conflict(format!(
                     "agent `{name}` already exists"
@@ -703,10 +705,11 @@ impl Store {
             return Err(StoreError::Invalid("org name is required".into()));
         }
         let created = match self
-            .g_insert(
+            .insert_member(
                 ORGS,
                 &json!({"_key": key, "name": name.trim(), "archived": false,
                          "created_at": now_iso(), "created_by": by.id()}),
+                None,
             )
             .await
         {
@@ -746,7 +749,7 @@ impl Store {
     pub async fn orgs_of(&self, user: &str) -> Result<Vec<Value>> {
         self.g_aql(
             "FOR e IN @@m FILTER e._from == @u LET o = DOCUMENT(e._to)
-               SORT o.name RETURN MERGE(o, {role: e.role})",
+               SORT o.name RETURN MERGE(o, {role: e.role, type: 'org'})",
             json!({"@m": MEMBER_OF, "u": format!("{USERS}/{user}")}),
         )
         .await

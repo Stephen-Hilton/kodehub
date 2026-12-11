@@ -1,0 +1,705 @@
+# The Kodehub ontology (build spec A10). This file is the one definition: the stored ontology
+# documents, the ArangoDB collection schemas, the write validator, the API / MCP output and the
+# reference in docs/ontology.md are all generated from it (crates/kodehub-core/src/ontology.rs).
+#
+# Format
+#   node <collection> <singular type> <global|project|system> [immutable] [hub:<kind>] [shared] | description
+#     <property> <type> <rule> [fill] [spec:<A10.2 name>] [via:<edge>] [+] | description
+#   edge <name> <global|project> <1:M|M:1|M:M> [+] | meaning
+#     pair <from>[,<from>…] -> <to>[,<to>…]
+#     <property> …
+#
+#   type   text markdown integer number boolean time hash color document list list<text>
+#          enum(a,b) ref ref(collection,…) bytes any
+#   rule   req | fill | inh | opt | sys                                   (N-3)
+#   fill   =<json>  copy(<property>)  slug(<property>)  computed  late    (N-4; only with `fill`)
+#   spec:  the name build spec A10.2 gives a property stored under another name (D-083)
+#   via:   A10.2 lists it as a property; the graph holds it as that edge (N-6); not stored
+#   +      not listed in build spec A10.2: a property or edge the running system stores
+#   ~      a lifecycle property of an immutable node: the decision about it may be recorded
+#          after creation; everything else on the node never changes (N-7)
+#
+# Project-scoped nodes get `project`, `created_at`, `created_by` added (N-8); every edge gets
+# `created_at`, `created_by`, and a project edge `project`. System types are plumbing outside
+# the graph: listed so no collection is undescribed, not validated.
+
+# ------------------------------------------------------------------ global nodes
+
+node meta cluster global shared | The singleton root of the graph (meta/cluster). One per Kodehub installation.
+  name text req | The installation's name.
+  defaults document opt | Installation-wide defaults for inh properties, keyed by property name.
+  created_at time sys +
+  created_by ref sys +
+
+node hubs hub global | A plural node. It groups many singular nodes of one kind and holds their shared defaults (A10.4).
+  kind enum(orgs,users,remote_agents,projects,work_queue,audit_logs) req | The kind of singular node it holds. Fixed at creation.
+  name text req | The top hub of a kind is named after the kind. Others are free text, such as sales.
+  description text opt
+  defaults document opt | Values for the members' inh properties. Validated against the member kind's ontology; no other keys are allowed.
+  member_count integer sys | A maintained counter. Not an edge count to scan.
+  created_at time sys +
+  created_by ref sys +
+
+node projects project global hub:projects | A project. The project node is the hub of its own contents (N-20).
+  name text req
+  description text opt
+  owner ref(orgs,users) opt | Whose credentials and settings layers apply. A10.2 says req: the API always sets it; a project made before the first user exists gets that user as its owner (D-083).
+  default_release ref(releases) fill late | The newest open release.
+  color color inh | Its hub chain, then the owner, then the cluster.
+  last_opened_at time sys +
+  created_at time sys +
+  created_by ref sys +
+
+node orgs org global hub:orgs | An organization.
+  name text req
+  slug text fill slug(name) | Derived from name.
+  color color inh | Its hub chain, then the cluster.
+  archived boolean fill =false + | An archived org is hidden and takes no new projects.
+  archived_at time sys +
+  archived_by ref sys +
+  created_at time sys +
+  created_by ref sys +
+
+node users user global hub:users | A human user.
+  username text req spec:name | Unique login name.
+  display_name text fill copy(username) | Copied from the login name.
+  email text opt
+  disabled boolean fill =false spec:status | Stored as a boolean: false is status active, true is status disabled.
+  time_zone text inh | Its hub chain, then the cluster.
+  kind enum(human) fill ="human" +
+  is_admin boolean fill =false + | The first user is the system admin.
+  password_hash text sys + | Argon2 hash. Never returned by the API.
+  default_project ref(projects) opt + | The project the user opens first.
+  created_at time sys +
+  created_by ref sys +
+
+node remote_agents remote_agent global hub:remote_agents | An external AI client that signs in like a user. Never changes code, builds or deploys.
+  username text req spec:name
+  profile ref opt | Signed, versioned public agent profile.
+  disabled boolean fill =false spec:status | Stored as a boolean: false is status active, true is status disabled.
+  last_seen_at time sys
+  rate_limit integer inh | Its hub chain, then the cluster. Requests per minute.
+  display_name text fill copy(username) +
+  kind enum(agent) fill ="agent" +
+  is_admin boolean fill =false +
+  created_at time sys +
+  created_by ref sys +
+
+node secrets secret global | A credential. Holds ciphertext only.
+  label text req
+  kind text req | llm key kinds (api_key, subscription_token), git_token, cloud and deploy keys. A10.2 lists llm_key, cloud_key, git_token, deploy_key; the stored names are the credential kinds of the settings layer.
+  ciphertext bytes sys | Never returned by the API.
+  expires_at time opt
+  nonce bytes sys +
+  fingerprint text sys + | Last characters, for recognition.
+  provider text sys +
+  scope text sys + | The layer it belongs to (user, org or project id).
+  project ref(projects) opt + | Set on a project-scoped secret.
+  created_at time sys +
+  created_by ref sys +
+
+node work_items work_item global hub:work_queue | One unit of queued work. Global so every orchestrator replica can claim across projects.
+  project ref(projects) req
+  title text fill computed | A10.2 says req; when left out it is the work's kind and target, saved (D-083).
+  state text fill ="queued" | queued, claimed, waiting_human, blocked, done, failed, cancelled or absorbed. A10.2 lists queued, claimed, negotiating, in_progress, in_review, accepted, rejected, withdrawn; the stages of the work itself are in proposal.state (D-083).
+  priority number fill =50 | Score from the decision model; static rules if none.
+  intent document opt | What the work declared it will change; also written as intends_changes edges. A10.2 types it as a list of node refs.
+  owner text sys spec:claimed_by | Set by the claim-and-lease protocol.
+  lease_expires time sys spec:lease_expires_at | Extended by heartbeat.
+  plan text opt | Held inside proposal today (D-058).
+  change_log text opt | Held inside proposal today (D-058).
+  review_findings list opt | Held inside proposal today (D-058).
+  test_results list opt | Held inside proposal today (D-058).
+  agent_type text req + | What runs it: an agent type or a container type.
+  kind text fill ="" + | Free label of the work (implement, fix_failure, plan_context, …).
+  target ref opt + | The node the work is about.
+  task any opt + | The original task (instructions, context references).
+  failing_tests list fill =[] +
+  depends_on list fill =[] + | Work items that must be done first.
+  requested_by text opt +
+  history list fill =[] + | Change-log history carried from earlier attempts.
+  retry_count integer fill =0 +
+  retry_of text opt +
+  release ref(releases) opt + | The open release the accepted changes go into (also the has_work_item edge).
+  combined_with list fill =[] +
+  proposal document opt + | The proposal the work carries: plan, candidate versions, change log, review findings, test results (D-058).
+  result any opt +
+  attempts integer sys +
+  claimed_at time sys +
+  done_at time sys +
+  done_with text sys +
+  failure text sys +
+  blocked_reason text sys +
+  cancelled_by text sys +
+  escalated_to text sys +
+  absorbed_into text sys +
+  negotiation text sys + | The agent_chats thread that negotiated an overlap.
+  updated_at time sys +
+  created_at time sys +
+  created_by ref sys +
+
+node audit_log audit_log global immutable hub:audit_logs | One audited action. Append-only.
+  actor ref sys
+  on_behalf_of ref sys | Set when a remote agent acts for a user or org.
+  project ref(projects) sys
+  action text sys
+  target ref sys
+  at time sys
+  actor_class text sys + | human, external_agent or containerized_agent.
+  token text sys + | The id of the token used (never the token).
+  status integer sys + | The HTTP status of the action.
+  detail document sys +
+
+# ------------------------------------------------------------------ intent and conversation
+
+node philosophy philosophy project | The project's philosophy document, one per project.
+  text text req
+  history list sys | Earlier texts.
+  title text opt +
+  revision integer sys +
+  raw_transcript text opt +
+  updated_at time sys +
+  updated_by ref sys +
+
+node requirements requirement project | A requirement. Content lives in its versions.
+  title text req
+  kind enum(business,technical,decision,performance) fill ="technical"
+  tags list<text> opt | Display grouping.
+  state text fill ="proposed" | proposed, accepted, rejected or retired.
+  statement text opt + | The current revision's statement (a read copy of the newest accepted version).
+  intent text opt +
+  constraints list opt +
+  examples list opt +
+  edge_cases list opt +
+  out_of_scope list opt +
+  rationale text opt + | Used when kind is decision.
+  alternatives list opt + | Used when kind is decision.
+  made_by text opt + | Used when kind is decision.
+  at_risk boolean sys +
+  revision integer sys +
+  covered_revision integer sys +
+  updated_at time sys +
+  updated_by ref sys +
+
+node requirement_versions requirement_version project immutable | One immutable revision of a requirement.
+  content document req spec:text | The revision's full anatomy (statement, intent, constraints, examples, …). A10.2 names it text.
+  rationale text opt ~ | Used when kind is decision; also why a proposed revision was proposed.
+  alternatives text opt | Used when kind is decision.
+  state text fill ="candidate" ~ | candidate, accepted or discarded (A10.2); a revision awaiting a human decision is proposed, then approved or rejected.
+  work_item ref sys
+  requirement ref(requirements) sys +
+  revision integer sys +
+  content_hash hash sys +
+  proposal document opt + ~ | Who proposed the revision and why, while it awaits a decision.
+  decided_at time sys + ~
+  decided_by ref sys + ~
+  note text opt + ~
+
+node use_cases use_case project | A user-testable scenario.
+  name text req spec:title
+  description text req spec:steps | The steps of the scenario.
+  state text fill ="draft" | draft, checking, live or retired.
+  check document sys + | The result of the last check that every linked test passed.
+  state_changed_at time sys +
+  state_changed_by ref sys +
+
+node agents agent project | An internal agent type for this project.
+  name text req | For example coder.
+  prompt text opt spec:start_prompt | The start-up prompt. When left out, the built-in prompt named by prompt_file is used.
+  permissions list req spec:allowed_actions | What the agent may do.
+  model text inh | Project, then organization, then user model settings (the agent_model setting).
+  prompt_file text opt + | The built-in prompt file.
+  builtin boolean fill =false +
+  description text opt +
+  tool_role text opt + | The tool set the agent gets (coder, reviewer, tester, orchestrator).
+  updated_at time sys +
+  updated_by ref sys +
+
+node agent_chats agent_chat project | A conversation thread between agents, or between a human and agents.
+  title text opt spec:topic
+  state text fill ="open" | open or resolved (A10.2); a negotiation ends decided, agreed or deadlocked.
+  kind text opt + | negotiation or chat.
+  items list opt + | The work items a negotiation is between.
+  overlap number sys +
+  threshold number sys +
+  shared_nodes list sys +
+  decision text sys + | The outcome of a negotiation.
+  survivor text sys +
+  architect text sys +
+  rounds integer sys +
+
+node agent_chat_msgs agent_chat_msg project immutable | One message in a thread. Immutable.
+  text text req
+  created_at time sys spec:at
+  by text opt + | Who wrote it (also the authored edge).
+  chat ref(agent_chats) opt + | Its thread (also the has_message edge).
+  data document opt +
+
+# ------------------------------------------------------------------ C4 and code (unversioned anchors)
+
+node contexts context project | A C4 context. Presentation and lifecycle only; content lives in versions.
+  title text req spec:name
+  description text opt
+  color color inh | Project, then global.
+  lifecycle text opt spec:state | planned, in_build, ready_for_test or live while it is being built; computed from its children when not stored. A10.2 lists active, retired.
+  name text opt + | The short name an agent planned it under.
+  technology text opt +
+  tags list opt +
+  attributes document opt +
+  interface any opt +
+  container_spec any opt +
+  planned_by text opt +
+  planned_parent text opt +
+  approval text opt + | Set while a proposed context awaits a human decision.
+  approval_rationale text opt +
+  requested_by text opt +
+  decided_at time sys +
+  decided_by ref sys +
+  note text opt +
+  updated_at time sys +
+
+node containers container project | A C4 container.
+  title text req spec:name
+  description text opt
+  color color inh | Parent context.
+  lifecycle text opt spec:state | As on a context.
+  language enum(rust,python) inh + | The default language of its components.
+  build_targets list<text> inh + | The platforms its components are built for (H-28).
+  name text opt +
+  technology text opt +
+  tags list opt +
+  attributes document opt +
+  interface any opt +
+  container_spec any opt +
+  planned_by text opt +
+  planned_parent text opt +
+  approval text opt +
+  approval_rationale text opt +
+  requested_by text opt +
+  decided_at time sys +
+  decided_by ref sys +
+  note text opt +
+  updated_at time sys +
+
+node components component project | A C4 component.
+  title text req spec:name
+  description text opt
+  color color inh | Parent container.
+  language enum(rust,python) inh | Parent container's default language.
+  build_targets list<text> inh | Parent container's targets. Empty for interpreted components. A10.2 types it as deploy target refs; the values are platform names (D-080).
+  lifecycle text opt spec:state | As on a context.
+  name text opt +
+  technology text opt +
+  tags list opt +
+  attributes document opt +
+  interface any opt +
+  container_spec any opt +
+  planned_by text opt +
+  planned_parent text opt +
+  approval text opt +
+  approval_rationale text opt +
+  requested_by text opt +
+  decided_at time sys +
+  decided_by ref sys +
+  note text opt +
+  updated_at time sys +
+
+node code code project | A function, class, trait or enum.
+  display_name text req spec:name
+  kind enum(function,class,trait,enum) req
+  language enum(rust,python) inh | Parent component.
+  public_name text opt | Render projection.
+  namespace text opt
+  lifecycle text opt spec:state | As on a context.
+  visibility enum(public,internal) fill ="public" +
+  tags list opt +
+  description text opt +
+  work_item ref sys + | The work item that added the node.
+
+node tests test project | An unversioned test.
+  display_name text req spec:name
+  level enum(unit,component,container,context,use_case) opt | A10.2 says req. Not stored today: the level is where the test hangs (tested_with, contains) (D-083).
+  lifecycle text opt spec:state
+  kind enum(test) fill ="test" +
+  language enum(rust,python,shell) inh +
+  visibility enum(public,internal) fill ="public" +
+  tags list opt +
+  description text opt +
+  work_item ref sys +
+
+# ------------------------------------------------------------------ documentation
+
+node docs doc project | A document: user documentation for a node, a release or the whole project. Content lives in its versions.
+  kind enum(readme,node_doc,release_doc) req | readme for the project, release_doc for a release, node_doc otherwise.
+  title text fill late | Copied from the thing it documents.
+  state enum(active,retired) fill ="active"
+
+node doc_versions doc_version project immutable | One immutable revision of a document.
+  body markdown req | Brief by default.
+  written_against ref sys | The exact version of the documented node it was written from.
+  written_by ref sys | The documentation agent, a coding agent, or a human.
+  content_hash hash sys | Key.
+
+# ------------------------------------------------------------------ versions and releases
+
+node releases release project | A release of a project: a manifest of exact node versions.
+  name text opt | A human name.
+  major integer fill computed | Previous release's major.
+  minor integer fill computed | Previous release's minor.
+  patch integer fill computed | Previous release's patch plus one.
+  prerelease text opt | Such as beta.1. Orders before the plain number.
+  build_metadata text opt | Such as win. Ignored when ordering.
+  label text sys | Computed: major.minor.patch, plus prerelease and build metadata.
+  root_hash hash sys | Merkle-style hash of everything in the release.
+  state enum(open,frozen) fill ="open" | An open release whose tests have not all passed is the candidate release.
+  frozen_at time sys | Set on the first deployment beyond the lowest environment.
+  frozen_by text sys +
+  frozen_reason text sys +
+  number integer sys + | Creation sequence; the key is r<number>.
+  tree_rev integer sys + | The compare-and-set revision of the tree.
+  based_on ref(releases) sys + | The release it started from (also the based_on edge).
+  hotfix_of ref(releases) sys +
+  updated_at time sys +
+  updated_by ref sys +
+
+node context_versions context_version project immutable | An immutable context version: its definition plus the exact child versions it holds.
+  definition document req
+  content_hash hash sys | Hash of the definition.
+  tree_hash hash sys | Also covers the sorted ids of the children.
+  work_item ref sys
+  node ref(contexts) sys + | The node it is a version of.
+  children list sys + | The ids of its child versions (also contains edges).
+
+node container_versions container_version project immutable | An immutable container version.
+  definition document req
+  content_hash hash sys | Hash of the definition.
+  tree_hash hash sys | Also covers the sorted ids of the children.
+  work_item ref sys
+  node ref(containers) sys +
+  children list sys +
+
+node component_versions component_version project immutable | An immutable component version.
+  definition document req
+  content_hash hash sys | Hash of the definition.
+  tree_hash hash sys | Also covers the sorted ids of the children.
+  work_item ref sys
+  node ref(components) sys +
+  children list sys +
+
+node code_versions code_version project immutable | An immutable code version.
+  signature text req
+  body text req
+  attributes document opt
+  content_hash hash sys | Key. Hash of canonical content.
+  work_item ref sys
+  kind text sys +
+  language text sys +
+  node ref(code) sys +
+
+node test_versions test_version project immutable | An immutable test version.
+  body text req
+  content_hash hash sys | Key.
+  work_item ref sys
+  signature text opt +
+  attributes document opt +
+  kind text sys +
+  language text sys +
+  node ref(tests) sys +
+
+# ------------------------------------------------------------------ build, test and deploy
+
+node builds build project immutable | A build artifact, keyed by closure hash. Bytes live in object storage.
+  closure_hash hash sys | Key.
+  platform text opt | Set when the component has build targets, such as macos, linux, windows.
+  storage_key text sys spec:object_ref
+  size_bytes integer sys
+  built_at time sys +
+  status text sys +
+  path text sys + | Where the artifact is in the local build cache.
+  target text sys + | The kind of artifact (rust-lib, rust-test, python-pkg, …).
+  duration_ms integer sys +
+  tests integer sys +
+  toolchain text sys +
+
+node test_logs test_log project immutable | One test execution or ad-hoc run, and its result.
+  kind enum(test,run) req
+  platform text opt | The operating system the test ran on. Required when the component has build targets.
+  status text sys | pass, fail or error (A10.2 lists passed, failed, error).
+  output text sys
+  duration_ms number sys
+  ran_at time sys
+  closure_hash hash sys +
+  test ref sys +
+  test_name text sys +
+  test_version ref sys +
+  work_item ref sys +
+  formal boolean sys +
+  run_by text sys +
+  scope text sys +
+  bundle text sys +
+  release any sys +
+  symbol text sys +
+  display_name text sys +
+  version text sys +
+  args any sys +
+  result any sys +
+  ok boolean sys +
+  stdout text sys +
+  stderr text sys +
+  exit_code integer sys +
+  timed_out boolean sys +
+  cache_hit boolean sys +
+  build_ms number sys +
+  exec_ms number sys +
+  environment text sys +
+
+node container_images container_image project | An image used to test, build or deploy.
+  name text req | For example test_rust.
+  image text req
+  purpose enum(test,build,deploy) req
+  description text opt +
+  layers list opt +
+  requires list opt +
+  source text opt + | default or custom.
+  updated_at time sys +
+  updated_by ref sys +
+
+node schedules schedule project | A recurring job: test cadence, backup, Git export.
+  action text req spec:kind | test_run, backup or git_export (A10.2 lists test, backup, git_export, sweep).
+  interval_secs integer req spec:every_minutes | Stored in seconds. Git export: a multiple of 15 minutes, minimum 15.
+  enabled boolean fill =true
+  target ref opt + | What it acts on (also the targets edge).
+  level text opt + | project, context, container, component, code or backup.
+  always boolean opt + | Runs even when nothing changed.
+  task any opt +
+  source text opt + | default or the setting it came from.
+  next_due time sys +
+  last_run time sys +
+  last_work_item text sys +
+  runs integer sys +
+  owner text sys + | The scheduler replica holding the lease.
+  lease_expires time sys +
+  disabled_reason text sys +
+  updated_at time sys +
+
+node environments environment project | A stage of the promotion ladder.
+  name text req | dev, test, qa, preprod, prod.
+  order integer req spec:rank | Order in the ladder.
+  requires_human_approval boolean fill =false spec:requires_approval | false, except the step into prod.
+  max_releases integer opt + | How many releases may run in it at once; 1 for pre-prod and prod (hard rule 5).
+  config document opt +
+
+node deploy_targets deploy_target project | A logical place code runs.
+  name text req | For example aws.
+  platform text opt | Operating system, when the target is a platform.
+  description text opt +
+
+node deployers deployer project | The setup for one deploy target in one environment.
+  namespace text req spec:endpoint | Where it deploys to: in the pilot, a Kubernetes namespace.
+  image ref req via:runs
+  secret ref opt via:secures
+  name text opt +
+  environment text opt + | Its environment (also the has_deployer edge).
+  target text opt + | Its deploy target (also the has_deployer edge).
+  kind text opt + | k8s_namespace in the pilot.
+
+node deployments deployment project | One deployment of a release into an environment. Retryable.
+  state text fill ="pending" | pending, awaiting_approval, running, succeeded or failed.
+  attempts integer fill =0
+  approved_by ref opt
+  approved_at time opt
+  name text opt +
+  environment text opt + | Its environment (also the has_deployment edge).
+  release ref opt + | Its release (also the has_deployment edge).
+  release_label text opt +
+  targets list opt +
+  gate document opt + | The promotion gate's result.
+  ordered boolean opt +
+  reason text opt +
+  requested_by text opt +
+  started_at time sys +
+  finished_at time sys +
+  finished_by text sys +
+  superseded_at time sys +
+  superseded_by text sys +
+  rolled_back boolean sys +
+  updated_at time sys +
+
+node deploy_logs deploy_log project immutable | One step or attempt of a deployment. Immutable.
+  step text sys
+  status text sys
+  detail document sys spec:output
+  at time sys
+  attempt integer sys +
+  deployment ref sys +
+
+# ------------------------------------------------------------------ system collections (outside the graph)
+
+node settings setting system | A layered setting (application, user or org, project).
+node sessions session system | A signed-in browser session.
+node tokens token system | A personal or internal access token, stored as a hash.
+node oauth_clients oauth_client system | A registered OAuth client of the remote MCP endpoint.
+node oauth_codes oauth_code system | A one-time OAuth authorization code.
+node usage usage_record system | Token metering for one model call.
+node notifications notification system | A notice for the people of a project.
+node schedule_triggers schedule_trigger system | An event-driven schedule firing.
+node import_staging import_unit system | A Git import's parsed unit while the import agent maps it.
+node ontology_node_types ontology_node_type system | A node type of this ontology (N-1).
+node ontology_edge_types ontology_edge_type system | An edge type of this ontology (N-1).
+
+# ------------------------------------------------------------------ edges: hubs
+
+edge has_hub global 1:M | The top hub of each kind hangs from the cluster. A hub may have child hubs of the same kind, for organization.
+  pair meta -> hubs
+  pair hubs -> hubs
+
+edge has_member global 1:M | The singular node belongs to this hub. A singular node belongs to exactly one hub of its kind.
+  pair hubs -> orgs,users,remote_agents,projects,work_items,audit_log
+
+# ------------------------------------------------------------------ edges: identity and access
+
+edge works_with global M:M | The user belongs to the org.
+  pair users -> orgs
+  role enum(member,admin) req
+
+edge acts_for global M:M | The remote agent works on behalf of the user or org.
+  pair remote_agents -> users,orgs
+
+edge has_access global M:M | Access, separate from ownership.
+  pair users,orgs -> projects
+  permission enum(read,write,admin) req
+  granted_at time sys +
+  granted_by ref sys +
+
+edge secures global 1:M | The secret is that holder's credential.
+  pair secrets -> orgs,users,projects,remote_agents,deployers
+
+# ------------------------------------------------------------------ edges: project structure
+
+edge owns project 1:M | Top-level membership.
+  pair projects -> philosophy,requirements,use_cases,agents,agent_chats,container_images,schedules,environments,deploy_targets,docs
+
+edge contains project 1:M | The unversioned C4 hierarchy (the parent path inherited properties follow) and the version tree, written once when a version is created. A level may be skipped: code or a component may hang directly from a context (D-083).
+  pair projects -> contexts
+  pair contexts -> containers,components,code,tests
+  pair containers -> components,code,tests
+  pair components -> code,tests
+  pair releases -> context_versions
+  pair context_versions -> container_versions,component_versions,code_versions,test_versions
+  pair container_versions -> component_versions,code_versions,test_versions
+  pair component_versions -> code_versions,test_versions
+
+edge has_version project 1:M | A node's versions.
+  pair contexts -> context_versions
+  pair containers -> container_versions
+  pair components -> component_versions
+  pair code -> code_versions
+  pair tests -> test_versions
+  pair requirements -> requirement_versions
+  pair docs -> doc_versions
+  state enum(candidate,accepted,discarded) req
+  work_item ref sys
+  seq integer sys + | Order of a node's versions.
+  accepted_at time sys +
+  accepted_into ref sys + | The release the version was accepted into.
+  discarded_at time sys +
+
+edge has_release project 1:M | A project's releases.
+  pair projects -> releases
+
+edge based_on project M:1 | A release started from another: the next one, or a hotfix of a frozen one.
+  pair releases -> releases
+
+# ------------------------------------------------------------------ edges: code relationships
+
+edge calls project M:M | A call. From a test: the code the test calls.
+  pair code,tests -> code
+  pinned_version text opt
+  inferred boolean opt + | Found by reading the body, not declared.
+
+edge depends_on project M:M | Types, traits and other non-call dependencies.
+  pair code,tests -> code
+  pinned_version text opt
+  inferred boolean opt + | Found by reading the body, not declared.
+
+edge member_of project M:1 | A method belongs to its class.
+  pair code -> code
+
+edge binds_to project M:1 | A wrapper binds a symbol in another language.
+  pair code -> code
+
+edge tested_with project M:M | The node is exercised by the test.
+  pair code,components,containers,contexts -> tests
+
+# ------------------------------------------------------------------ edges: intent
+
+edge applies_to project M:M | The requirement is attached at that level and inherited by everything below.
+  pair requirements -> projects,contexts,containers,components,code
+
+edge verified_by project M:M | The test proves the requirement or use case.
+  pair requirements,use_cases -> tests
+
+edge relates_to project M:M | Requirements a use case exercises.
+  pair use_cases -> requirements
+
+edge interacts_with project M:M + | A design-level relationship a human draws on the Design graph (D-065).
+  pair contexts,containers,components,code -> contexts,containers,components,code
+  label text opt +
+
+edge exercises project M:M + | The design nodes a use case walks through (D-065).
+  pair use_cases -> contexts,containers,components,code
+
+# ------------------------------------------------------------------ edges: documentation
+
+edge documents project M:1 | The document describes that node. A node has at most one active document.
+  pair docs -> projects,releases,contexts,containers,components,code
+
+edge summarizes project M:M | A parent document is built from its children's documents, not from rereading code.
+  pair docs -> docs
+
+# ------------------------------------------------------------------ edges: agents, conversation and work
+
+edge has_message project 1:M | Thread membership.
+  pair agent_chats -> agent_chat_msgs
+
+edge authored project 1:M | Who wrote the message.
+  pair agents,users,remote_agents -> agent_chat_msgs
+
+edge refers_to project M:M | A context pointer the author chose: any project node, the project or a work item.
+  pair agent_chat_msgs -> projects,work_items,philosophy,requirements,requirement_versions,use_cases,agents,agent_chats,agent_chat_msgs,contexts,containers,components,code,tests,docs,doc_versions,releases,context_versions,container_versions,component_versions,code_versions,test_versions,builds,test_logs,container_images,schedules,environments,deploy_targets,deployers,deployments,deploy_logs
+
+edge has_work_item project 1:M | The open release the work's accepted changes go into.
+  pair releases -> work_items
+
+edge intends_changes project M:M | Declared intent. Overlap and negotiation are computed from these. Project-level work names the project, the philosophy or a requirement (D-083).
+  pair work_items -> contexts,containers,components,code,tests,projects,philosophy,requirements
+
+edge targets project M:1 | What the schedule acts on.
+  pair schedules -> projects,contexts,containers,components,code,tests
+
+# ------------------------------------------------------------------ edges: build, test and deploy
+
+edge build_of project M:M | The versions a build was made from.
+  pair builds -> code_versions,component_versions,container_versions,test_versions
+
+edge built_for project M:1 | The target the build is for.
+  pair builds -> deploy_targets
+
+edge logs_to project 1:M | Where results are written. An ad-hoc run logs from the code version it ran.
+  pair test_versions,builds,code_versions -> test_logs
+  pair deployments -> deploy_logs
+
+edge deployed_to project M:1 | Versions that name their target. Others use the project's default.
+  pair context_versions,container_versions,component_versions,code_versions -> deploy_targets
+
+edge has_deployment project 1:M | Which release, and which environment.
+  pair releases,environments -> deployments
+
+edge uses project M:M | The deployers that carried the deployment out.
+  pair deployments -> deployers
+
+edge has_deployer project 1:M | A deployer is exactly one environment and target pair.
+  pair environments,deploy_targets -> deployers
+
+edge runs project M:1 | The image that performs the deploy.
+  pair deployers -> container_images

@@ -40,7 +40,7 @@ async fn competing_claimers_caps_leases_retries() {
     .await
     .unwrap();
     for i in 0..12 {
-        s.enqueue(&item(&p, "coding", &format!("symbols/s{i}")))
+        s.enqueue(&item(&p, "coding", &format!("code/s{i}")))
             .await
             .unwrap();
     }
@@ -110,10 +110,7 @@ async fn competing_claimers_caps_leases_retries() {
     );
 
     // a dead worker's lease expires and the item becomes claimable again
-    let w = s
-        .enqueue(&item(&p, "coding", "symbols/lease"))
-        .await
-        .unwrap();
+    let w = s.enqueue(&item(&p, "coding", "code/lease")).await.unwrap();
     let k = w["_key"].as_str().unwrap().to_string();
     let c = s
         .claim_next("dead", &["coding".into()], 1)
@@ -172,10 +169,7 @@ async fn competing_claimers_caps_leases_retries() {
     s.set_setting(&a, &format!("project:{p}"), "retry_limit", Some(json!(3)))
         .await
         .unwrap();
-    let mut cur = s
-        .enqueue(&item(&p, "coding", "symbols/hard"))
-        .await
-        .unwrap();
+    let mut cur = s.enqueue(&item(&p, "coding", "code/hard")).await.unwrap();
     for attempt in 1..=3 {
         let c = loop {
             let c = s
@@ -226,7 +220,7 @@ async fn competing_claimers_caps_leases_retries() {
         .await
         .unwrap();
     assert!(s.project_at_budget(&p).await.unwrap());
-    s.enqueue(&item(&p, "coding", "symbols/after-budget"))
+    s.enqueue(&item(&p, "coding", "code/after-budget"))
         .await
         .unwrap();
     assert!(s
@@ -311,7 +305,7 @@ async fn schedules_triggers_and_intents() {
     .await
     .unwrap();
     let nodes =
-        |r: std::ops::Range<i32>| -> Vec<String> { r.map(|i| format!("symbols/n{i}")).collect() };
+        |r: std::ops::Range<i32>| -> Vec<String> { r.map(|i| format!("code/n{i}")).collect() };
     let w1 = s
         .enqueue(&item(&p, "coding", "components/a"))
         .await
@@ -357,7 +351,7 @@ async fn schedules_triggers_and_intents() {
     let d3 = s
         .register_intent(
             &k(&w3),
-            &["symbols/n0".to_string(), "symbols/x1".into()],
+            &["code/n0".to_string(), "code/x1".into()],
             "touch n0",
             false,
         )
@@ -374,7 +368,7 @@ async fn schedules_triggers_and_intents() {
     let d4 = s
         .register_intent(
             &k(&w4),
-            &["symbols/n1".to_string()],
+            &["code/n1".to_string()],
             "change n1 signature",
             true,
         )

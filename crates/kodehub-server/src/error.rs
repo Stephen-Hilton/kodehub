@@ -20,6 +20,13 @@ impl ApiError {
             message: m.into(),
         }
     }
+    pub fn forbidden(m: impl Into<String>) -> Self {
+        ApiError {
+            status: StatusCode::FORBIDDEN,
+            kind: "forbidden",
+            message: m.into(),
+        }
+    }
     pub fn not_found(m: impl Into<String>) -> Self {
         ApiError {
             status: StatusCode::NOT_FOUND,
@@ -63,6 +70,8 @@ impl From<StoreError> for ApiError {
             StoreError::Invalid(_) | StoreError::Seed(_) | StoreError::Graph(_) => {
                 (StatusCode::BAD_REQUEST, "invalid")
             }
+            // the collection's schema refused the document (ontology, N-2)
+            StoreError::Arango { num: 1620, .. } => (StatusCode::BAD_REQUEST, "invalid"),
             StoreError::Immutable(_) => (StatusCode::CONFLICT, "immutable"),
             StoreError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             StoreError::Invariant(_) => (StatusCode::CONFLICT, "invariant"),

@@ -3,6 +3,7 @@
 //! `bootstrap` creates a project's starting data. All idempotent.
 
 use kodehub_core::model::{DOCUMENT_COLLECTIONS, EDGE_COLLECTIONS};
+use kodehub_core::ontology::Scope;
 use reqwest::Method;
 use serde_json::json;
 
@@ -127,6 +128,14 @@ pub async fn bootstrap_registry(db: &Arango) -> Result<()> {
         create_collection(db, c, true).await?;
     }
     create_collection(db, crate::credentials::SECURES, true).await?;
+    // everything else the ontology names (hubs and their edges, the stored ontology itself)
+    let o = kodehub_core::ontology::ontology();
+    for t in o.nodes.iter().filter(|t| t.scope != Scope::Project) {
+        create_collection(db, &t.collection, false).await?;
+    }
+    for e in o.edges.iter().filter(|e| e.scope == Scope::Global) {
+        create_collection(db, &e.name, true).await?;
+    }
     for (coll, fields, unique, sparse) in GLOBAL_INDEXES {
         let body =
             json!({"type": "persistent", "fields": fields, "unique": unique, "sparse": sparse});
@@ -142,6 +151,162 @@ pub async fn bootstrap_registry(db: &Arango) -> Result<()> {
         tracing::info!(%done, "migrated releases");
     }
     bootstrap_project_collections(db).await?;
+    sync_ontology(db).await?;
+    crate::hubs::bootstrap_hubs(db).await?;
+    Ok(())
+}
+
+/// A hash of everything the database takes from the ontology: the stored documents and the
+/// collection schemas. While it is unchanged, `sync_ontology` has nothing to do.
+fn ontology_hash() -> String {
+    let o = kodehub_core::ontology::ontology();
+    let mut h = blake3::Hasher::new();
+    h.update(o.to_json().to_string().as_bytes());
+    for t in &o.nodes {
+        if let Some(s) = o.collection_schema(&t.collection) {
+            h.update(s.to_string().as_bytes());
+        }
+    }
+    for e in &o.edges {
+        if let Some(s) = o.collection_schema(&e.name) {
+            h.update(s.to_string().as_bytes());
+        }
+    }
+    h.finalize().to_hex()[..32].to_string()
+}
+
+/// Make the database enforce and hold the ontology (N-1, N-2): every graph collection gets its
+/// schema, the cluster-wide edges get their named graph, and the ontology itself is written to
+/// `ontology_node_types` / `ontology_edge_types`. Idempotent, and a no-op when nothing changed.
+pub async fn sync_ontology(db: &Arango) -> Result<()> {
+    let o = kodehub_core::ontology::ontology();
+    let hash = ontology_hash();
+    let have = match db
+        .db_raw(
+            Method::GET,
+            &format!("/_api/document/{META}/ontology"),
+            None,
+        )
+        .await
+    {
+        Ok(v) => v["hash"].as_str().map(str::to_string),
+        Err(StoreError::Arango { num: 1202, .. }) => None,
+        Err(e) => return Err(e),
+    };
+    if have.as_deref() == Some(hash.as_str()) {
+        return Ok(());
+    }
+    let names = o
+        .nodes
+        .iter()
+        .map(|t| t.collection.as_str())
+        .chain(o.edges.iter().map(|e| e.name.as_str()));
+    for name in names {
+        let schema = o.collection_schema(name).unwrap_or(serde_json::Value::Null);
+        db.db_raw(
+            Method::PUT,
+            &format!("/_api/collection/{name}/properties"),
+            Some(&json!({"schema": schema})),
+        )
+        .await?;
+    }
+    let defs: Vec<_> = o
+        .edge_definitions(Scope::Global)
+        .into_iter()
+        .map(|(e, from, to)| json!({"collection": e, "from": from, "to": to}))
+        .collect();
+    ensure_graph(db, kodehub_core::ontology::GLOBAL_GRAPH, &defs).await?;
+    for (coll, docs) in [
+        (
+            kodehub_core::ontology::NODE_TYPES_COLLECTION,
+            o.node_type_documents(),
+        ),
+        (
+            kodehub_core::ontology::EDGE_TYPES_COLLECTION,
+            o.edge_type_documents(),
+        ),
+    ] {
+        let keys: Vec<&str> = docs.iter().filter_map(|d| d["_key"].as_str()).collect();
+        db.aql_raw(
+            "FOR d IN @@c FILTER d._key NOT IN @keys REMOVE d IN @@c",
+            json!({"@c": coll, "keys": keys}),
+        )
+        .await?;
+        db.db_raw(
+            Method::POST,
+            &format!("/_api/document/{coll}?overwriteMode=replace"),
+            Some(&serde_json::Value::Array(docs)),
+        )
+        .await?;
+    }
+    db.db_raw(
+        Method::POST,
+        &format!("/_api/document/{META}?overwriteMode=replace"),
+        Some(&json!({"_key": "ontology", "hash": hash})),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Create a named graph, or bring an existing one's edge definitions up to date.
+async fn ensure_graph(db: &Arango, name: &str, defs: &[serde_json::Value]) -> Result<()> {
+    match db
+        .db_raw(
+            Method::POST,
+            "/_api/gharial",
+            Some(&json!({"name": name, "edgeDefinitions": defs})),
+        )
+        .await
+    {
+        Ok(_) => {}
+        // the graph exists: add edge definitions introduced since it was created
+        Err(StoreError::Arango { num: 1925, .. }) => {
+            let g = db
+                .db_raw(Method::GET, &format!("/_api/gharial/{name}"), None)
+                .await?;
+            let have = g["graph"]["edgeDefinitions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let sorted = |v: &serde_json::Value| -> Vec<String> {
+                let mut s: Vec<String> = v
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                s.sort();
+                s
+            };
+            for d in defs {
+                match have.iter().find(|h| h["collection"] == d["collection"]) {
+                    None => {
+                        db.db_raw(Method::POST, &format!("/_api/gharial/{name}/edge"), Some(d))
+                            .await?;
+                    }
+                    // … and replace those whose endpoints changed
+                    Some(h)
+                        if sorted(&h["from"]) != sorted(&d["from"])
+                            || sorted(&h["to"]) != sorted(&d["to"]) =>
+                    {
+                        db.db_raw(
+                            Method::PUT,
+                            &format!(
+                                "/_api/gharial/{name}/edge/{}",
+                                d["collection"].as_str().unwrap_or_default()
+                            ),
+                            Some(d),
+                        )
+                        .await?;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -194,68 +359,7 @@ pub async fn bootstrap_project_collections(db: &Arango) -> Result<()> {
         .into_iter()
         .map(|(e, from, to)| json!({"collection": e, "from": from, "to": to}))
         .collect();
-    match db
-        .db_raw(
-            Method::POST,
-            "/_api/gharial",
-            Some(&json!({"name": GRAPH_NAME, "edgeDefinitions": defs})),
-        )
-        .await
-    {
-        Ok(_) => {}
-        // the graph exists: add edge definitions introduced since it was created
-        Err(StoreError::Arango { num: 1925, .. }) => {
-            let g = db
-                .db_raw(Method::GET, &format!("/_api/gharial/{GRAPH_NAME}"), None)
-                .await?;
-            let have = g["graph"]["edgeDefinitions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let sorted = |v: &serde_json::Value| -> Vec<String> {
-                let mut s: Vec<String> = v
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                s.sort();
-                s
-            };
-            for d in &defs {
-                match have.iter().find(|h| h["collection"] == d["collection"]) {
-                    None => {
-                        db.db_raw(
-                            Method::POST,
-                            &format!("/_api/gharial/{GRAPH_NAME}/edge"),
-                            Some(d),
-                        )
-                        .await?;
-                    }
-                    // … and replace those whose endpoints changed
-                    Some(h)
-                        if sorted(&h["from"]) != sorted(&d["from"])
-                            || sorted(&h["to"]) != sorted(&d["to"]) =>
-                    {
-                        db.db_raw(
-                            Method::PUT,
-                            &format!(
-                                "/_api/gharial/{GRAPH_NAME}/edge/{}",
-                                d["collection"].as_str().unwrap_or_default()
-                            ),
-                            Some(d),
-                        )
-                        .await?;
-                    }
-                    Some(_) => {}
-                }
-            }
-        }
-        Err(e) => return Err(e),
-    }
-    Ok(())
+    ensure_graph(db, GRAPH_NAME, &defs).await
 }
 
 /// Remove every document of a project from the project-scoped collections.

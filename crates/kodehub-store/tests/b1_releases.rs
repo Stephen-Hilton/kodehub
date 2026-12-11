@@ -1137,7 +1137,7 @@ async fn a_database_from_the_previous_build_is_migrated() {
     let insert = |coll: &'static str, doc: Value| {
         let db = &db;
         async move {
-            db.db_raw(Method::POST, &format!("/_api/document/{coll}"), Some(&doc))
+            db.db_raw_unchecked(Method::POST, &format!("/_api/document/{coll}"), Some(&doc))
                 .await
                 .unwrap_or_else(|e| panic!("{coll}: {e:?}"));
         }
@@ -1156,7 +1156,7 @@ async fn a_database_from_the_previous_build_is_migrated() {
                                "created_at": "2026-11-01T00:00:00.000Z", "current_version": r2}),
     )
     .await;
-    db.db_raw(Method::POST, &format!("/_api/document/{old}"), Some(&json!([
+    db.db_raw_unchecked(Method::POST, &format!("/_api/document/{old}"), Some(&json!([
         {"_key": "p1.r1", "project": "p1", "name": "r1", "number": 1, "state": "frozen",
          "based_on": null, "tree_rev": 1, "frozen_at": "2026-11-02T00:00:00.000Z",
          "created_at": "2026-11-01T00:00:00.000Z", "created_by": "kodehub"},

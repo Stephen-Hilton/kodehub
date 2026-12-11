@@ -4,6 +4,161 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-086 Hubs are nodes again (D-056 reversed), kept apart from project walks
+- **Context:** D-056 made each collection its own hub: "all users" was a query on `users` and no
+  hub documents or membership edges existed. Build spec A10.4 (N-14 to N-19, N-22) asks for hub
+  nodes: six top hubs hanging from the cluster, every singular node in exactly one hub, child
+  hubs, hub defaults, a maintained `member_count`, and no walking of the work queue's or the
+  audit log's members. `docs/ontology.md` said the opposite.
+- **Decision:** The spec wins and D-056 is reversed.
+  - `hubs` is a collection. A top hub's key is its kind (`hubs/users`); a child hub's key is
+    `<kind>.<slug>` (`hubs/users.sales`). `has_hub` joins `meta/cluster` to the six top hubs and
+    a hub to its child hubs. The cluster node is the existing `meta/cluster` document.
+  - `has_member` joins a hub to each member. The edge's key is `<collection>.<member key>`, so
+    the database itself cannot hold a second membership for one node.
+  - A member is inserted, joined to its hub and counted in one AQL statement
+    (`Store::insert_member`); a write conflict on the hub document is retried. `member_count`
+    is that counter; nothing counts edges.
+  - A database from an earlier build gets its existing orgs, users, remote agents, projects,
+    work items and audit entries joined to their top hubs once, at start-up.
+  - What D-056 protected is kept by other means. The hub edges are in their own named graph,
+    `kodehub_global`; the project graph `kodehub` does not contain them, so a walk of a project
+    cannot reach a hub. `Store::traverse` and `GET /api/hubs/{key}/members` refuse the
+    `work_queue` and `audit_logs` hubs. Work items are listed by an indexed query on
+    `work_items` (the test reads the query plan).
+  - Only the system admin creates hubs, changes their defaults and moves members.
+  - The six pairs are stored as the spec names them: hub kinds `orgs`, `users`,
+    `remote_agents`, `projects`, `work_queue`, `audit_logs`; member types `org`, `user`,
+    `remote_agent`, `project`, `work_item`, `audit_log`. The member collections keep their
+    names (`work_items`, `audit_log`): N-22 says collection names do not change.
+- **Consequence:** Every work item and audit entry now costs one extra edge and one counter
+  update. Under heavy concurrent enqueueing the counter update is a point of contention on one
+  document (retried up to 40 times); if that shows up at scale, the counter can be moved to
+  periodic reconciliation. There is no UI to manage hubs yet beyond the read-only ontology view;
+  the API is there.
+
+## D-085 How the ontology is stored and enforced
+- **Context:** N-1 and N-2 ask for the ontology to be stored in the graph, readable through the
+  API and MCP, and enforced on every write by the API and by ArangoDB schema validation, all
+  from one definition. The plan left open whether properties are embedded or separate nodes.
+- **Decision:**
+  - **One definition:** `crates/kodehub-core/src/ontology.def`, a small text format parsed once
+    (`kodehub_core::ontology`). The stored documents, the collection schemas, the write check,
+    the API and MCP output, the named-graph definitions and the reference part of
+    `docs/ontology.md` are all produced from it. `model.rs` no longer has its own edge
+    definitions.
+  - **Stored:** one document per node type in `ontology_node_types` (key: the singular type
+    name) and one per edge type in `ontology_edge_types` (key: the edge name). **Properties are
+    embedded** in the type's document. They are never read on their own, and one document per
+    type keeps "the ontology of a `user`" one read. The documents are rewritten at start-up
+    only when the definition's hash changed (`meta/ontology`).
+  - **Write check in the store:** every insert, replace and patch goes through
+    `Arango::prepare` / `patch` / `db_raw`, which now apply the ontology: unknown collection,
+    unknown property, wrong type, missing `req`, disallowed edge pair, update of an immutable
+    node. There is no switch that turns it off. `db_raw_unchecked` exists for migrations and
+    for the one test that builds a database the way an earlier build left it.
+  - **ArangoDB schemas:** every validated collection gets a JSON Schema
+    (`additionalProperties: false`, required properties, types). Level `moderate`: all new
+    documents and changes to valid documents are checked, while a document an earlier build
+    wrote that does not pass can still be read and repaired. `strict` would make the live
+    database's older documents unwritable until each was migrated.
+  - **Nulls:** a null is never stored. Inserts drop null properties; patches run with
+    `keepNull=false`, so a null in a patch removes the property. Removing a `req` or `fill`
+    property is refused.
+  - **`created_at` / `created_by`:** stamped by the store on every node and edge that has them.
+    `created_by` is the authenticated caller (`users/<name>`, set per request by the auth
+    layer), or `system` for work the hub does itself.
+  - **`sys` properties:** the generic write routes (`/api/nodes`, `/api/edges`) refuse a body
+    that names one. The dedicated routes never copied client fields into them.
+  - **Immutable types** refuse every update. `requirement_versions` is the one exception: the
+    decision about a candidate (`state`, `decided_at`, `decided_by`, `note`, `proposal`,
+    `rationale`) is recorded on the version after it is created. Those properties are marked as
+    lifecycle properties in the definition and only they may be patched.
+  - **System collections** (`settings`, `sessions`, `tokens`, `oauth_clients`, `oauth_codes`,
+    `usage`, `notifications`, `schedule_triggers`, `import_staging`, and the two ontology
+    collections) are listed as system types so that no collection is undescribed. They are not
+    validated: they are plumbing outside the graph. `meta` holds the cluster node and
+    bookkeeping documents, so it has no database schema; the store checks `meta/cluster`.
+  - **Generic reads:** while adding the type label to node reads, the generic read routes
+    (`/api/node`, `/api/nodes/{collection}`, `/api/query`, `/api/traverse`) turned out to accept
+    any collection name, including `users` (password hashes), `tokens`, `sessions` and
+    `secrets` (ciphertext), for any authenticated caller. They now read project types, the
+    request's own project node and its own work items only; other known collections are
+    refused with 403 and unknown ones with 400. A test covers it.
+- **Consequence:** Adding a property or a type is one line in `ontology.def`; writing a
+  property the definition lacks fails immediately, in tests and in production. The hub does a
+  little more work per write (one in-memory check). `interacts_with` and `exercises` (D-065)
+  stay as edge types marked "not in A10.2".
+
+## D-084 What ArangoDB itself can refuse about edge endpoints
+- **Context:** Plan step S2, criterion 2, asks that an edge with a disallowed endpoint pair is
+  rejected "directly against ArangoDB ... by collection schema validation or the named graph".
+  Probing ArangoDB 3.12 showed two limits. A collection schema does not validate `_from` and
+  `_to`. The named-graph (gharial) API refuses an edge only when an endpoint's collection is
+  not part of the graph at all (error 1947); it does not check the edge against its own edge
+  definition. So `has_version` from a code version to a code node is accepted by the graph API
+  even though the definition says `code` to `code_versions`. A plain document insert into an
+  edge collection checks nothing about the ends.
+- **Decision:** The exact pair check is in the store (`Ontology::prepare_insert`,
+  `Store::insert_edge`), which every API and MCP write passes; the API is the only way to
+  write the graph (CLAUDE.md). Both named graphs (`kodehub`, `kodehub_global`) are generated
+  from the ontology, so through the graph API ArangoDB refuses edges that leave the graph, for
+  example any project edge from or to a hub. The tests state exactly this: the store test
+  checks exact pairs; the direct test checks unknown collection (1203), schema violations
+  (1620) and out-of-graph endpoints (1947).
+- **Consequence:** Criterion 2 is met in full through the API and in part directly: a client
+  with database credentials that bypasses the hub can store an edge between two collections of
+  the same graph that the edge type does not allow. **Proposed fix if that matters:** a
+  computed value or a persistent index cannot express it either; the remaining options are
+  one edge collection per pair (a large change to every query) or withholding database
+  credentials from everything but the hub, which is already the rule.
+
+## D-083 The ontology describes what is stored; A10.2 names are kept as `spec_name`
+- **Context:** Build spec A10.2 lists every node and edge with its properties. The running
+  system stores many of those under other names, chosen in earlier steps and used by every
+  query, route, agent prompt, the UI and the seed: a user's `username` (A10.2: `name`) and
+  `disabled` (`status`); `title` on contexts, containers, components and use cases (`name`);
+  `display_name` on code; `order` on environments (`rank`); `interval_secs` on schedules
+  (`every_minutes`); `owner` and `lease_expires` on work items (`claimed_by`,
+  `lease_expires_at`); `pass` on test logs (`status`); `lifecycle` on design nodes (`state`);
+  and others. Some A10.2 properties are edges in the graph (a deployer's image and secret).
+  Some A10.2 enumerations do not match the states the code uses (work-item states, design
+  node lifecycle). Renaming all of it inside this step would touch most of the code base and
+  every stored document, against "layer, do not rewrite", and N-22 says collection names, keys
+  and routes do not change.
+- **Decision:** The stored ontology is exact about what the database holds, because it is the
+  thing that validates writes. Where a stored name differs from A10.2, the property carries
+  the A10.2 name as `spec_name`, shown in the API, in MCP and in `docs/ontology.md`. A unit
+  test (`every_a10_2_node_edge_and_property_is_defined`) reads the A10.2 tables from the spec
+  and fails unless every node, edge and property listed there exists under its own name or a
+  `spec_name`, and every edge has the listed cardinality.
+  - Properties the system stores that A10.2 does not list are in the ontology marked
+    `in_spec: false` ("not in A10.2").
+  - An A10.2 property that is held as an edge is listed with `via_edge` and is not stored
+    (`deployers.image` is `runs`, `deployers.secret` is `secures`).
+  - State properties whose vocabulary in the code differs from A10.2 are typed `text`, not the
+    A10.2 enumeration, so the ontology does not reject states the system uses (work-item
+    states `queued`, `claimed`, `blocked`, `done`, `failed`, `cancelled`, `needs_human`, …;
+    design lifecycle `planned`, `in_build`, `ready_for_test`, `live`).
+  - Ten rules differ from A10.2 on purpose, and the same unit test fails if the list changes:
+    `projects.owner` is `opt` (a project made before the first user exists has no owner until
+    that user registers; the API always sets it afterwards); `work_items.title` is `fill`
+    (filled with the kind and target when left out; nothing sets a title today);
+    `work_items.intent` and the five `lifecycle` properties are `opt` (absent means "not
+    declared" or "computed from the children"); `agents.prompt` is `opt` (a built-in agent
+    type uses its prompt file); `tests.level` is `opt` and not stored (the level is where the
+    test hangs).
+  - `contains` allows a level to be skipped (code directly under a context), as the importer
+    and the seed do. `intends_changes` may also name the project, the philosophy or a
+    requirement, for project-level work.
+- **Consequence:** A10.2's property names are not the stored names in about thirty places (31 properties carry a `spec_name`). The
+  spec's tables and the database disagree in name only; every A10.2 property can be found
+  through `spec_name`. **Proposed fix:** either correct the A10.2 tables to the stored names
+  (cheap; the generated reference in `docs/ontology.md` is the exact list), or rename the
+  stored fields in a dedicated step with a migration and a full pass over the UI, prompts and
+  seed. This needs the owner's decision; nothing in later plan steps depends on which. The next
+  free number is D-087.
+
 ## D-082 Deploy order: no scheduler from the previous image against a migrated database
 - **Context:** The first `make check` with the release rename failed in the cluster smoke. The
   new server migrated the live database at start-up (D-076: 29 releases, 3051 edges). The
@@ -19,7 +174,7 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   the database and fire when it returns. Noted, not changed here: `fire_triggers` marks a
   trigger fired before it creates the work item, so a scheduler that dies between the two
   loses that trigger. One such trigger (project `smoke_10`) is left in the live database; it is
-  harmless. The next free number is D-083.
+  harmless.
 
 ## D-081 The retired-terms check: what it looks for, what it skips, and CLAUDE.md
 - **Context:** Build spec Part B and plan step S1 (criterion 12) ask for a check in `make check`
@@ -507,6 +662,7 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   their children (the sum of fan-outs along the path), not only deltas.
 
 ## D-056 Global collections, hubs and names
+- **Superseded by D-086:** hubs are nodes again (build spec A10.4).
 - **Context:** The drawing has hub boxes (orgs, users, remote agents, work queue, audit logs)
   so a project or the cluster is not saturated by edges to high-volume detail.
 - **Decision:** In ArangoDB the collection is the hub: no edge is written from the cluster or a

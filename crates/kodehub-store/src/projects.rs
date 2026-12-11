@@ -148,6 +148,7 @@ impl Store {
                 .and_then(|r| r.into_iter().next())
                 .unwrap_or(Value::Null);
             out.push(json!({
+                "type": "project",
                 "id": id,
                 "name": p["name"],
                 "description": p["description"],
@@ -204,15 +205,7 @@ impl Store {
                 "_key": id, "name": name, "description": description.trim(),
                 "created_at": now_iso(), "last_opened_at": null,
             });
-            match self
-                .db
-                .db_raw(
-                    Method::POST,
-                    &format!("/_api/document/{PROJECTS}"),
-                    Some(&doc),
-                )
-                .await
-            {
+            match self.insert_member(PROJECTS, &doc, None).await {
                 Ok(_) => break,
                 Err(StoreError::Arango { num: 1210, .. }) => {
                     let suffix = format!("_{n}");
@@ -311,6 +304,7 @@ impl Store {
             ));
         }
         schema::drop_project_data(&self.db, id).await?;
+        self.leave_hub(&format!("{PROJECTS}/{id}")).await?;
         self.db
             .db_raw(
                 Method::DELETE,

@@ -84,7 +84,7 @@ impl Store {
             "status": status,
             "detail": scrub(&detail),
         });
-        self.g_insert(AUDIT, &doc).await.map(|_| ())
+        self.insert_member(AUDIT, &doc, None).await.map(|_| ())
     }
 
     pub async fn list_audit(&self, f: &AuditFilter) -> Result<Vec<Value>> {
@@ -93,7 +93,7 @@ impl Store {
                FILTER @project == null OR a.project == @project
                FILTER @user == null OR a.actor == @user OR a.on_behalf_of == @user
                FILTER @class == null OR a.actor_class == @class
-               SORT a.at DESC LIMIT @limit RETURN UNSET(a, '_rev')",
+               SORT a.at DESC LIMIT @limit RETURN MERGE(UNSET(a, '_rev'), {type: 'audit_log'})",
             json!({
                 "@a": AUDIT, "project": f.project, "user": f.user, "class": f.actor_class,
                 "limit": if f.limit == 0 { 200 } else { f.limit.min(2000) },

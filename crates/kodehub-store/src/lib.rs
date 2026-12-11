@@ -8,6 +8,7 @@ pub mod c4;
 pub mod credentials;
 pub mod deploy;
 pub mod governance;
+pub mod hubs;
 pub mod identity;
 pub mod import;
 pub mod intents;
@@ -28,7 +29,9 @@ pub mod test_types;
 pub mod testutil;
 pub mod tree;
 
-pub use arango::{request_project, spawn_scoped, with_project, Arango, ArangoConfig};
+pub use arango::{
+    request_actor, request_project, spawn_scoped, with_actor, with_project, Arango, ArangoConfig,
+};
 pub use identity::{Owner, Permission, Principal};
 pub use store::*;
 

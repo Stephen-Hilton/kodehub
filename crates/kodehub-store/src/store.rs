@@ -234,6 +234,7 @@ impl Store {
         for e in edges {
             validate_name(e)?;
         }
+        self.refuse_hub_walk(start, dir, edges).await?;
         let over = if edges.is_empty() {
             "GRAPH @kodehub_graph".to_string()
         } else {
@@ -252,6 +253,35 @@ impl Store {
         let vertices: Vec<Value> = rows.iter().map(|r| r["vertex"].clone()).collect();
         let edges: Vec<Value> = rows.iter().map(|r| r["edge"].clone()).collect();
         Ok(json!({"start": start, "vertices": vertices, "edges": edges}))
+    }
+
+    /// Membership of the `work_queue` and `audit_logs` hubs is never walked (N-19): a
+    /// traversal over `has_member` that would expand one of those hubs is refused.
+    async fn refuse_hub_walk(&self, start: &str, dir: &str, edges: &[String]) -> Result<()> {
+        use kodehub_core::ontology::{ontology, HAS_MEMBER, HUBS};
+        if !edges.iter().any(|e| e == HAS_MEMBER) {
+            return Ok(());
+        }
+        let (coll, key) = start.split_once('/').unwrap_or((start, ""));
+        if coll == HUBS {
+            // from the hub, `has_member` leads straight to every member
+            return crate::hubs::refuse_unwalkable(&self.get_hub(key).await?);
+        }
+        // from a member, inbound is the one edge to its hub; `any` would come back out of the
+        // hub to every other member
+        match ontology().hub_kind_of(coll) {
+            Some(kind)
+                if crate::hubs::UNWALKABLE_HUB_KINDS.contains(&kind.hub.as_str())
+                    && dir == "ANY" =>
+            {
+                Err(StoreError::Invalid(format!(
+                    "the members of a `{}` hub are not walked: read work items and audit \
+                     entries through their own queries (N-19)",
+                    kind.hub
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub async fn insert_node(&self, collection: &str, mut doc: Value) -> Result<Value> {
@@ -363,6 +393,21 @@ impl Store {
     ) -> Result<Value> {
         check_edge_collection(collection)?;
         let (from, to) = (&self.db.qid(from)?, &self.db.qid(to)?);
+        // the ontology's endpoint pairs, checked before anything is read (N-2)
+        if let Some(e) = kodehub_core::ontology::ontology().edge(collection) {
+            let coll = |id: &str| {
+                id.split_once('/')
+                    .map(|x| x.0.to_string())
+                    .unwrap_or_default()
+            };
+            if !e.allows(&coll(from), &coll(to)) {
+                return Err(StoreError::Invalid(format!(
+                    "ontology: a `{collection}` edge cannot connect `{}` to `{}`",
+                    coll(from),
+                    coll(to)
+                )));
+            }
+        }
         self.get_node(from).await?;
         self.get_node(to).await?;
         let mut doc = if data.is_object() { data } else { json!({}) };

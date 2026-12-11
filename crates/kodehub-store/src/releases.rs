@@ -495,35 +495,34 @@ impl Store {
     /// container's; an interpreted component has none (H-28).
     pub async fn effective_build_targets(&self, node: &str) -> Result<Value> {
         let node = self.db.qid(node)?;
-        let doc = self.get_node(&node).await?;
-        if node.starts_with("components/") && self.component_is_interpreted(&doc).await? {
+        let none = json!({"build_targets": [], "source": Value::Null, "inherited": false});
+        if !node.starts_with("components/") && !node.starts_with("containers/") {
+            self.get_node(&node).await?;
+            return Ok(none);
+        }
+        // the one inheritance resolver (N-5): the node, its container, …, the cluster
+        let inh = self.inherited(&node).await?;
+        let lang = inh["properties"]["language"]["value"].as_str();
+        if node.starts_with("components/") && self.component_is_interpreted(&node, lang).await? {
             return Ok(json!({"build_targets": [], "source": "interpreted", "inherited": false}));
         }
-        if let Some(own) = strings(&doc["build_targets"]) {
-            return Ok(json!({"build_targets": own, "source": node, "inherited": false}));
-        }
-        if node.starts_with("components/") {
-            let parents = self
-                .aql(
-                    "FOR e IN @@contains FILTER e._to == @n
-                       AND PARSE_IDENTIFIER(e._from).collection == 'containers'
-                       RETURN DOCUMENT(e._from)",
-                    json!({"n": node}),
-                )
-                .await?;
-            if let Some(p) = parents.first() {
-                if let Some(t) = strings(&p["build_targets"]) {
-                    return Ok(json!({"build_targets": t, "source": p["_id"], "inherited": true}));
-                }
-            }
-        }
-        Ok(json!({"build_targets": [], "source": Value::Null, "inherited": false}))
+        let r = &inh["properties"]["build_targets"];
+        Ok(match strings(&r["value"]) {
+            Some(t) => json!({"build_targets": t, "source": r["source"],
+                              "inherited": r["inherited"], "via": r["via"]}),
+            None => none,
+        })
     }
 
-    /// A component is interpreted when its `language` says so or, with no `language` set,
-    /// when it holds code and all of it is in interpreted languages.
-    async fn component_is_interpreted(&self, component: &Value) -> Result<bool> {
-        if let Some(l) = component["language"].as_str() {
+    /// A component is interpreted when its `language` (its own, else inherited from its
+    /// container and so on up: N-5) says so or, with none anywhere, when it holds code and
+    /// all of it is in interpreted languages.
+    async fn component_is_interpreted(
+        &self,
+        component: &str,
+        language: Option<&str>,
+    ) -> Result<bool> {
+        if let Some(l) = language {
             return Ok(INTERPRETED_LANGUAGES.contains(&l));
         }
         let langs = self
@@ -531,7 +530,7 @@ impl Store {
                 "FOR e IN @@contains FILTER e._from == @n
                    AND PARSE_IDENTIFIER(e._to).collection == 'code'
                    RETURN DISTINCT DOCUMENT(e._to).language",
-                json!({"n": component["_id"]}),
+                json!({"n": component}),
             )
             .await?;
         Ok(!langs.is_empty()

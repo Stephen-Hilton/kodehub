@@ -5,15 +5,77 @@ rules that tie them together. It replaces the collection lists in `docs/02-data-
 the release model in `docs/06-releases-environments.md` (decisions D-055 to D-062, and D-076 to
 D-081 for releases: build spec Part B).
 
-Source drawing: the "Kodehub ontology" Google Drawing (25 Nov 2026 revision). This document is
+Source drawing: the "Kodehub ontology" Google Drawing (25 Nov 2026 revision), kept as
+[img/ontology-drawing-2026-11.png](img/ontology-drawing-2026-11.png). This document is
 the authoritative text version; where it adds an edge the drawing leaves unnamed, the name here
 wins. Where the implementation deviates from the drawing, the deviation is listed in
 [Deviations from the drawing](#deviations-from-the-drawing) with its reason.
 
+## The ontology is stored in the graph and enforced
+
+Since build spec A10 (decisions D-083 to D-086) the ontology is data, not only this document.
+
+- **One definition.** `crates/kodehub-core/src/ontology.def` lists every node type, edge type and
+  property. Everything else is generated from it: the documents stored in the graph, the
+  ArangoDB collection schemas, the check every write passes, what the API and MCP return, and
+  the [reference](#reference-generated-from-the-definition) at the end of this document. A
+  test fails when any of them disagrees with the definition.
+- **Stored.** Each node type is a document in `ontology_node_types` (its key is the singular
+  type name) and each edge type a document in `ontology_edge_types`; a type's properties are
+  listed inside its document. Read them with `GET /api/ontology` or the MCP tool
+  `get_ontology`.
+- **Enforced on every write.** A write naming an unknown node type, an unknown property, a
+  value of the wrong type or an edge between a pair of types the edge does not allow is
+  refused, by the store (so by the API, which is the only way in) and by ArangoDB itself
+  through collection schemas. See [Enforcement](#enforcement) for exactly which layer checks
+  what.
+
+### Property rules
+
+Every property has one of five rules.
+
+| Rule | Meaning |
+|---|---|
+| `req` | Must be given when the node is created. A write without it is refused. |
+| `fill` | When left out, Kodehub fills it in once and saves it. The saved value does not change when its source changes later. |
+| `inh` | When not set on the node, the value is looked up at read time (see below). It is never copied onto the node. |
+| `opt` | Optional. When left out it is not stored at all; a null is never stored. |
+| `sys` | Set by Kodehub. A client cannot write it. |
+
+An **inherited** (`inh`) property is resolved in this order, and the first place that has a
+value wins: the node itself; its `contains` parents, nearest first; its project; the project's
+hub, then that hub's parent hubs; the project's owner (an org or a user); the cluster. A user,
+org or remote agent starts at itself and continues with its own hub chain and the cluster.
+Hubs and the cluster hold these values in their `defaults` document. The API returns each
+value with where it came from (`source`, `via`, `inherited`): `GET /api/inherited?id=…` for a
+project node, `GET /api/global/inherited?id=…` for an org, user, remote agent or project.
+Setting the property on the node overrides; clearing it restores inheritance. `color`,
+`language`, `build_targets`, `time_zone`, `rate_limit` and an agent's `model` all use this one
+resolver.
+
+### Enforcement
+
+| What is refused | By the store (every API and MCP write) | By ArangoDB itself |
+|---|---|---|
+| unknown node or edge type | yes | yes: there is no such collection |
+| unknown property | yes | yes: collection schema (`additionalProperties: false`) |
+| wrong type, or a null | yes | yes: collection schema |
+| missing `req` property | yes | yes: collection schema |
+| client write to a `sys` property | yes (API) | no: the database cannot tell who is writing |
+| edge between a disallowed pair | yes, the exact pair | partly: through the graph definitions (`kodehub`, `kodehub_global`) an edge must start and end in collections of that graph; ArangoDB does not check an edge against its own definition (D-084) |
+| update of an immutable node | yes | no |
+
+Schemas are applied with level `moderate`: every new document and every changed valid document
+is checked; a document written by an earlier build that does not pass can still be read and
+repaired (D-085).
+
 ## Conventions
 
-- **Collections** are snake_case and plural (`code_versions`, `deploy_logs`). The one
-  exception is `code`, which is already a mass noun.
+- **Collections** are snake_case and plural (`code_versions`, `deploy_logs`). The exceptions
+  are `code` and `philosophy`, which are mass nouns, and `audit_log`.
+- **A node's type is singular; the collection that stores it is plural.** A document in
+  `users` is a `user`; one in `work_items` is a `work_item`. The API reports the singular
+  name as `type` on every node it returns, and the ontology lists both names for every type.
 - **Edges** are snake_case verb phrases read from `_from` to `_to`: `requirement applies_to
   component`, `deployment uses deployer`. One edge collection may connect several pairs of
   node collections when the meaning is the same (`has_version`, `contains`, `logs_to`).
@@ -37,12 +99,43 @@ Every project shares the same collections (no per-project collections, decision 
 
 ## Hubs
 
-The drawing has hub boxes between the cluster and high-volume collections (`orgs`, `users`,
-`remote_agents`, `work_queue`, `audit_logs`). They exist so that traversing from a project or
-the cluster never drags in tens of thousands of work items or audit entries. In ArangoDB the
-collection itself is the hub: "all work items" is an indexed query on `work_items`, and no edge
-is written from a project or the cluster to each item (decision D-056). `kh_cluster` is the
-singleton `meta/cluster` document.
+A **hub** is a plural node: one document in the `hubs` collection that groups many singular
+nodes of one kind and holds their shared defaults. There are six kinds, so six top hubs, and
+each is two different things joined by one edge:
+
+- `orgs` --1:M--> `org`
+- `users` --1:M--> `user`
+- `remote_agents` --1:M--> `remote_agent`
+- `projects` --1:M--> `project`
+- `work_queue` --1:M--> `work_item`
+- `audit_logs` --1:M--> `audit_log`
+
+On the left is the hub node (`hubs/users`, named after its kind); on the right the type of
+each member (a document in the `users` collection). The edge is `has_member`. Inside a
+project the project node plays the same part for its own contents: `project` --1:M--> each
+project-scoped type, through `owns`, `contains` and `has_release`.
+
+- The six top hubs hang from the cluster node (`meta/cluster`) by `has_hub`. They are created
+  when the database is first opened.
+- Every org, user, remote agent, project, work item and audit entry belongs to **exactly one**
+  hub of its kind. It is put in the top hub when it is created, in the same query that inserts
+  it. The key of its `has_member` edge is derived from the member, so a second membership
+  cannot be stored.
+- A hub may have **child hubs** of the same kind (`users.sales` under `users`), for
+  organization. A child hub of another kind is refused. The system admin creates hubs and moves
+  members between hubs of one kind (`POST /api/hubs`, `PUT /api/hubs/{key}/members`).
+- A hub's `defaults` hold values for its members' inherited properties, and only those: a key
+  that is not an `inh` property of the member type, or a value of the wrong type, is refused.
+  A user in `sales` resolves `time_zone` from the user, then `users.sales`, then `users`, then
+  the cluster.
+- `member_count` is a counter kept up to date in the same query that adds or removes a member.
+  Nothing counts edges to produce it.
+- The members of the `work_queue` and `audit_logs` hubs are **never listed or walked**. The
+  hub-members API and graph traversal refuse them; work items and audit entries are read by
+  indexed queries on `work_items` and `audit_log`. The hub edges live in their own named graph
+  (`kodehub_global`), so no walk of a project's graph can reach a hub.
+
+This reverses decision D-056 ("the collection is the hub"): see D-086.
 
 ## Node collections
 
@@ -50,6 +143,8 @@ singleton `meta/cluster` document.
 
 | Collection | One document is | Notes |
 |---|---|---|
+| `meta` | the cluster: the one document `meta/cluster` | The root of the graph. Its type is `cluster`. `defaults` holds installation-wide values for inherited properties. The collection also holds bookkeeping documents (schema version, ontology hash) that are not graph nodes. |
+| `hubs` | a hub: a plural node grouping singular nodes of one kind | See [Hubs](#hubs). `kind`, `name`, `defaults`, `member_count`. |
 | `projects` | a project ("My Project") | Key is the project id. `owner` is the org or user whose credentials and settings layer apply; access is separate (`has_access`). `default_release` names the default open release. |
 | `orgs` | an organization ("Arango") | |
 | `users` | a human user ("bobby") | |
@@ -74,6 +169,8 @@ singleton `meta/cluster` document.
 | `contexts`, `containers`, `components` | the unversioned C4 nodes. A container or component may carry `build_targets` (see [Build targets](#build-targets)) | yes (presentation and lifecycle only) |
 | `code` | an unversioned code node: a function, class, trait or enum | yes (presentation only) |
 | `tests` | an unversioned test | yes (presentation only) |
+| `docs` | a document: user documentation for a node, a release or the project. Defined in the ontology now; written from plan step S4 | yes (presentation only; content lives in versions) |
+| `doc_versions` | one revision of a document | no |
 | `releases` | a release of the project: the root of the whole C4 version tree (see [Releases](#releases)) | while **open** its tree moves; once **frozen**, never |
 | `context_versions`, `container_versions`, `component_versions` | an immutable C4 node version: its definition plus the exact child versions it holds | no |
 | `code_versions` | an immutable code version (signature, body, attributes) | no |
@@ -89,6 +186,13 @@ singleton `meta/cluster` document.
 ## Edge collections
 
 Cardinality is written from → to. "M:M" means many on both sides.
+
+### Hubs (global)
+
+| Edge | From → To | Card. | Meaning |
+|---|---|---|---|
+| `has_hub` | `meta` (the cluster) → `hubs`; `hubs` → `hubs` of the same kind | 1:M | the top hub of each kind hangs from the cluster; a hub may have child hubs |
+| `has_member` | `hubs` → `orgs` \| `users` \| `remote_agents` \| `projects` \| `work_items` \| `audit_log` | 1:M | the singular node belongs to this hub; exactly one hub per node |
 
 ### Identity and access (global)
 
@@ -130,6 +234,17 @@ built or read: the version of the target reachable from that release's root.
 | `applies_to` | `requirements` → `projects` \| `contexts` \| `containers` \| `components` \| `code` | M:M | the requirement is attached at that level and inherited by everything below |
 | `verified_by` | `requirements` \| `use_cases` → `tests` | M:M | the test proves the requirement or the use case |
 | `relates_to` | `use_cases` → `requirements` | M:M | the requirements a use case exercises |
+| `interacts_with` | `contexts` \| `containers` \| `components` \| `code` → the same | M:M | a design-level relationship a human draws on the Design graph (D-065) |
+| `exercises` | `use_cases` → `contexts` \| `containers` \| `components` \| `code` | M:M | the design nodes a use case walks through (D-065) |
+
+### Documentation
+
+| Edge | From → To | Card. | Meaning |
+|---|---|---|---|
+| `documents` | `docs` → `projects` \| `releases` \| `contexts` \| `containers` \| `components` \| `code` | M:1 | the document describes that node |
+| `summarizes` | `docs` → `docs` | M:M | a parent document is built from its children's documents |
+
+`has_version` also joins `docs` → `doc_versions`, and `owns` joins `projects` → `docs`.
 
 ### Agents and conversation
 
@@ -295,7 +410,10 @@ release ─has_deployment→ deployment ←has_deployment─ environment
 
 ## System collections (not part of the graph)
 
-Plumbing that holds no domain knowledge: `meta` (cluster singleton, schema version),
+Plumbing that holds no domain knowledge. The ontology lists each as a system type, so no
+collection is undescribed, but does not validate them: `ontology_node_types` and
+`ontology_edge_types` (the stored ontology itself), the bookkeeping documents in `meta`
+(schema version, ontology hash; the cluster node `meta/cluster` is a graph node),
 `settings` (layered settings), `sessions`, `tokens` (personal and internal access tokens,
 hashed), `oauth_clients`, `oauth_codes`, `usage` (token metering), `notifications`,
 `schedule_triggers` (event-driven schedule firings), and `import_staging` (a Git import's parsed
@@ -348,6 +466,882 @@ units while the import agent maps them; project-scoped like graph data, but no e
    test_version` but no tree edge into test versions. Without one, a release would not know
    which test versions it contains. Component (or container, or context) versions `contains`
    their test versions.
-3. **Hubs are collections, not documents** (see [Hubs](#hubs)).
+3. **Hubs are documents, as drawn** (see [Hubs](#hubs)). Earlier builds made the collection
+   itself the hub (D-056); build spec A10.4 restores the drawing's hub nodes (D-086). What is
+   kept from D-056 is the reason for it: the members of the work queue and the audit log are
+   never reached by walking edges.
 4. **`has_work_item` points from the release to the work item** as drawn; work items
    stay global records so orchestrator replicas can claim across projects.
+
+## Reference (generated from the definition)
+
+Everything below this line is generated from `crates/kodehub-core/src/ontology.def`. Do not
+edit it by hand: change the definition, then run
+`KODEHUB_WRITE_ONTOLOGY_DOC=1 cargo test -p kodehub-core docs_ontology_md`. A test in
+`make check` fails when this part and the definition differ.
+
+In the property tables, "A10.2 name" is the name build spec A10.2 gives a property that is
+stored under another name, and "not in A10.2" marks a property the running system stores that
+the spec's tables do not list (D-083).
+
+<!-- ontology:generated:begin -->
+
+### Hubs: plural hub, singular member (N-14, N-22)
+
+| Hub (plural, a node in `hubs`) | Edge | Card. | Member type (singular) | Members are stored in |
+|---|---|---|---|---|
+| `projects` | `has_member` | 1:M | `project` | `projects` |
+| `orgs` | `has_member` | 1:M | `org` | `orgs` |
+| `users` | `has_member` | 1:M | `user` | `users` |
+| `remote_agents` | `has_member` | 1:M | `remote_agent` | `remote_agents` |
+| `work_queue` | `has_member` | 1:M | `work_item` | `work_items` |
+| `audit_logs` | `has_member` | 1:M | `audit_log` | `audit_log` |
+
+### Node types
+
+| Type (singular) | Collection (plural) | Scope | Hangs from | One node is |
+|---|---|---|---|---|
+| `cluster` | `meta` | global | — | The singleton root of the graph (meta/cluster). One per Kodehub installation. |
+| `hub` | `hubs` | global | — | A plural node. It groups many singular nodes of one kind and holds their shared defaults (A10.4). |
+| `project` | `projects` | global | hub `projects` --1:M--> `project` | A project. The project node is the hub of its own contents (N-20). |
+| `org` | `orgs` | global | hub `orgs` --1:M--> `org` | An organization. |
+| `user` | `users` | global | hub `users` --1:M--> `user` | A human user. |
+| `remote_agent` | `remote_agents` | global | hub `remote_agents` --1:M--> `remote_agent` | An external AI client that signs in like a user. Never changes code, builds or deploys. |
+| `secret` | `secrets` | global | — | A credential. Holds ciphertext only. |
+| `work_item` | `work_items` | global | hub `work_queue` --1:M--> `work_item` | One unit of queued work. Global so every orchestrator replica can claim across projects. |
+| `audit_log` | `audit_log` | global, immutable | hub `audit_logs` --1:M--> `audit_log` | One audited action. Append-only. |
+| `philosophy` | `philosophy` | project | `project` --1:M--> `philosophy` | The project's philosophy document, one per project. |
+| `requirement` | `requirements` | project | `project` --1:M--> `requirement` | A requirement. Content lives in its versions. |
+| `requirement_version` | `requirement_versions` | project, immutable | `project` --1:M--> `requirement_version` | One immutable revision of a requirement. |
+| `use_case` | `use_cases` | project | `project` --1:M--> `use_case` | A user-testable scenario. |
+| `agent` | `agents` | project | `project` --1:M--> `agent` | An internal agent type for this project. |
+| `agent_chat` | `agent_chats` | project | `project` --1:M--> `agent_chat` | A conversation thread between agents, or between a human and agents. |
+| `agent_chat_msg` | `agent_chat_msgs` | project, immutable | `project` --1:M--> `agent_chat_msg` | One message in a thread. Immutable. |
+| `context` | `contexts` | project | `project` --1:M--> `context` | A C4 context. Presentation and lifecycle only; content lives in versions. |
+| `container` | `containers` | project | `project` --1:M--> `container` | A C4 container. |
+| `component` | `components` | project | `project` --1:M--> `component` | A C4 component. |
+| `code` | `code` | project | `project` --1:M--> `code` | A function, class, trait or enum. |
+| `test` | `tests` | project | `project` --1:M--> `test` | An unversioned test. |
+| `doc` | `docs` | project | `project` --1:M--> `doc` | A document: user documentation for a node, a release or the whole project. Content lives in its versions. |
+| `doc_version` | `doc_versions` | project, immutable | `project` --1:M--> `doc_version` | One immutable revision of a document. |
+| `release` | `releases` | project | `project` --1:M--> `release` | A release of a project: a manifest of exact node versions. |
+| `context_version` | `context_versions` | project, immutable | `project` --1:M--> `context_version` | An immutable context version: its definition plus the exact child versions it holds. |
+| `container_version` | `container_versions` | project, immutable | `project` --1:M--> `container_version` | An immutable container version. |
+| `component_version` | `component_versions` | project, immutable | `project` --1:M--> `component_version` | An immutable component version. |
+| `code_version` | `code_versions` | project, immutable | `project` --1:M--> `code_version` | An immutable code version. |
+| `test_version` | `test_versions` | project, immutable | `project` --1:M--> `test_version` | An immutable test version. |
+| `build` | `builds` | project, immutable | `project` --1:M--> `build` | A build artifact, keyed by closure hash. Bytes live in object storage. |
+| `test_log` | `test_logs` | project, immutable | `project` --1:M--> `test_log` | One test execution or ad-hoc run, and its result. |
+| `container_image` | `container_images` | project | `project` --1:M--> `container_image` | An image used to test, build or deploy. |
+| `schedule` | `schedules` | project | `project` --1:M--> `schedule` | A recurring job: test cadence, backup, Git export. |
+| `environment` | `environments` | project | `project` --1:M--> `environment` | A stage of the promotion ladder. |
+| `deploy_target` | `deploy_targets` | project | `project` --1:M--> `deploy_target` | A logical place code runs. |
+| `deployer` | `deployers` | project | `project` --1:M--> `deployer` | The setup for one deploy target in one environment. |
+| `deployment` | `deployments` | project | `project` --1:M--> `deployment` | One deployment of a release into an environment. Retryable. |
+| `deploy_log` | `deploy_logs` | project, immutable | `project` --1:M--> `deploy_log` | One step or attempt of a deployment. Immutable. |
+| `setting` | `settings` | system | — | A layered setting (application, user or org, project). |
+| `session` | `sessions` | system | — | A signed-in browser session. |
+| `token` | `tokens` | system | — | A personal or internal access token, stored as a hash. |
+| `oauth_client` | `oauth_clients` | system | — | A registered OAuth client of the remote MCP endpoint. |
+| `oauth_code` | `oauth_codes` | system | — | A one-time OAuth authorization code. |
+| `usage_record` | `usage` | system | — | Token metering for one model call. |
+| `notification` | `notifications` | system | — | A notice for the people of a project. |
+| `schedule_trigger` | `schedule_triggers` | system | — | An event-driven schedule firing. |
+| `import_unit` | `import_staging` | system | — | A Git import's parsed unit while the import agent maps it. |
+| `ontology_node_type` | `ontology_node_types` | system | — | A node type of this ontology (N-1). |
+| `ontology_edge_type` | `ontology_edge_types` | system | — | An edge type of this ontology (N-1). |
+
+### Properties
+
+Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `sys` set by Kodehub. "A10.2 name" is the name the build spec gives a property that is stored under another name (D-083); "added" marks a property the build spec does not list.
+
+#### `cluster` (collection `meta`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `name` | text | `req` |  | The installation's name. |
+| `defaults` | document | `opt` |  | Installation-wide defaults for inh properties, keyed by property name. |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `hub` (collection `hubs`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `kind` | enum orgs\|users\|remote_agents\|projects\|work_queue\|audit_logs | `req` |  | The kind of singular node it holds. Fixed at creation. |
+| `name` | text | `req` |  | The top hub of a kind is named after the kind. Others are free text, such as sales. |
+| `description` | text | `opt` |  |  |
+| `defaults` | document | `opt` |  | Values for the members' inh properties. Validated against the member kind's ontology; no other keys are allowed. |
+| `member_count` | integer | `sys` |  | A maintained counter. Not an edge count to scan. |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `project` (collection `projects`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `name` | text | `req` |  |  |
+| `description` | text | `opt` |  |  |
+| `owner` | ref orgs\|users | `opt` |  | Whose credentials and settings layers apply. A10.2 says req: the API always sets it; a project made before the first user exists gets that user as its owner (D-083). |
+| `default_release` | ref releases | `fill` | computed just after creation | The newest open release. |
+| `color` | color | `inh` |  | Its hub chain, then the owner, then the cluster. |
+| `last_opened_at` | time | `sys` |  | added |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `org` (collection `orgs`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `name` | text | `req` |  |  |
+| `slug` | text | `fill` | slug of `name` | Derived from name. |
+| `color` | color | `inh` |  | Its hub chain, then the cluster. |
+| `archived` | boolean | `fill` | `false` | added. An archived org is hidden and takes no new projects. |
+| `archived_at` | time | `sys` |  | added |
+| `archived_by` | ref | `sys` |  | added |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `user` (collection `users`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `username` | text | `req` |  | A10.2 name: `name`. Unique login name. |
+| `display_name` | text | `fill` | copied from `username` | Copied from the login name. |
+| `email` | text | `opt` |  |  |
+| `disabled` | boolean | `fill` | `false` | A10.2 name: `status`. Stored as a boolean: false is status active, true is status disabled. |
+| `time_zone` | text | `inh` |  | Its hub chain, then the cluster. |
+| `kind` | enum human | `fill` | `"human"` | added |
+| `is_admin` | boolean | `fill` | `false` | added. The first user is the system admin. |
+| `password_hash` | text | `sys` |  | added. Argon2 hash. Never returned by the API. |
+| `default_project` | ref projects | `opt` |  | added. The project the user opens first. |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `remote_agent` (collection `remote_agents`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `username` | text | `req` |  | A10.2 name: `name` |
+| `profile` | ref | `opt` |  | Signed, versioned public agent profile. |
+| `disabled` | boolean | `fill` | `false` | A10.2 name: `status`. Stored as a boolean: false is status active, true is status disabled. |
+| `last_seen_at` | time | `sys` |  |  |
+| `rate_limit` | integer | `inh` |  | Its hub chain, then the cluster. Requests per minute. |
+| `display_name` | text | `fill` | copied from `username` | added |
+| `kind` | enum agent | `fill` | `"agent"` | added |
+| `is_admin` | boolean | `fill` | `false` | added |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `secret` (collection `secrets`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `label` | text | `req` |  |  |
+| `kind` | text | `req` |  | llm key kinds (api_key, subscription_token), git_token, cloud and deploy keys. A10.2 lists llm_key, cloud_key, git_token, deploy_key; the stored names are the credential kinds of the settings layer. |
+| `ciphertext` | bytes | `sys` |  | Never returned by the API. |
+| `expires_at` | time | `opt` |  |  |
+| `nonce` | bytes | `sys` |  | added |
+| `fingerprint` | text | `sys` |  | added. Last characters, for recognition. |
+| `provider` | text | `sys` |  | added |
+| `scope` | text | `sys` |  | added. The layer it belongs to (user, org or project id). |
+| `project` | ref projects | `opt` |  | added. Set on a project-scoped secret. |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `work_item` (collection `work_items`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `req` |  |  |
+| `title` | text | `fill` | computed at creation | A10.2 says req; when left out it is the work's kind and target, saved (D-083). |
+| `state` | text | `fill` | `"queued"` | queued, claimed, waiting_human, blocked, done, failed, cancelled or absorbed. A10.2 lists queued, claimed, negotiating, in_progress, in_review, accepted, rejected, withdrawn; the stages of the work itself are in proposal.state (D-083). |
+| `priority` | number | `fill` | `50` | Score from the decision model; static rules if none. |
+| `intent` | document | `opt` |  | What the work declared it will change; also written as intends_changes edges. A10.2 types it as a list of node refs. |
+| `owner` | text | `sys` |  | A10.2 name: `claimed_by`. Set by the claim-and-lease protocol. |
+| `lease_expires` | time | `sys` |  | A10.2 name: `lease_expires_at`. Extended by heartbeat. |
+| `plan` | text | `opt` |  | Held inside proposal today (D-058). |
+| `change_log` | text | `opt` |  | Held inside proposal today (D-058). |
+| `review_findings` | list | `opt` |  | Held inside proposal today (D-058). |
+| `test_results` | list | `opt` |  | Held inside proposal today (D-058). |
+| `agent_type` | text | `req` |  | added. What runs it: an agent type or a container type. |
+| `kind` | text | `fill` | `""` | added. Free label of the work (implement, fix_failure, plan_context, …). |
+| `target` | ref | `opt` |  | added. The node the work is about. |
+| `task` | any | `opt` |  | added. The original task (instructions, context references). |
+| `failing_tests` | list | `fill` | `[]` | added |
+| `depends_on` | list | `fill` | `[]` | added. Work items that must be done first. |
+| `requested_by` | text | `opt` |  | added |
+| `history` | list | `fill` | `[]` | added. Change-log history carried from earlier attempts. |
+| `retry_count` | integer | `fill` | `0` | added |
+| `retry_of` | text | `opt` |  | added |
+| `release` | ref releases | `opt` |  | added. The open release the accepted changes go into (also the has_work_item edge). |
+| `combined_with` | list | `fill` | `[]` | added |
+| `proposal` | document | `opt` |  | added. The proposal the work carries: plan, candidate versions, change log, review findings, test results (D-058). |
+| `result` | any | `opt` |  | added |
+| `attempts` | integer | `sys` |  | added |
+| `claimed_at` | time | `sys` |  | added |
+| `done_at` | time | `sys` |  | added |
+| `done_with` | text | `sys` |  | added |
+| `failure` | text | `sys` |  | added |
+| `blocked_reason` | text | `sys` |  | added |
+| `cancelled_by` | text | `sys` |  | added |
+| `escalated_to` | text | `sys` |  | added |
+| `absorbed_into` | text | `sys` |  | added |
+| `negotiation` | text | `sys` |  | added. The agent_chats thread that negotiated an overlap. |
+| `updated_at` | time | `sys` |  | added |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `audit_log` (collection `audit_log`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `actor` | ref | `sys` |  |  |
+| `on_behalf_of` | ref | `sys` |  | Set when a remote agent acts for a user or org. |
+| `project` | ref projects | `sys` |  |  |
+| `action` | text | `sys` |  |  |
+| `target` | ref | `sys` |  |  |
+| `at` | time | `sys` |  |  |
+| `actor_class` | text | `sys` |  | added. human, external_agent or containerized_agent. |
+| `token` | text | `sys` |  | added. The id of the token used (never the token). |
+| `status` | integer | `sys` |  | added. The HTTP status of the action. |
+| `detail` | document | `sys` |  | added |
+
+#### `philosophy` (collection `philosophy`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `text` | text | `req` |  |  |
+| `history` | list | `sys` |  | Earlier texts. |
+| `title` | text | `opt` |  | added |
+| `revision` | integer | `sys` |  | added |
+| `raw_transcript` | text | `opt` |  | added |
+| `updated_at` | time | `sys` |  | added |
+| `updated_by` | ref | `sys` |  | added |
+
+#### `requirement` (collection `requirements`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `title` | text | `req` |  |  |
+| `kind` | enum business\|technical\|decision\|performance | `fill` | `"technical"` |  |
+| `tags` | list of text | `opt` |  | Display grouping. |
+| `state` | text | `fill` | `"proposed"` | proposed, accepted, rejected or retired. |
+| `statement` | text | `opt` |  | added. The current revision's statement (a read copy of the newest accepted version). |
+| `intent` | text | `opt` |  | added |
+| `constraints` | list | `opt` |  | added |
+| `examples` | list | `opt` |  | added |
+| `edge_cases` | list | `opt` |  | added |
+| `out_of_scope` | list | `opt` |  | added |
+| `rationale` | text | `opt` |  | added. Used when kind is decision. |
+| `alternatives` | list | `opt` |  | added. Used when kind is decision. |
+| `made_by` | text | `opt` |  | added. Used when kind is decision. |
+| `at_risk` | boolean | `sys` |  | added |
+| `revision` | integer | `sys` |  | added |
+| `covered_revision` | integer | `sys` |  | added |
+| `updated_at` | time | `sys` |  | added |
+| `updated_by` | ref | `sys` |  | added |
+
+#### `requirement_version` (collection `requirement_versions`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `content` | document | `req` |  | A10.2 name: `text`. The revision's full anatomy (statement, intent, constraints, examples, …). A10.2 names it text. |
+| `rationale` | text | `opt` |  | Used when kind is decision; also why a proposed revision was proposed. |
+| `alternatives` | text | `opt` |  | Used when kind is decision. |
+| `state` | text | `fill` | `"candidate"` | candidate, accepted or discarded (A10.2); a revision awaiting a human decision is proposed, then approved or rejected. |
+| `work_item` | ref | `sys` |  |  |
+| `requirement` | ref requirements | `sys` |  | added |
+| `revision` | integer | `sys` |  | added |
+| `content_hash` | hash | `sys` |  | added |
+| `proposal` | document | `opt` |  | added. Who proposed the revision and why, while it awaits a decision. |
+| `decided_at` | time | `sys` |  | added |
+| `decided_by` | ref | `sys` |  | added |
+| `note` | text | `opt` |  | added |
+
+#### `use_case` (collection `use_cases`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `name` | text | `req` |  | A10.2 name: `title` |
+| `description` | text | `req` |  | A10.2 name: `steps`. The steps of the scenario. |
+| `state` | text | `fill` | `"draft"` | draft, checking, live or retired. |
+| `check` | document | `sys` |  | added. The result of the last check that every linked test passed. |
+| `state_changed_at` | time | `sys` |  | added |
+| `state_changed_by` | ref | `sys` |  | added |
+
+#### `agent` (collection `agents`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `name` | text | `req` |  | For example coder. |
+| `prompt` | text | `opt` |  | A10.2 name: `start_prompt`. The start-up prompt. When left out, the built-in prompt named by prompt_file is used. |
+| `permissions` | list | `req` |  | A10.2 name: `allowed_actions`. What the agent may do. |
+| `model` | text | `inh` |  | Project, then organization, then user model settings (the agent_model setting). |
+| `prompt_file` | text | `opt` |  | added. The built-in prompt file. |
+| `builtin` | boolean | `fill` | `false` | added |
+| `description` | text | `opt` |  | added |
+| `tool_role` | text | `opt` |  | added. The tool set the agent gets (coder, reviewer, tester, orchestrator). |
+| `updated_at` | time | `sys` |  | added |
+| `updated_by` | ref | `sys` |  | added |
+
+#### `agent_chat` (collection `agent_chats`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `title` | text | `opt` |  | A10.2 name: `topic` |
+| `state` | text | `fill` | `"open"` | open or resolved (A10.2); a negotiation ends decided, agreed or deadlocked. |
+| `kind` | text | `opt` |  | added. negotiation or chat. |
+| `items` | list | `opt` |  | added. The work items a negotiation is between. |
+| `overlap` | number | `sys` |  | added |
+| `threshold` | number | `sys` |  | added |
+| `shared_nodes` | list | `sys` |  | added |
+| `decision` | text | `sys` |  | added. The outcome of a negotiation. |
+| `survivor` | text | `sys` |  | added |
+| `architect` | text | `sys` |  | added |
+| `rounds` | integer | `sys` |  | added |
+
+#### `agent_chat_msg` (collection `agent_chat_msgs`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `text` | text | `req` |  |  |
+| `created_at` | time | `sys` |  | A10.2 name: `at` |
+| `by` | text | `opt` |  | added. Who wrote it (also the authored edge). |
+| `chat` | ref agent_chats | `opt` |  | added. Its thread (also the has_message edge). |
+| `data` | document | `opt` |  | added |
+
+#### `context` (collection `contexts`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `title` | text | `req` |  | A10.2 name: `name` |
+| `description` | text | `opt` |  |  |
+| `color` | color | `inh` |  | Project, then global. |
+| `lifecycle` | text | `opt` |  | A10.2 name: `state`. planned, in_build, ready_for_test or live while it is being built; computed from its children when not stored. A10.2 lists active, retired. |
+| `name` | text | `opt` |  | added. The short name an agent planned it under. |
+| `technology` | text | `opt` |  | added |
+| `tags` | list | `opt` |  | added |
+| `attributes` | document | `opt` |  | added |
+| `interface` | any | `opt` |  | added |
+| `container_spec` | any | `opt` |  | added |
+| `planned_by` | text | `opt` |  | added |
+| `planned_parent` | text | `opt` |  | added |
+| `approval` | text | `opt` |  | added. Set while a proposed context awaits a human decision. |
+| `approval_rationale` | text | `opt` |  | added |
+| `requested_by` | text | `opt` |  | added |
+| `decided_at` | time | `sys` |  | added |
+| `decided_by` | ref | `sys` |  | added |
+| `note` | text | `opt` |  | added |
+| `updated_at` | time | `sys` |  | added |
+
+#### `container` (collection `containers`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `title` | text | `req` |  | A10.2 name: `name` |
+| `description` | text | `opt` |  |  |
+| `color` | color | `inh` |  | Parent context. |
+| `lifecycle` | text | `opt` |  | A10.2 name: `state`. As on a context. |
+| `language` | enum rust\|python | `inh` |  | added. The default language of its components. |
+| `build_targets` | list of text | `inh` |  | added. The platforms its components are built for (H-28). |
+| `name` | text | `opt` |  | added |
+| `technology` | text | `opt` |  | added |
+| `tags` | list | `opt` |  | added |
+| `attributes` | document | `opt` |  | added |
+| `interface` | any | `opt` |  | added |
+| `container_spec` | any | `opt` |  | added |
+| `planned_by` | text | `opt` |  | added |
+| `planned_parent` | text | `opt` |  | added |
+| `approval` | text | `opt` |  | added |
+| `approval_rationale` | text | `opt` |  | added |
+| `requested_by` | text | `opt` |  | added |
+| `decided_at` | time | `sys` |  | added |
+| `decided_by` | ref | `sys` |  | added |
+| `note` | text | `opt` |  | added |
+| `updated_at` | time | `sys` |  | added |
+
+#### `component` (collection `components`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `title` | text | `req` |  | A10.2 name: `name` |
+| `description` | text | `opt` |  |  |
+| `color` | color | `inh` |  | Parent container. |
+| `language` | enum rust\|python | `inh` |  | Parent container's default language. |
+| `build_targets` | list of text | `inh` |  | Parent container's targets. Empty for interpreted components. A10.2 types it as deploy target refs; the values are platform names (D-080). |
+| `lifecycle` | text | `opt` |  | A10.2 name: `state`. As on a context. |
+| `name` | text | `opt` |  | added |
+| `technology` | text | `opt` |  | added |
+| `tags` | list | `opt` |  | added |
+| `attributes` | document | `opt` |  | added |
+| `interface` | any | `opt` |  | added |
+| `container_spec` | any | `opt` |  | added |
+| `planned_by` | text | `opt` |  | added |
+| `planned_parent` | text | `opt` |  | added |
+| `approval` | text | `opt` |  | added |
+| `approval_rationale` | text | `opt` |  | added |
+| `requested_by` | text | `opt` |  | added |
+| `decided_at` | time | `sys` |  | added |
+| `decided_by` | ref | `sys` |  | added |
+| `note` | text | `opt` |  | added |
+| `updated_at` | time | `sys` |  | added |
+
+#### `code` (collection `code`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `display_name` | text | `req` |  | A10.2 name: `name` |
+| `kind` | enum function\|class\|trait\|enum | `req` |  |  |
+| `language` | enum rust\|python | `inh` |  | Parent component. |
+| `public_name` | text | `opt` |  | Render projection. |
+| `namespace` | text | `opt` |  |  |
+| `lifecycle` | text | `opt` |  | A10.2 name: `state`. As on a context. |
+| `visibility` | enum public\|internal | `fill` | `"public"` | added |
+| `tags` | list | `opt` |  | added |
+| `description` | text | `opt` |  | added |
+| `work_item` | ref | `sys` |  | added. The work item that added the node. |
+
+#### `test` (collection `tests`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `display_name` | text | `req` |  | A10.2 name: `name` |
+| `level` | enum unit\|component\|container\|context\|use_case | `opt` |  | A10.2 says req. Not stored today: the level is where the test hangs (tested_with, contains) (D-083). |
+| `lifecycle` | text | `opt` |  | A10.2 name: `state` |
+| `kind` | enum test | `fill` | `"test"` | added |
+| `language` | enum rust\|python\|shell | `inh` |  | added |
+| `visibility` | enum public\|internal | `fill` | `"public"` | added |
+| `tags` | list | `opt` |  | added |
+| `description` | text | `opt` |  | added |
+| `work_item` | ref | `sys` |  | added |
+
+#### `doc` (collection `docs`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `kind` | enum readme\|node_doc\|release_doc | `req` |  | readme for the project, release_doc for a release, node_doc otherwise. |
+| `title` | text | `fill` | computed just after creation | Copied from the thing it documents. |
+| `state` | enum active\|retired | `fill` | `"active"` |  |
+
+#### `doc_version` (collection `doc_versions`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `body` | markdown | `req` |  | Brief by default. |
+| `written_against` | ref | `sys` |  | The exact version of the documented node it was written from. |
+| `written_by` | ref | `sys` |  | The documentation agent, a coding agent, or a human. |
+| `content_hash` | hash | `sys` |  | Key. |
+
+#### `release` (collection `releases`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `name` | text | `opt` |  | A human name. |
+| `major` | integer | `fill` | computed at creation | Previous release's major. |
+| `minor` | integer | `fill` | computed at creation | Previous release's minor. |
+| `patch` | integer | `fill` | computed at creation | Previous release's patch plus one. |
+| `prerelease` | text | `opt` |  | Such as beta.1. Orders before the plain number. |
+| `build_metadata` | text | `opt` |  | Such as win. Ignored when ordering. |
+| `label` | text | `sys` |  | Computed: major.minor.patch, plus prerelease and build metadata. |
+| `root_hash` | hash | `sys` |  | Merkle-style hash of everything in the release. |
+| `state` | enum open\|frozen | `fill` | `"open"` | An open release whose tests have not all passed is the candidate release. |
+| `frozen_at` | time | `sys` |  | Set on the first deployment beyond the lowest environment. |
+| `frozen_by` | text | `sys` |  | added |
+| `frozen_reason` | text | `sys` |  | added |
+| `number` | integer | `sys` |  | added. Creation sequence; the key is r<number>. |
+| `tree_rev` | integer | `sys` |  | added. The compare-and-set revision of the tree. |
+| `based_on` | ref releases | `sys` |  | added. The release it started from (also the based_on edge). |
+| `hotfix_of` | ref releases | `sys` |  | added |
+| `updated_at` | time | `sys` |  | added |
+| `updated_by` | ref | `sys` |  | added |
+
+#### `context_version` (collection `context_versions`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `definition` | document | `req` |  |  |
+| `content_hash` | hash | `sys` |  | Hash of the definition. |
+| `tree_hash` | hash | `sys` |  | Also covers the sorted ids of the children. |
+| `work_item` | ref | `sys` |  |  |
+| `node` | ref contexts | `sys` |  | added. The node it is a version of. |
+| `children` | list | `sys` |  | added. The ids of its child versions (also contains edges). |
+
+#### `container_version` (collection `container_versions`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `definition` | document | `req` |  |  |
+| `content_hash` | hash | `sys` |  | Hash of the definition. |
+| `tree_hash` | hash | `sys` |  | Also covers the sorted ids of the children. |
+| `work_item` | ref | `sys` |  |  |
+| `node` | ref containers | `sys` |  | added |
+| `children` | list | `sys` |  | added |
+
+#### `component_version` (collection `component_versions`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `definition` | document | `req` |  |  |
+| `content_hash` | hash | `sys` |  | Hash of the definition. |
+| `tree_hash` | hash | `sys` |  | Also covers the sorted ids of the children. |
+| `work_item` | ref | `sys` |  |  |
+| `node` | ref components | `sys` |  | added |
+| `children` | list | `sys` |  | added |
+
+#### `code_version` (collection `code_versions`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `signature` | text | `req` |  |  |
+| `body` | text | `req` |  |  |
+| `attributes` | document | `opt` |  |  |
+| `content_hash` | hash | `sys` |  | Key. Hash of canonical content. |
+| `work_item` | ref | `sys` |  |  |
+| `kind` | text | `sys` |  | added |
+| `language` | text | `sys` |  | added |
+| `node` | ref code | `sys` |  | added |
+
+#### `test_version` (collection `test_versions`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `body` | text | `req` |  |  |
+| `content_hash` | hash | `sys` |  | Key. |
+| `work_item` | ref | `sys` |  |  |
+| `signature` | text | `opt` |  | added |
+| `attributes` | document | `opt` |  | added |
+| `kind` | text | `sys` |  | added |
+| `language` | text | `sys` |  | added |
+| `node` | ref tests | `sys` |  | added |
+
+#### `build` (collection `builds`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `closure_hash` | hash | `sys` |  | Key. |
+| `platform` | text | `opt` |  | Set when the component has build targets, such as macos, linux, windows. |
+| `storage_key` | text | `sys` |  | A10.2 name: `object_ref` |
+| `size_bytes` | integer | `sys` |  |  |
+| `built_at` | time | `sys` |  | added |
+| `status` | text | `sys` |  | added |
+| `path` | text | `sys` |  | added. Where the artifact is in the local build cache. |
+| `target` | text | `sys` |  | added. The kind of artifact (rust-lib, rust-test, python-pkg, …). |
+| `duration_ms` | integer | `sys` |  | added |
+| `tests` | integer | `sys` |  | added |
+| `toolchain` | text | `sys` |  | added |
+
+#### `test_log` (collection `test_logs`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `kind` | enum test\|run | `req` |  |  |
+| `platform` | text | `opt` |  | The operating system the test ran on. Required when the component has build targets. |
+| `status` | text | `sys` |  | pass, fail or error (A10.2 lists passed, failed, error). |
+| `output` | text | `sys` |  |  |
+| `duration_ms` | number | `sys` |  |  |
+| `ran_at` | time | `sys` |  |  |
+| `closure_hash` | hash | `sys` |  | added |
+| `test` | ref | `sys` |  | added |
+| `test_name` | text | `sys` |  | added |
+| `test_version` | ref | `sys` |  | added |
+| `work_item` | ref | `sys` |  | added |
+| `formal` | boolean | `sys` |  | added |
+| `run_by` | text | `sys` |  | added |
+| `scope` | text | `sys` |  | added |
+| `bundle` | text | `sys` |  | added |
+| `release` | any | `sys` |  | added |
+| `symbol` | text | `sys` |  | added |
+| `display_name` | text | `sys` |  | added |
+| `version` | text | `sys` |  | added |
+| `args` | any | `sys` |  | added |
+| `result` | any | `sys` |  | added |
+| `ok` | boolean | `sys` |  | added |
+| `stdout` | text | `sys` |  | added |
+| `stderr` | text | `sys` |  | added |
+| `exit_code` | integer | `sys` |  | added |
+| `timed_out` | boolean | `sys` |  | added |
+| `cache_hit` | boolean | `sys` |  | added |
+| `build_ms` | number | `sys` |  | added |
+| `exec_ms` | number | `sys` |  | added |
+| `environment` | text | `sys` |  | added |
+
+#### `container_image` (collection `container_images`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `name` | text | `req` |  | For example test_rust. |
+| `image` | text | `req` |  |  |
+| `purpose` | enum test\|build\|deploy | `req` |  |  |
+| `description` | text | `opt` |  | added |
+| `layers` | list | `opt` |  | added |
+| `requires` | list | `opt` |  | added |
+| `source` | text | `opt` |  | added. default or custom. |
+| `updated_at` | time | `sys` |  | added |
+| `updated_by` | ref | `sys` |  | added |
+
+#### `schedule` (collection `schedules`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `action` | text | `req` |  | A10.2 name: `kind`. test_run, backup or git_export (A10.2 lists test, backup, git_export, sweep). |
+| `interval_secs` | integer | `req` |  | A10.2 name: `every_minutes`. Stored in seconds. Git export: a multiple of 15 minutes, minimum 15. |
+| `enabled` | boolean | `fill` | `true` |  |
+| `target` | ref | `opt` |  | added. What it acts on (also the targets edge). |
+| `level` | text | `opt` |  | added. project, context, container, component, code or backup. |
+| `always` | boolean | `opt` |  | added. Runs even when nothing changed. |
+| `task` | any | `opt` |  | added |
+| `source` | text | `opt` |  | added. default or the setting it came from. |
+| `next_due` | time | `sys` |  | added |
+| `last_run` | time | `sys` |  | added |
+| `last_work_item` | text | `sys` |  | added |
+| `runs` | integer | `sys` |  | added |
+| `owner` | text | `sys` |  | added. The scheduler replica holding the lease. |
+| `lease_expires` | time | `sys` |  | added |
+| `disabled_reason` | text | `sys` |  | added |
+| `updated_at` | time | `sys` |  | added |
+
+#### `environment` (collection `environments`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `name` | text | `req` |  | dev, test, qa, preprod, prod. |
+| `order` | integer | `req` |  | A10.2 name: `rank`. Order in the ladder. |
+| `requires_human_approval` | boolean | `fill` | `false` | A10.2 name: `requires_approval`. false, except the step into prod. |
+| `max_releases` | integer | `opt` |  | added. How many releases may run in it at once; 1 for pre-prod and prod (hard rule 5). |
+| `config` | document | `opt` |  | added |
+
+#### `deploy_target` (collection `deploy_targets`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `name` | text | `req` |  | For example aws. |
+| `platform` | text | `opt` |  | Operating system, when the target is a platform. |
+| `description` | text | `opt` |  | added |
+
+#### `deployer` (collection `deployers`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `namespace` | text | `req` |  | A10.2 name: `endpoint`. Where it deploys to: in the pilot, a Kubernetes namespace. |
+| `image` | ref | `req` |  | not stored: the `runs` edge |
+| `secret` | ref | `opt` |  | not stored: the `secures` edge |
+| `name` | text | `opt` |  | added |
+| `environment` | text | `opt` |  | added. Its environment (also the has_deployer edge). |
+| `target` | text | `opt` |  | added. Its deploy target (also the has_deployer edge). |
+| `kind` | text | `opt` |  | added. k8s_namespace in the pilot. |
+
+#### `deployment` (collection `deployments`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `state` | text | `fill` | `"pending"` | pending, awaiting_approval, running, succeeded or failed. |
+| `attempts` | integer | `fill` | `0` |  |
+| `approved_by` | ref | `opt` |  |  |
+| `approved_at` | time | `opt` |  |  |
+| `name` | text | `opt` |  | added |
+| `environment` | text | `opt` |  | added. Its environment (also the has_deployment edge). |
+| `release` | ref | `opt` |  | added. Its release (also the has_deployment edge). |
+| `release_label` | text | `opt` |  | added |
+| `targets` | list | `opt` |  | added |
+| `gate` | document | `opt` |  | added. The promotion gate's result. |
+| `ordered` | boolean | `opt` |  | added |
+| `reason` | text | `opt` |  | added |
+| `requested_by` | text | `opt` |  | added |
+| `started_at` | time | `sys` |  | added |
+| `finished_at` | time | `sys` |  | added |
+| `finished_by` | text | `sys` |  | added |
+| `superseded_at` | time | `sys` |  | added |
+| `superseded_by` | text | `sys` |  | added |
+| `rolled_back` | boolean | `sys` |  | added |
+| `updated_at` | time | `sys` |  | added |
+
+#### `deploy_log` (collection `deploy_logs`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
+| `created_at` | time | `sys` |  | When it was created (N-8). |
+| `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
+| `step` | text | `sys` |  |  |
+| `status` | text | `sys` |  |  |
+| `detail` | document | `sys` |  | A10.2 name: `output` |
+| `at` | time | `sys` |  |  |
+| `attempt` | integer | `sys` |  | added |
+| `deployment` | ref | `sys` |  | added |
+
+### Edge types
+
+| Edge | From → to | Card. | Graph | Meaning |
+|---|---|---|---|---|
+| `has_hub` | `hubs` → `hubs`; `meta` → `hubs` | 1:M | global | The top hub of each kind hangs from the cluster. A hub may have child hubs of the same kind, for organization. |
+| `has_member` | `hubs` → `orgs` \| `users` \| `remote_agents` \| `projects` \| `work_items` \| `audit_log` | 1:M | global | The singular node belongs to this hub. A singular node belongs to exactly one hub of its kind. |
+| `works_with` | `users` → `orgs` | M:M | global | The user belongs to the org. |
+| `acts_for` | `remote_agents` → `users` \| `orgs` | M:M | global | The remote agent works on behalf of the user or org. |
+| `has_access` | `orgs` → `projects`; `users` → `projects` | M:M | global | Access, separate from ownership. |
+| `secures` | `secrets` → `orgs` \| `users` \| `projects` \| `remote_agents` \| `deployers` | 1:M | global | The secret is that holder's credential. |
+| `owns` | `projects` → `philosophy` \| `requirements` \| `use_cases` \| `agents` \| `agent_chats` \| `container_images` \| `schedules` \| `environments` \| `deploy_targets` \| `docs` | 1:M | project | Top-level membership. |
+| `contains` | `component_versions` → `code_versions` \| `test_versions`; `components` → `code` \| `tests`; `container_versions` → `component_versions` \| `code_versions` \| `test_versions`; `containers` → `components` \| `code` \| `tests`; `context_versions` → `container_versions` \| `component_versions` \| `code_versions` \| `test_versions`; `contexts` → `containers` \| `components` \| `code` \| `tests`; `projects` → `contexts`; `releases` → `context_versions` | 1:M | project | The unversioned C4 hierarchy (the parent path inherited properties follow) and the version tree, written once when a version is created. A level may be skipped: code or a component may hang directly from a context (D-083). |
+| `has_version` | `code` → `code_versions`; `components` → `component_versions`; `containers` → `container_versions`; `contexts` → `context_versions`; `docs` → `doc_versions`; `requirements` → `requirement_versions`; `tests` → `test_versions` | 1:M | project | A node's versions. |
+| `has_release` | `projects` → `releases` | 1:M | project | A project's releases. |
+| `based_on` | `releases` → `releases` | M:1 | project | A release started from another: the next one, or a hotfix of a frozen one. |
+| `calls` | `code` → `code`; `tests` → `code` | M:M | project | A call. From a test: the code the test calls. |
+| `depends_on` | `code` → `code`; `tests` → `code` | M:M | project | Types, traits and other non-call dependencies. |
+| `member_of` | `code` → `code` | M:1 | project | A method belongs to its class. |
+| `binds_to` | `code` → `code` | M:1 | project | A wrapper binds a symbol in another language. |
+| `tested_with` | `code` → `tests`; `components` → `tests`; `containers` → `tests`; `contexts` → `tests` | M:M | project | The node is exercised by the test. |
+| `applies_to` | `requirements` → `projects` \| `contexts` \| `containers` \| `components` \| `code` | M:M | project | The requirement is attached at that level and inherited by everything below. |
+| `verified_by` | `requirements` → `tests`; `use_cases` → `tests` | M:M | project | The test proves the requirement or use case. |
+| `relates_to` | `use_cases` → `requirements` | M:M | project | Requirements a use case exercises. |
+| `interacts_with` | `code` → `contexts` \| `containers` \| `components` \| `code`; `components` → `contexts` \| `containers` \| `components` \| `code`; `containers` → `contexts` \| `containers` \| `components` \| `code`; `contexts` → `contexts` \| `containers` \| `components` \| `code` | M:M | project | A design-level relationship a human draws on the Design graph (D-065). (added) |
+| `exercises` | `use_cases` → `contexts` \| `containers` \| `components` \| `code` | M:M | project | The design nodes a use case walks through (D-065). (added) |
+| `documents` | `docs` → `projects` \| `releases` \| `contexts` \| `containers` \| `components` \| `code` | M:1 | project | The document describes that node. A node has at most one active document. |
+| `summarizes` | `docs` → `docs` | M:M | project | A parent document is built from its children's documents, not from rereading code. |
+| `has_message` | `agent_chats` → `agent_chat_msgs` | 1:M | project | Thread membership. |
+| `authored` | `agents` → `agent_chat_msgs`; `remote_agents` → `agent_chat_msgs`; `users` → `agent_chat_msgs` | 1:M | project | Who wrote the message. |
+| `refers_to` | `agent_chat_msgs` → `projects` \| `work_items` \| `philosophy` \| `requirements` \| `requirement_versions` \| `use_cases` \| `agents` \| `agent_chats` \| `agent_chat_msgs` \| `contexts` \| `containers` \| `components` \| `code` \| `tests` \| `docs` \| `doc_versions` \| `releases` \| `context_versions` \| `container_versions` \| `component_versions` \| `code_versions` \| `test_versions` \| `builds` \| `test_logs` \| `container_images` \| `schedules` \| `environments` \| `deploy_targets` \| `deployers` \| `deployments` \| `deploy_logs` | M:M | project | A context pointer the author chose: any project node, the project or a work item. |
+| `has_work_item` | `releases` → `work_items` | 1:M | project | The open release the work's accepted changes go into. |
+| `intends_changes` | `work_items` → `contexts` \| `containers` \| `components` \| `code` \| `tests` \| `projects` \| `philosophy` \| `requirements` | M:M | project | Declared intent. Overlap and negotiation are computed from these. Project-level work names the project, the philosophy or a requirement (D-083). |
+| `targets` | `schedules` → `projects` \| `contexts` \| `containers` \| `components` \| `code` \| `tests` | M:1 | project | What the schedule acts on. |
+| `build_of` | `builds` → `code_versions` \| `component_versions` \| `container_versions` \| `test_versions` | M:M | project | The versions a build was made from. |
+| `built_for` | `builds` → `deploy_targets` | M:1 | project | The target the build is for. |
+| `logs_to` | `builds` → `test_logs`; `code_versions` → `test_logs`; `deployments` → `deploy_logs`; `test_versions` → `test_logs` | 1:M | project | Where results are written. An ad-hoc run logs from the code version it ran. |
+| `deployed_to` | `code_versions` → `deploy_targets`; `component_versions` → `deploy_targets`; `container_versions` → `deploy_targets`; `context_versions` → `deploy_targets` | M:1 | project | Versions that name their target. Others use the project's default. |
+| `has_deployment` | `environments` → `deployments`; `releases` → `deployments` | 1:M | project | Which release, and which environment. |
+| `uses` | `deployments` → `deployers` | M:M | project | The deployers that carried the deployment out. |
+| `has_deployer` | `deploy_targets` → `deployers`; `environments` → `deployers` | 1:M | project | A deployer is exactly one environment and target pair. |
+| `runs` | `deployers` → `container_images` | M:1 | project | The image that performs the deploy. |
+
+### Edge properties
+
+#### `works_with`
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `role` | enum member\|admin | `req` |  |  |
+
+#### `has_access`
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `permission` | enum read\|write\|admin | `req` |  |  |
+| `granted_at` | time | `sys` |  | added |
+| `granted_by` | ref | `sys` |  | added |
+
+#### `has_version`
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `state` | enum candidate\|accepted\|discarded | `req` |  |  |
+| `work_item` | ref | `sys` |  |  |
+| `seq` | integer | `sys` |  | added. Order of a node's versions. |
+| `accepted_at` | time | `sys` |  | added |
+| `accepted_into` | ref | `sys` |  | added. The release the version was accepted into. |
+| `discarded_at` | time | `sys` |  | added |
+
+#### `calls`
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `pinned_version` | text | `opt` |  |  |
+| `inferred` | boolean | `opt` |  | added. Found by reading the body, not declared. |
+
+#### `depends_on`
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `pinned_version` | text | `opt` |  |  |
+| `inferred` | boolean | `opt` |  | added. Found by reading the body, not declared. |
+
+#### `interacts_with`
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `label` | text | `opt` |  | added |
+
+Every edge also carries `created_at` and `created_by`, and a project edge its `project`.
+
+<!-- ontology:generated:end -->
