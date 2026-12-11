@@ -143,6 +143,52 @@ impl StorageClient {
         Ok(parse_list_xml(&r.text().await?))
     }
 
+    /// True when this client talks to a storage service (not a local directory).
+    pub fn is_service(&self) -> bool {
+        self.local.is_none()
+    }
+
+    /// Where the service keeps objects right now (`GET /_config`, no secrets). A local
+    /// directory has one answer.
+    pub async fn config(&self) -> Result<serde_json::Value> {
+        if self.local.is_some() {
+            return Ok(
+                serde_json::json!({"service": false, "store": "local", "mode": "local",
+                "choices": {"local": true, "seaweedfs": false, "s3": false}}),
+            );
+        }
+        let r = self.req(reqwest::Method::GET, "_config").send().await?;
+        if !r.status().is_success() {
+            bail!("storage config: {}", r.status());
+        }
+        Ok(r.json().await?)
+    }
+
+    /// Change where the service keeps objects (`PUT /_config`). Takes effect at once; an
+    /// unreachable store is refused and nothing changes.
+    pub async fn configure(&self, choice: &crate::StoreChoice) -> Result<serde_json::Value> {
+        if self.local.is_some() {
+            if choice.store == "local" {
+                return self.config().await;
+            }
+            bail!("this hub runs without a storage service, so objects stay on its own disk");
+        }
+        let r = self
+            .req(reqwest::Method::PUT, "_config")
+            .json(choice)
+            .send()
+            .await?;
+        let ok = r.status().is_success();
+        let v: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
+        if !ok {
+            bail!(
+                "{}",
+                v["error"].as_str().unwrap_or("the storage service refused")
+            );
+        }
+        Ok(v)
+    }
+
     pub async fn admin(
         &self,
         method: reqwest::Method,

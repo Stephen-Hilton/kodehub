@@ -1,0 +1,14 @@
+# The hosted layer (build spec A7, P-3). Hosting adds these files on top of deploy/k8s/core/;
+# Local applies only core/. Which modules a hosted customer has chosen is a setting, kept
+# here; the workloads that act on it (`hosted-ops`, and the `hosted-agent` Jobs it starts) are
+# build step S9 and add their manifests to this directory.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hosted-modules
+  namespace: kodehub
+  labels: { kodehub/layer: hosted }
+data:
+  # A1: the core is always run by Kodehub for a hosted customer; the rest is the customer's
+  # choice (Testing, Build and release, Agents by role, or Everything).
+  modules: "core"

@@ -51,7 +51,7 @@ pub fn api() -> Router<AppState> {
         .route("/api/auth/register", post(identity::register))
         .route("/api/auth/login", post(identity::login))
         .route("/api/auth/logout", post(identity::logout))
-        .route("/api/me", get(identity::me))
+        .route("/api/me", get(identity::me).delete(identity::delete_me))
         .route("/api/users", get(identity::users))
         .route(
             "/api/projects",
@@ -350,4 +350,8 @@ pub fn api() -> Router<AppState> {
         // settings
         .route("/api/settings", get(settings::get).put(settings::put))
         .route("/api/settings/agents", patch(settings::patch_agents))
+        .route(
+            "/api/object-store",
+            get(settings::object_store).put(settings::put_object_store),
+        )
 }

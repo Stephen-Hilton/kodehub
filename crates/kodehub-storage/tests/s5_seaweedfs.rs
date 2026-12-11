@@ -83,6 +83,78 @@ async fn hybrid_and_cloud_modes_over_a_real_s3_store() {
         .unwrap();
     assert!(cc.list(BUCKET, "projects/gamma/").await.unwrap().is_empty());
 
+    // the customer's own S3 bucket, chosen at run time (build spec A7): a service that started
+    // on its own disk is pointed at the bucket with SigV4 keys, and objects land there at once
+    let own_dir = tempfile::tempdir().unwrap();
+    let own = serve(
+        Storage::new(
+            Mode::Local,
+            Some(LocalBackend {
+                root: own_dir.path().into(),
+            }),
+            None,
+            Some("o".into()),
+        )
+        .unwrap(),
+    )
+    .await;
+    let oc = StorageClient::new(&own, Some("o".into()));
+    let s3 = kodehub_storage::StoreChoice {
+        store: "s3".into(),
+        url: url.clone(),
+        bucket: format!("{bucket}-own"),
+        region: String::new(),
+        access_key: env("KODEHUB_TEST_S3_ACCESS_KEY").unwrap(),
+        secret_key: env("KODEHUB_TEST_S3_SECRET_KEY").unwrap(),
+    };
+    // wrong keys: the store refuses, and the service stays on its disk
+    let refused = oc
+        .configure(&kodehub_storage::StoreChoice {
+            secret_key: "not-the-secret".into(),
+            ..s3.clone()
+        })
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(oc.config().await.unwrap()["mode"], "local");
+    let cfg = oc.configure(&s3).await.unwrap();
+    assert_eq!(
+        (cfg["store"].as_str(), cfg["mode"].as_str()),
+        (Some("s3"), Some("cloud"))
+    );
+    assert_eq!(
+        cfg["bucket"],
+        format!("{bucket}-own"),
+        "the bucket was created"
+    );
+    oc.put(
+        BUCKET,
+        "projects/delta/sources/abc",
+        "in the customer's bucket",
+    )
+    .await
+    .unwrap();
+    assert!(!own_dir
+        .path()
+        .join("kodehub/projects/delta/sources/abc")
+        .exists());
+    let direct = Upstream::new(&url, &format!("{bucket}-own"), auth.clone()).unwrap();
+    assert_eq!(
+        &direct
+            .get("kodehub/projects/delta/sources/abc")
+            .await
+            .unwrap()
+            .unwrap()[..],
+        b"in the customer's bucket",
+        "read straight from the bucket, not through the service"
+    );
+    assert_eq!(
+        &oc.get(BUCKET, "projects/delta/sources/abc")
+            .await
+            .unwrap()
+            .unwrap()[..],
+        b"in the customer's bucket"
+    );
+
     // hybrid mode: local hot tier, per-project backups to the store, single-project restore
     let hot_dir = tempfile::tempdir().unwrap();
     let hot = serve(

@@ -3,9 +3,24 @@ name = "kodehub-server"
 version.workspace = true
 edition.workspace = true
 
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
+[package.metadata.kodehub]
+layer = "core"
+
+# core-orchestrator: the API, the work queue, coordination (the image and workload name)
 [[bin]]
 name = "kodehub-server"
 path = "src/main.rs"
+
+# core-gateway: the single entry point (build spec O-5)
+[[bin]]
+name = "core-gateway"
+path = "src/bin/core-gateway.rs"
+
+# core-web: the admin web application's static files
+[[bin]]
+name = "core-web"
+path = "src/bin/core-web.rs"
 
 [dependencies]
 kodehub-core.workspace = true
@@ -29,12 +44,15 @@ futures.workspace = true
 regex.workspace = true
 portable-pty.workspace = true
 uuid.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 
 [dev-dependencies]
 async-trait.workspace = true
 tempfile.workspace = true
 kodehub-worker.workspace = true
-reqwest.workspace = true
 tokio-tungstenite = "0.26"
 futures.workspace = true
 uuid.workspace = true

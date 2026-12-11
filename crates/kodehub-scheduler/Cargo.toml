@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "Kodehub scheduler: a thin container that finds due work and hands it off"
 
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
+[package.metadata.kodehub]
+layer = "core"
+
 [[bin]]
 name = "kodehub-scheduler"
 path = "src/main.rs"

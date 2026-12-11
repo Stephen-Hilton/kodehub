@@ -389,7 +389,10 @@ impl Store {
             let (Some(vid), Some(parent)) = (r["v"]["_id"].as_str(), r["parent"].as_str()) else {
                 continue;
             };
-            docs.insert(vid.to_string(), r["v"].clone());
+            let mut v = r["v"].clone();
+            // the hash of a leaf covers its body, wherever the body is kept (H-3)
+            self.hydrate_source(&mut v).await?;
+            docs.insert(vid.to_string(), v);
             children
                 .entry(parent.to_string())
                 .or_default()

@@ -16,6 +16,7 @@ pub mod intents;
 pub mod metering;
 pub mod migrate;
 pub mod oauth;
+pub mod objects;
 pub mod projects;
 pub mod proposals;
 pub mod queries;

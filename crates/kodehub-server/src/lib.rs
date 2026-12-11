@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod error;
 pub mod events;
+pub mod gateway;
 pub mod orchestrator;
 pub mod routes;
 
@@ -37,10 +38,18 @@ pub struct AppState {
     /// One-time prod approvals issued to the UI: id → (release, issued).
     pub approvals:
         Arc<std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>>,
+    /// Set when this hub runs behind `core-gateway` (build spec O-5): the secret the two share.
+    /// The gateway authenticates and authorizes; this server then refuses every call that
+    /// does not carry the secret. `None` = no gateway (`make dev`, tests): the server checks.
+    pub gateway_secret: Option<Arc<String>>,
 }
 
 impl AppState {
     pub fn new(store: Store, runner: Runner, config: Config) -> Self {
+        // objects (build artifacts, large source bodies) go where the runner's do
+        store.set_object_storage(kodehub_storage::StorageClient::from_env_or_local(
+            &runner.home,
+        ));
         AppState {
             store,
             runner,
@@ -56,6 +65,7 @@ impl AppState {
             )),
             approvals: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             dispatch: true,
+            gateway_secret: None,
         }
     }
 }
@@ -133,7 +143,7 @@ pub fn from_ui(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
     constant_eq(presented.as_bytes(), state.ui_token.as_bytes())
 }
 
-fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -237,6 +247,18 @@ pub fn router(state: AppState) -> Router {
     r
 }
 
+/// The admin web application alone (`core-web`): static files, every unknown path answered
+/// with `index.html` (the application routes in the browser), and a health probe.
+pub fn web_router(dir: &std::path::Path) -> Router {
+    let index = tower_http::services::ServeFile::new(dir.join("index.html"));
+    Router::new()
+        .route(
+            "/web-health",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({"status": "ok"})) }),
+        )
+        .fallback_service(tower_http::services::ServeDir::new(dir).fallback(index))
+}
+
 /// Serve on an already-bound listener (used by main and tests).
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::io::Result<()> {
     // agent work items are dispatched by this server (spec §4): ephemeral agent tasks, caps
@@ -252,6 +274,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::i
             .spawn();
         }
     }
+    routes::settings::spawn_object_store_sync(&state);
     axum::serve(listener, router(state)).await
 }
 

@@ -1,31 +1,41 @@
-# SeaweedFS (Apache 2.0) as the self-hosted S3 cold tier behind kodehub-storage (D-054).
-# Optional: applied by `KODEHUB_STORAGE_BACKEND=seaweedfs scripts/k8s.sh deploy` (and by
-# `scripts/k8s.sh seaweed-check`), not by a plain deploy. One pod in single-server mode
-# (master + volume + filer + S3 gateway); the S3 identity comes from the `seaweedfs-s3` secret,
-# which k8s.sh generates. Only kodehub-storage talks to it; nothing else holds the keys.
+# SeaweedFS (Apache 2.0): the local S3-compatible object store behind core-storage (build spec
+# A7, D-054). A stock image: the `core-` prefix does not apply to it, the layer label does. It
+# is part of the core so that "the object store in this cluster" can be chosen in the web
+# application's settings without a redeploy. One pod in single-server mode (master + volume +
+# filer + S3 gateway); the S3 identity comes from the `seaweedfs-s3` Secret, which
+# scripts/k8s.sh generates. Only core-storage talks to it; nothing else holds the keys.
 apiVersion: v1
 kind: Service
-metadata: { name: seaweedfs-s3, namespace: kodehub }
+metadata:
+  name: seaweedfs-s3
+  namespace: kodehub
+  labels: { kodehub/layer: core }
 spec:
   selector: { app: seaweedfs }
   ports: [{ name: s3, port: 8333, targetPort: 8333 }]
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
-metadata: { name: seaweedfs-data, namespace: kodehub }
+metadata:
+  name: seaweedfs-data
+  namespace: kodehub
+  labels: { kodehub/layer: core }
 spec:
   accessModes: [ReadWriteOnce]
   resources: { requests: { storage: 20Gi } }
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: seaweedfs, namespace: kodehub }
+metadata:
+  name: seaweedfs
+  namespace: kodehub
+  labels: { kodehub/layer: core }
 spec:
   replicas: 1
   strategy: { type: Recreate }
   selector: { matchLabels: { app: seaweedfs } }
   template:
-    metadata: { labels: { app: seaweedfs } }
+    metadata: { labels: { app: seaweedfs, kodehub/layer: core } }
     spec:
       containers:
         - name: seaweedfs

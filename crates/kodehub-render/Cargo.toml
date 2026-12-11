@@ -3,6 +3,10 @@ name = "kodehub-render"
 version.workspace = true
 edition.workspace = true
 
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
+[package.metadata.kodehub]
+layer = "core"
+
 [dependencies]
 kodehub-core.workspace = true
 serde.workspace = true

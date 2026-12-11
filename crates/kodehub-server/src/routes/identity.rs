@@ -112,6 +112,17 @@ pub async fn me(State(s): State<AppState>, Extension(p): Extension<Principal>) -
     })))
 }
 
+/// Delete the caller's own account (a signed-in person). Their projects go first: an account
+/// that still owns one is refused.
+pub async fn delete_me(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+) -> ApiResult<Value> {
+    human(&p)?;
+    s.store.delete_user(&p.user).await?;
+    Ok(Json(json!({"deleted": p.id()})))
+}
+
 pub async fn users(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,

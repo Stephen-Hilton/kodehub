@@ -66,6 +66,9 @@ pub struct Store {
     /// Version trees by release and revision (ids are qualified, so one cache serves
     /// every project).
     pub trees: TreeCache,
+    /// Where objects are kept (build artifacts, large source bodies): the storage service, or
+    /// a directory under `KODEHUB_HOME` on a laptop without one (`objects.rs`).
+    pub objects: std::sync::Arc<std::sync::RwLock<kodehub_storage::StorageClient>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +149,11 @@ impl Store {
             db: Arango::new(cfg),
             write_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             trees: Default::default(),
+            objects: std::sync::Arc::new(std::sync::RwLock::new(
+                kodehub_storage::StorageClient::from_env_or_local(
+                    &kodehub_core::config::kodehub_home(),
+                ),
+            )),
         }
     }
 
@@ -188,7 +196,12 @@ impl Store {
         let (coll, key) = id
             .split_once('/')
             .ok_or_else(|| StoreError::Invalid(format!("node id must be collection/key: {id}")))?;
-        self.db.get(coll, key, None).await
+        let mut doc = self.db.get(coll, key, None).await?;
+        // a large source body lives in the object store (H-3); readers get it back unchanged
+        if matches!(coll, "code_versions" | "test_versions") {
+            self.hydrate_source(&mut doc).await?;
+        }
+        Ok(doc)
     }
 
     /// Query a collection with simple equality filters.
@@ -213,7 +226,12 @@ impl Store {
             "FOR d IN @@c {} SORT d._key LIMIT @limit RETURN d",
             clauses.join(" ")
         );
-        self.aql(&q, Value::Object(bind)).await
+        let mut rows = self.aql(&q, Value::Object(bind)).await?;
+        // a large source body lives in the object store (H-3); a listing gives it back too
+        if matches!(collection, "code_versions" | "test_versions") {
+            self.hydrate_sources(&mut rows).await?;
+        }
+        Ok(rows)
     }
 
     /// Traverse from `start` over `edges` (empty = whole named graph) in a direction.
@@ -250,7 +268,9 @@ impl Store {
              RETURN {{vertex: v, edge: e}}"
         );
         let rows = self.aql(&q, json!({"start": start})).await?;
-        let vertices: Vec<Value> = rows.iter().map(|r| r["vertex"].clone()).collect();
+        let mut vertices: Vec<Value> = rows.iter().map(|r| r["vertex"].clone()).collect();
+        // version nodes reached by the walk carry their source, wherever it is kept (H-3)
+        self.hydrate_sources(&mut vertices).await?;
         let edges: Vec<Value> = rows.iter().map(|r| r["edge"].clone()).collect();
         Ok(json!({"start": start, "vertices": vertices, "edges": edges}))
     }
@@ -557,7 +577,8 @@ impl Store {
                 "version kind/language must match `{node_id}`"
             )));
         }
-        let (vid, doc) = self.leaf_version_doc(node_id, content, by)?;
+        let (vid, mut doc) = self.leaf_version_doc(node_id, content, by)?;
+        self.offload_source(&mut doc).await?;
         let vcoll = vid.split_once('/').map(|x| x.0).unwrap_or_default();
         let created = match self.db.insert(vcoll, &doc, trx).await {
             Ok(_) => true,
@@ -843,9 +864,10 @@ impl Store {
             )
             .await?;
         let mut g = CodeGraph::default();
-        for r in rows {
+        for mut r in rows {
             let cs: CodeSymbol = serde_json::from_value(r["s"].clone())
                 .map_err(|e| StoreError::Invalid(format!("bad code node: {e}")))?;
+            self.hydrate_source(&mut r["v"]).await?;
             g.versions
                 .insert(cs.version.clone(), version_content_from_doc(&r["v"])?);
             g.symbols.insert(cs.id.clone(), cs);
@@ -903,7 +925,7 @@ impl Store {
     /// Load code and test versions by key or id.
     pub async fn load_versions(&self, keys: &[String]) -> Result<BTreeMap<String, VersionContent>> {
         let keys: Vec<String> = keys.iter().map(|k| key_of(k).to_string()).collect();
-        let rows = self
+        let mut rows = self
             .aql(
                 "FOR v IN UNION((FOR x IN @@code_versions FILTER x._key IN @keys RETURN x),
                                 (FOR x IN @@test_versions FILTER x._key IN @keys RETURN x))
@@ -911,6 +933,7 @@ impl Store {
                 json!({"keys": keys}),
             )
             .await?;
+        self.hydrate_sources(&mut rows).await?;
         rows.iter()
             .map(|v| {
                 Ok((
@@ -992,6 +1015,8 @@ impl Store {
             }
         }
         for mut r in rows {
+            // a large source body lives in the object store (H-3)
+            self.hydrate_source(&mut r).await?;
             let vid = r["version_id"].as_str().unwrap_or_default().to_string();
             r["current"] = json!(cur.as_deref() == Some(vid.as_str()));
             r["releases"] = json!(in_versions.get(&vid).cloned().unwrap_or_default());

@@ -214,6 +214,12 @@ impl Store {
         p["kind"] = w["kind"].clone();
         p["target"] = w["target"].clone();
         p["work_state"] = w["state"].clone();
+        // a proposed body kept in the object store (H-3) is given back unchanged
+        if let Some(entries) = p.get_mut("proposals").and_then(Value::as_object_mut) {
+            for e in entries.values_mut() {
+                self.hydrate_source(e).await?;
+            }
+        }
         Ok(p)
     }
 
@@ -252,6 +258,14 @@ impl Store {
     ) -> Result<()> {
         let q = "FOR w IN @@w FILTER w._key == @k
                    UPDATE w WITH {proposal: MERGE(w.proposal, @p)} IN @@w OPTIONS {mergeObjects: false}";
+        // a body kept in the object store never goes back into the graph (H-3)
+        let mut patch = patch.clone();
+        // (`get_mut`: indexing would add a null `proposals` to every patch)
+        if let Some(entries) = patch.get_mut("proposals").and_then(Value::as_object_mut) {
+            for e in entries.values_mut() {
+                crate::objects::strip_offloaded(e);
+            }
+        }
         let bind = json!({"@w": WORK_ITEMS, "k": key_of(work_item), "p": patch});
         match trx {
             Some(t) => self.db.aql(q, bind, Some(t)).await.map(|_| ()),
@@ -444,7 +458,9 @@ impl Store {
         let n = content.normalized();
         // the version is written now; a new node only exists once the proposal is accepted,
         // so its version document waits outside the graph's edges until then
-        let (vid, doc) = self.leaf_version_doc(&node_id, &content, &by)?;
+        let (vid, mut doc) = self.leaf_version_doc(&node_id, &content, &by)?;
+        self.offload_source(&mut doc).await?;
+        let body_ref = doc["body_ref"].clone();
         let vcoll = vid.split_once('/').map(|x| x.0).unwrap_or_default();
         match self.db.insert(vcoll, &doc, None).await {
             Ok(_) => {}
@@ -455,7 +471,7 @@ impl Store {
             self.put_leaf_version(&node_id, &content, &by, Some(&wi), None)
                 .await?;
         }
-        let proposal = json!({
+        let mut proposal = json!({
             "base_version": base_version,
             "symbol": pkey,
             "node": node_id,
@@ -478,6 +494,9 @@ impl Store {
             "round": p["rounds"],
             "at": now_iso(),
         });
+        if body_ref.is_object() {
+            proposal["body_ref"] = body_ref;
+        }
         let mut proposals = p["proposals"].as_object().cloned().unwrap_or_default();
         proposals.insert(pkey.clone(), proposal.clone());
         self.patch_proposal(work_item, json!({"proposals": proposals}))
@@ -1057,8 +1076,9 @@ impl Store {
                         x["display_name"].as_str().unwrap_or(pkey)
                     )));
                 }
-                let vdoc = self.db.get(vid.split_once('/').map(|v| v.0).unwrap_or_default(),
+                let mut vdoc = self.db.get(vid.split_once('/').map(|v| v.0).unwrap_or_default(),
                                        key_of(&vid), Some(&trx)).await?;
+                self.hydrate_source(&mut vdoc).await?;
                 let content = version_content_from_doc(&vdoc)?;
                 if !exists {
                     self.db.insert(coll, &json!({

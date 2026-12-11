@@ -1069,10 +1069,11 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `created_at` | time | `sys` |  | When it was created (N-8). |
 | `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
 | `signature` | text | `req` |  |  |
-| `body` | text | `req` |  |  |
+| `body` | text | `req` |  | Empty when body_ref is set. |
 | `attributes` | document | `opt` |  |  |
 | `content_hash` | hash | `sys` |  | Key. Hash of canonical content. |
 | `work_item` | ref | `sys` |  |  |
+| `body_ref` | document | `sys` |  | added. A body larger than the project's source_inline_max_bytes lives in object storage: {hash, location, size} (H-3). |
 | `kind` | text | `sys` |  | added |
 | `language` | text | `sys` |  | added |
 | `node` | ref code | `sys` |  | added |
@@ -1084,9 +1085,10 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
 | `created_at` | time | `sys` |  | When it was created (N-8). |
 | `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
-| `body` | text | `req` |  |  |
+| `body` | text | `req` |  | Empty when body_ref is set. |
 | `content_hash` | hash | `sys` |  | Key. |
 | `work_item` | ref | `sys` |  |  |
+| `body_ref` | document | `sys` |  | added. As on code_version (H-3). |
 | `signature` | text | `opt` |  | added |
 | `attributes` | document | `opt` |  | added |
 | `kind` | text | `sys` |  | added |

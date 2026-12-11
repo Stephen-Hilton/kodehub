@@ -184,6 +184,12 @@ pub fn registry() -> Vec<SettingDef> {
             description: "How often each project's graph is backed up into storage (0 = never).",
         },
         SettingDef {
+            key: "source_inline_max_bytes",
+            default: || json!(262144),
+            per_actor: false,
+            description: "A source body larger than this many bytes is kept in object storage, with only its hash and location in the graph (0 = always in the graph; at least 1024 otherwise).",
+        },
+        SettingDef {
             key: "git_export",
             default: || json!(null),
             per_actor: false,
@@ -454,6 +460,11 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
                 bad("must be true or false")
             }
         }
+        "source_inline_max_bytes" => match v.as_i64() {
+            Some(0) => Ok(()),
+            Some(n) if n >= crate::objects::MIN_OFFLOAD_BYTES as i64 => Ok(()),
+            _ => bad("must be 0 (always in the graph) or at least 1024 bytes"),
+        },
         "documentation_depth" => match v.as_str() {
             Some(d) if crate::docs::DOC_DEPTHS.contains(&d) => Ok(()),
             _ => bad("must be one of contexts, containers, components, code"),

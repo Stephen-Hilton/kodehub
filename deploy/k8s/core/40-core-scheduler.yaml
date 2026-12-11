@@ -1,19 +1,23 @@
-# Scheduler (spec §3.3): a thin container, two replicas; the claim-and-lease protocol makes
-# every due run fire once.
+# core-scheduler (spec §3.3): a thin container, two replicas; the claim-and-lease protocol
+# makes every due run fire once. Part of the orchestrator's coordination, kept as its own
+# workload because it was one before the core was named (build spec P-2: no merge for tidiness).
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: kodehub-scheduler, namespace: kodehub }
+metadata:
+  name: core-scheduler
+  namespace: kodehub
+  labels: { kodehub/layer: core }
 spec:
   replicas: 2
-  selector: { matchLabels: { app: kodehub-scheduler } }
+  selector: { matchLabels: { app: core-scheduler } }
   template:
-    metadata: { labels: { app: kodehub-scheduler } }
+    metadata: { labels: { app: core-scheduler, kodehub/layer: core } }
     spec:
+      automountServiceAccountToken: false
       containers:
-        - name: scheduler
-          image: kodehub/kodehub:dev
+        - name: core-scheduler
+          image: kodehub/core-scheduler:dev
           imagePullPolicy: Never
-          command: ["kodehub-scheduler"]
           env:
             - { name: KODEHUB_ARANGO_URL, value: "http://arangodb:8529" }
             - name: KODEHUB_ARANGO_PASSWORD

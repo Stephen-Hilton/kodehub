@@ -39,6 +39,22 @@ documentation button that opens the document beside the node (D-089, D-090; test
 `kodehub-server/tests/a11_documentation_api.rs`, `app/src/lib/docs.test.ts`,
 `app/e2e/docs.spec.ts`).
 
+**Build spec step S5 (A7 packaging and naming, the gateway)** is built: every image and
+workload is named `core-…` or `hosted-…` and labelled `kodehub/layer`; the running core is
+`core-gateway`, `core-orchestrator`, ArangoDB, `core-storage`, `core-web` (and `core-scheduler`,
+SeaweedFS); the gateway is the only way in for the API and MCP and checks every caller, person
+or agent, and the orchestrator serves only what came through it; manifests are split into
+`deploy/k8s/core/` and `deploy/k8s/hosted/` and Local applies only the first; the object store
+(the hub's disk, SeaweedFS in the cluster, or a customer's S3 bucket) is chosen on the
+Configuration graph and changes without a redeploy; source bodies above
+`source_inline_max_bytes` live in object storage with their hash and location in the graph;
+`scripts/check-packaging.sh` and `scripts/check-layers.sh` run in `make check`; the smoke test
+deletes the user and project it creates (D-091 to D-095; container list in `deploy/README.md`;
+tests in `kodehub-server/tests/s5_gateway.rs`, `s5_object_store.rs`,
+`kodehub-store/tests/s5_objects.rs`, `kodehub-core/tests/packaging_check.rs`,
+`app/e2e/object-store.spec.ts`, and the server's whole integration suite once more through the
+gateway with `make test-gateway`).
+
 *Project page speed (C6.4), measured by `app/e2e/docs.spec.ts` on 2026-12-11:* time from the
 start of navigation to the project document being rendered, five loads in Chromium against the
 Vite development server and a local hub on this machine: **204, 178, 179, 182, 199 ms (median 182 ms, slowest 204

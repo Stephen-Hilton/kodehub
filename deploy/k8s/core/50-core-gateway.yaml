@@ -1,0 +1,48 @@
+# core-gateway: the single entry point into the cluster (build spec O-5, A7). The only NodePort
+# for the API, MCP and the web application (127.0.0.1:17878 in Kind). It authenticates and
+# authorizes every call, for people and agents alike, then routes it to core-orchestrator or
+# core-web. It has the same name in every configuration.
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-gateway
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  type: NodePort
+  selector: { app: core-gateway }
+  ports: [{ name: http, port: 7878, targetPort: 7878, nodePort: 30878 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core-gateway
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: core-gateway } }
+  template:
+    metadata: { labels: { app: core-gateway, kodehub/layer: core } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: core-gateway
+          image: kodehub/core-gateway:dev
+          imagePullPolicy: Never
+          env:
+            # sessions, tokens and permissions are read from the graph database
+            - { name: KODEHUB_ARANGO_URL, value: "http://arangodb:8529" }
+            - name: KODEHUB_ARANGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: arango-password } }
+            - name: KODEHUB_GATEWAY_SECRET
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: gateway-secret } }
+            - { name: KODEHUB_ORCHESTRATOR_URL, value: "http://core-orchestrator:7878" }
+            - { name: KODEHUB_WEB_URL, value: "http://core-web:8080" }
+            - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc" }
+            - { name: KODEHUB_UI_ORIGINS, value: "http://127.0.0.1:17878,http://localhost:17878" }
+          ports: [{ containerPort: 7878 }]
+          readinessProbe: { httpGet: { path: /health, port: 7878 }, periodSeconds: 2, failureThreshold: 60 }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 256Mi }

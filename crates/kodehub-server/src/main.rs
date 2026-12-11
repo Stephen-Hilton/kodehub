@@ -30,7 +30,16 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&runner.home)?;
     let mut state = kodehub_server::AppState::new(store, runner, cfg);
     state.static_dir = args.static_dir.filter(|d| d.join("index.html").exists());
-    let url = format!("http://{bind}");
+    // behind core-gateway (build spec O-5) only calls that came through it are served
+    state.gateway_secret = std::env::var("KODEHUB_GATEWAY_SECRET")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::sync::Arc::new);
+    // agents call the API where callers reach it: the gateway when there is one
+    let url = std::env::var("KODEHUB_INTERNAL_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| format!("http://{bind}"));
     // the server's own origin (UI served from the server)
     let mut origins = (*state.origins).clone();
     if let Some(port) = bind.rsplit(':').next() {

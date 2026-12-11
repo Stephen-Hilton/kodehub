@@ -1,10 +1,11 @@
-# The one small agent base image (spec §4.1): the kodehub-worker entrypoint (`agent`), the
+# hosted-agent: the one small base image of the agents Kodehub runs (spec §4.1, build spec
+# A7), built on the worker base. It holds the kodehub-worker entrypoint (`agent`), the
 # kodehub CLI as the agent's MCP server (read-only graph tools), and the official `claude` CLI
 # (a standalone native binary; Node is only used to fetch it, in the builder stage). A role,
 # instructions, tools and context are supplied per task; nothing is baked in.
-FROM kodehub/kodehub:dev AS kodehub
+FROM kodehub/core-orchestrator:dev AS kodehub
 
-FROM kodehub/test-core:dev AS claude
+FROM kodehub/core-worker:dev AS claude
 USER root
 ARG NODE_VERSION=22.11.0
 ARG CLAUDE_CODE_VERSION=2.1.318
@@ -17,7 +18,7 @@ RUN set -eux; \
     cp "$(readlink -f /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe)" /claude; \
     /claude --version
 
-FROM kodehub/test-core:dev
+FROM kodehub/core-worker:dev
 COPY --from=claude /claude /usr/local/bin/claude
 COPY --from=kodehub /usr/local/bin/kodehub /usr/local/bin/kodehub
 COPY --from=kodehub /app/recordings /app/recordings

@@ -1195,10 +1195,18 @@ impl Store {
                     "FOR id IN @vids LET v = DOCUMENT(id) FILTER v != null LET n = DOCUMENT(v.node)
                        SORT n.display_name
                        RETURN {name: n.display_name, kind: v.kind, language: v.language,
-                               signature: v.signature, body: v.body}",
+                               signature: v.signature, body: v.body, body_ref: v.body_ref}",
                     json!({"vids": vids}),
                 )
                 .await?;
+            // a large body lives in the object store (H-3): the agent reads the source, never
+            // an empty body; a body that cannot be fetched fails the read
+            for c in code.iter_mut() {
+                self.hydrate_source(c).await?;
+                if let Some(o) = c.as_object_mut() {
+                    o.remove("body_ref");
+                }
+            }
         } else {
             let project_node = self.project_node()?;
             let kids: Vec<String> = tree_children(&t, &node, &project_node)

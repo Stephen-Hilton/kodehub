@@ -6,6 +6,10 @@
 //! caller must hold at least `read` (GET) or `write` (anything else) on it. The handler then runs
 //! with that project as the request scope, so concurrent requests never share a project.
 //!
+//! The check itself is `check`. A hub with a gateway (build spec O-5) runs it in the gateway,
+//! which hands the orchestrator its verdict; the orchestrator then serves nothing that did not
+//! come through the gateway. A hub without one (`make dev`, tests) runs it here.
+//!
 //! Human-only actions keep their v0.05 check (`require_ui`): this layer strips any
 //! client-supplied `x-kodehub-ui` header and sets it only for a human signed in with a session,
 //! so agents (external or containerized) can never perform them.
@@ -15,7 +19,8 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use kodehub_store::identity::Permission;
-use kodehub_store::Principal;
+use kodehub_store::{Principal, Store};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::AppState;
@@ -47,6 +52,8 @@ const UNSCOPED: &[&str] = &[
     "/api/hubs",
     "/api/cluster",
     "/api/global/",
+    // the object store belongs to the installation (A7)
+    "/api/object-store",
 ];
 
 /// The only writes a remote agent may make (D-061): add work items, edit requirements and use
@@ -79,7 +86,7 @@ pub fn remote_agent_may_write(path: &str) -> bool {
 }
 
 /// The selected project for a request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectCtx {
     pub id: String,
     pub permission: Permission,
@@ -111,7 +118,7 @@ fn forbidden(msg: &str) -> Response {
 /// Pick the project for a request: explicit, else the caller's default, else the only project
 /// an internal token is bound to, else the first visible project.
 async fn choose_project(
-    s: &AppState,
+    store: &Store,
     p: &Principal,
     explicit: Option<String>,
 ) -> Result<Option<String>, Box<Response>> {
@@ -124,14 +131,14 @@ async fn choose_project(
         }
     }
     let user = kodehub_store::settings::human_of(p);
-    if let Ok(u) = s.store.get_user(&user).await {
+    if let Ok(u) = store.get_user(&user).await {
         if let Some(d) = u["default_project"].as_str() {
-            if matches!(s.store.project_permission(p, d).await, Ok(Some(_))) {
+            if matches!(store.project_permission(p, d).await, Ok(Some(_))) {
                 return Ok(Some(d.to_string()));
             }
         }
     }
-    match s.store.visible_projects(p).await {
+    match store.visible_projects(p).await {
         Ok(v) => Ok(v.first().and_then(|x| x["id"].as_str()).map(str::to_string)),
         Err(e) => Err(Box::new(crate::ApiError::from(e).into_response())),
     }
@@ -148,71 +155,93 @@ fn project_in_path(path: &str) -> Option<String> {
     Some(rest.split('/').next()?.to_string())
 }
 
-pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_string();
-    // the client may never assert "I am the UI" itself
-    req.headers_mut().remove("x-kodehub-ui");
-    if !path.starts_with("/api/") || PUBLIC.contains(&path.as_str()) {
-        let method = req.method().clone();
-        let resp = next.run(req).await;
-        if method != Method::GET && path.starts_with("/api/auth/") {
-            let _ = s
-                .store
-                .audit(
-                    None,
-                    None,
-                    &format!("{method} {path}"),
-                    resp.status().as_u16(),
-                    json!({}),
-                )
-                .await;
-        }
-        return resp;
+/// Who is calling and which project the call is about: the outcome of authentication and
+/// authorization. The gateway works it out and hands it to the orchestrator (`GATEWAY_AUTH`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Verdict {
+    pub principal: Principal,
+    pub project: Option<ProjectCtx>,
+}
+
+/// The outcome of the check on one request.
+pub enum Gate {
+    /// No credential is needed (sign-in, registration, health, anything outside `/api/`).
+    Public,
+    Allowed(Box<Verdict>),
+    Refused(Box<Response>),
+}
+
+/// Header carrying the secret the gateway and the orchestrator share. A request without it is
+/// not from the gateway, and an orchestrator behind a gateway refuses it.
+pub const GATEWAY_SECRET: &str = "x-kodehub-gateway";
+/// Header carrying the gateway's `Verdict` (base64 JSON). Only read next to a valid
+/// `GATEWAY_SECRET`; the gateway removes any copy a client sends.
+pub const GATEWAY_AUTH: &str = "x-kodehub-auth";
+
+impl Verdict {
+    pub fn encode(&self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_vec(self).unwrap_or_default())
     }
-    let token = req
-        .headers()
+    pub fn decode(s: &str) -> Option<Verdict> {
+        use base64::Engine as _;
+        let raw = base64::engine::general_purpose::STANDARD.decode(s).ok()?;
+        serde_json::from_slice(&raw).ok()
+    }
+}
+
+/// Authentication and authorization of one request (spec §6, §13A; build spec O-5, H-21):
+/// the session or token, what a remote agent may write, and the caller's permission on the
+/// project. People and agents go through the same check. It runs in the gateway; a hub
+/// without a gateway (`make dev`, tests) runs it in the server itself.
+pub async fn check(
+    store: &Store,
+    method: &Method,
+    path: &str,
+    query: Option<&str>,
+    headers: &axum::http::HeaderMap,
+) -> Gate {
+    if !path.starts_with("/api/") || PUBLIC.contains(&path) {
+        return Gate::Public;
+    }
+    let refuse = |r: Response| Gate::Refused(Box::new(r));
+    let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|t| t.trim().to_string())
-        .or_else(|| query_param(req.uri().query(), "token"));
+        .or_else(|| query_param(query, "token"));
     let Some(token) = token else {
-        return unauthorized("sign in required");
+        return refuse(unauthorized("sign in required"));
     };
-    let principal = match s.store.authenticate(&token).await {
+    let principal = match store.authenticate(&token).await {
         Ok(p) => p,
-        Err(_) => return unauthorized("invalid or expired token"),
+        Err(_) => return refuse(unauthorized("invalid or expired token")),
     };
-    if principal.is_human() {
-        if let Ok(v) = HeaderValue::from_str(&s.ui_token) {
-            req.headers_mut().insert("x-kodehub-ui", v);
-        }
-    }
-    let method = req.method().clone();
-    if principal.is_remote_agent() && method != Method::GET && !remote_agent_may_write(&path) {
-        return forbidden(
+    if principal.is_remote_agent() && method != Method::GET && !remote_agent_may_write(path) {
+        return refuse(forbidden(
             "remote agents add work items, edit requirements and start tests; \
              code, builds and deployments are changed only by Kodehub's internal agents",
-        );
+        ));
     }
     let needs_project = !UNSCOPED.iter().any(|u| path.starts_with(u));
     let mut project: Option<ProjectCtx> = None;
     if needs_project {
-        let explicit = req
-            .headers()
+        let explicit = headers
             .get("x-kodehub-project")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
-            .or_else(|| query_param(req.uri().query(), "project"));
-        let id = match choose_project(&s, &principal, explicit).await {
+            .or_else(|| query_param(query, "project"));
+        let id = match choose_project(store, &principal, explicit).await {
             Ok(Some(id)) => id,
-            Ok(None) => return forbidden("no project: create one or ask for access"),
-            Err(r) => return *r,
+            Ok(None) => return refuse(forbidden("no project: create one or ask for access")),
+            Err(r) => return Gate::Refused(r),
         };
-        let perm = match s.store.project_permission(&principal, &id).await {
+        let perm = match store.project_permission(&principal, &id).await {
             Ok(Some(p)) => p,
-            Ok(None) => return forbidden(&format!("no access to project `{id}`")),
-            Err(e) => return crate::ApiError::from(e).into_response(),
+            Ok(None) => return refuse(forbidden(&format!("no access to project `{id}`"))),
+            Err(e) => return refuse(crate::ApiError::from(e).into_response()),
         };
         let need = if method == Method::GET {
             Permission::Read
@@ -221,19 +250,93 @@ pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next)
         };
         // reading endpoints that use POST for a query body
         let read_post = matches!(
-            path.as_str(),
+            path,
             "/api/query" | "/api/traverse" | "/api/releases/bisect" | "/api/documents/render"
         );
         if perm < need && !(read_post && perm >= Permission::Read) {
-            return forbidden(&format!(
+            return refuse(forbidden(&format!(
                 "`{}` access to project `{id}` is required",
                 need.as_str()
-            ));
+            )));
         }
         project = Some(ProjectCtx {
             id: id.clone(),
             permission: perm,
         });
+    }
+    Gate::Allowed(Box::new(Verdict { principal, project }))
+}
+
+/// True when the request carries the secret of this hub's gateway.
+fn from_gateway(secret: &str, headers: &axum::http::HeaderMap) -> bool {
+    let presented = headers
+        .get(GATEWAY_SECRET)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    crate::constant_eq(presented.as_bytes(), secret.as_bytes())
+}
+
+pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+    // the client may never assert "I am the UI" itself
+    req.headers_mut().remove("x-kodehub-ui");
+    let gate = match &s.gateway_secret {
+        // behind a gateway: the gateway has authenticated and authorized the call, and nothing
+        // that did not come through it is served (probes excepted: health reveals nothing)
+        Some(secret) => {
+            if method == Method::GET && path == "/health" {
+                Gate::Public
+            } else if !from_gateway(secret, req.headers()) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"error": "calls to this hub go through its gateway",
+                                      "kind": "gateway_required"})),
+                )
+                    .into_response();
+            } else {
+                let verdict = req
+                    .headers()
+                    .get(GATEWAY_AUTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(Verdict::decode);
+                match verdict {
+                    Some(v) => Gate::Allowed(Box::new(v)),
+                    None if !path.starts_with("/api/") || PUBLIC.contains(&path.as_str()) => {
+                        Gate::Public
+                    }
+                    None => return unauthorized("sign in required"),
+                }
+            }
+        }
+        None => check(&s.store, &method, &path, req.uri().query(), req.headers()).await,
+    };
+    req.headers_mut().remove(GATEWAY_SECRET);
+    req.headers_mut().remove(GATEWAY_AUTH);
+    let Verdict { principal, project } = match gate {
+        Gate::Refused(r) => return *r,
+        Gate::Public => {
+            let resp = next.run(req).await;
+            if method != Method::GET && path.starts_with("/api/auth/") {
+                let _ = s
+                    .store
+                    .audit(
+                        None,
+                        None,
+                        &format!("{method} {path}"),
+                        resp.status().as_u16(),
+                        json!({}),
+                    )
+                    .await;
+            }
+            return resp;
+        }
+        Gate::Allowed(v) => *v,
+    };
+    if principal.is_human() {
+        if let Ok(v) = HeaderValue::from_str(&s.ui_token) {
+            req.headers_mut().insert("x-kodehub-ui", v);
+        }
     }
     req.extensions_mut().insert(principal.clone());
     if let Some(p) = &project {

@@ -1,5 +1,6 @@
-# Kind cluster for a laptop (spec §3). Host ports: 18529 ArangoDB, 17878 Kodehub server/UI,
-# 19000 storage service. Images are loaded with `kind load`, never pulled from a registry.
+# Kind cluster for a laptop (spec §3). Host ports: 17878 core-gateway (the API, MCP and the web
+# application: the one way in), and two ports for development and tests only: 18529 ArangoDB
+# and 19000 core-storage. Images are loaded with `kind load`, never pulled from a registry.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: kodehub

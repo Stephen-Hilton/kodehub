@@ -80,7 +80,7 @@ pub async fn agent(runner: &Runner, input: &Value) -> Result<Value> {
     let task: kodehub_agents::AgentTask = serde_json::from_value(input["task"].clone())?;
     let server = input["server_url"]
         .as_str()
-        .unwrap_or("http://kodehub-server:7878");
+        .unwrap_or("http://core-gateway:7878");
     let out = match input["backend"].as_str().unwrap_or("claude_code") {
         "recorded" if !input["recorded_output"].is_null() => {
             // the server keeps the recording's position and hands this task its answer

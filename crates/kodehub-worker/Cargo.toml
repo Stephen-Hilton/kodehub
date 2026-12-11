@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "Entrypoint of Kodehub's deterministic containers: build, test, git import and export (no LLM)"
 
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
+[package.metadata.kodehub]
+layer = "core"
+
 [[bin]]
 name = "kodehub-worker"
 path = "src/main.rs"

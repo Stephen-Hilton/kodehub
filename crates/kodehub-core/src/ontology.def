@@ -398,18 +398,20 @@ node component_versions component_version project immutable | An immutable compo
 
 node code_versions code_version project immutable | An immutable code version.
   signature text req
-  body text req
+  body text req | Empty when body_ref is set.
   attributes document opt
   content_hash hash sys | Key. Hash of canonical content.
   work_item ref sys
+  body_ref document sys + | A body larger than the project's source_inline_max_bytes lives in object storage: {hash, location, size} (H-3).
   kind text sys +
   language text sys +
   node ref(code) sys +
 
 node test_versions test_version project immutable | An immutable test version.
-  body text req
+  body text req | Empty when body_ref is set.
   content_hash hash sys | Key.
   work_item ref sys
+  body_ref document sys + | As on code_version (H-3).
   signature text opt +
   attributes document opt +
   kind text sys +

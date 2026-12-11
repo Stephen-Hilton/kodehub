@@ -15,8 +15,25 @@ fs.mkdirSync(home, { recursive: true });
 fs.writeFileSync(path.join(home, "config.toml"), '[agents]\nbackend = "recorded"\nhuman_approves_plans = true\n');
 const db = process.env.KODEHUB_E2E_DB ?? `kodehub_e2e_${Date.now()}`;
 process.env.KODEHUB_E2E_DB = db;
+// The hub runs as it is deployed (build spec A7): core-gateway is the entry point (7989),
+// the orchestrator behind it (7988) serves only what came through the gateway, and objects go
+// to a storage service (7990) that has an "object store in the cluster" next to it (7991; a
+// second storage service stands in for SeaweedFS).
 const SERVER_PORT = 7989;
+const ORCHESTRATOR_PORT = 7988;
+const STORAGE_PORT = 7990;
+const CLUSTER_STORE_PORT = 7991;
 const UI_PORT = 1431;
+const GATEWAY_SECRET = "e2e-gateway-secret-0123456789";
+const objects = path.join(home, `objects-${db}`);
+process.env.KODEHUB_E2E_OBJECTS = objects;
+const bin = (name: string) => path.join(repo, "target/debug", name);
+const base = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
+const arango = {
+  KODEHUB_DB: db,
+  ...(process.env.KODEHUB_ARANGO_URL ? { KODEHUB_ARANGO_URL: process.env.KODEHUB_ARANGO_URL } : {}),
+  ...(process.env.KODEHUB_ARANGO_PASSWORD ? { KODEHUB_ARANGO_PASSWORD: process.env.KODEHUB_ARANGO_PASSWORD } : {}),
+};
 
 export default defineConfig({
   testDir: "./e2e",
@@ -34,18 +51,64 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `${path.join(repo, "target/debug/kodehub-server")}`,
+      command: bin("kodehub-storage"),
+      url: `http://127.0.0.1:${CLUSTER_STORE_PORT}/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: { ...base, KODEHUB_STORAGE_BIND: `127.0.0.1:${CLUSTER_STORE_PORT}`, KODEHUB_STORAGE_DIR: path.join(objects, "cluster"), KODEHUB_STORAGE_TOKEN: "e2e-cluster-store" },
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+    {
+      command: bin("kodehub-storage"),
+      url: `http://127.0.0.1:${STORAGE_PORT}/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: {
+        ...base,
+        KODEHUB_STORAGE_BIND: `127.0.0.1:${STORAGE_PORT}`,
+        KODEHUB_STORAGE_DIR: path.join(objects, "disk"),
+        KODEHUB_STORAGE_TOKEN: "e2e-storage",
+        KODEHUB_STORAGE_UPSTREAM_URL: `http://127.0.0.1:${CLUSTER_STORE_PORT}`,
+        KODEHUB_STORAGE_UPSTREAM_BUCKET: "kodehub-objects",
+        KODEHUB_STORAGE_UPSTREAM_AUTH: "bearer",
+        KODEHUB_STORAGE_UPSTREAM_TOKEN: "e2e-cluster-store",
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+    {
+      command: bin("kodehub-server"),
+      url: `http://127.0.0.1:${ORCHESTRATOR_PORT}/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: {
+        ...base,
+        ...arango,
+        KODEHUB_BIND: `127.0.0.1:${ORCHESTRATOR_PORT}`,
+        KODEHUB_GATEWAY_SECRET: GATEWAY_SECRET,
+        KODEHUB_INTERNAL_URL: `http://127.0.0.1:${SERVER_PORT}`,
+        KODEHUB_STORAGE_URL: `http://127.0.0.1:${STORAGE_PORT}`,
+        KODEHUB_STORAGE_TOKEN: "e2e-storage",
+        KODEHUB_HOME: home,
+        KODEHUB_CARGO_TARGET: path.join(repo, ".kode/test/cargo-target"),
+        KODEHUB_PYENV: path.join(repo, ".kode/test/pyenv"),
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+    {
+      command: bin("core-gateway"),
       url: `http://127.0.0.1:${SERVER_PORT}/health`,
       reuseExistingServer: false,
       timeout: 60_000,
       env: {
-        KODEHUB_DB: db,
-        KODEHUB_BIND: `127.0.0.1:${SERVER_PORT}`,
+        ...base,
+        ...arango,
+        KODEHUB_GATEWAY_BIND: `127.0.0.1:${SERVER_PORT}`,
+        KODEHUB_GATEWAY_SECRET: GATEWAY_SECRET,
+        KODEHUB_ORCHESTRATOR_URL: `http://127.0.0.1:${ORCHESTRATOR_PORT}`,
         KODEHUB_HOME: home,
-        KODEHUB_CARGO_TARGET: path.join(repo, ".kode/test/cargo-target"),
-        KODEHUB_PYENV: path.join(repo, ".kode/test/pyenv"),
-        PATH: process.env.PATH ?? "",
-        HOME: process.env.HOME ?? "",
       },
       stdout: "ignore",
       stderr: "pipe",

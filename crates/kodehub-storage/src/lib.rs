@@ -9,7 +9,7 @@ pub mod server;
 
 pub use backend::{LocalBackend, ObjectInfo, Upstream, UpstreamAuth};
 pub use client::{artifact_key, StorageClient, BUCKET};
-pub use server::{Mode, Storage};
+pub use server::{Mode, Storage, StoreChoice};
 
 /// Build a storage service from `KODEHUB_STORAGE_*` environment variables.
 pub fn from_env() -> anyhow::Result<Storage> {

@@ -49,13 +49,16 @@ crates/
   kodehub-runner     build cache, test bundles, container jobs (Kubernetes Jobs or local)
   kodehub-agents     proposal engine, agent types and actions, backends (Claude Code, API,
                      recorded, container), environment gates
-  kodehub-server     API + orchestrator + agent dispatcher + remote MCP (OAuth) + the UI
+  kodehub-server     the hub (API, orchestrator, agent dispatcher, remote MCP over OAuth) and two
+                     more programs: core-gateway (the one way in) and core-web (the web app)
   kodehub-scheduler  thin scheduler container (timers and triggers)
-  kodehub-storage    storage service: S3-style objects, local / cloud / hybrid, project backups
+  kodehub-storage    storage service: S3-style objects on its own disk, SeaweedFS or your S3
+                     bucket (chosen in settings while it runs), project backups
   kodehub-worker     deterministic containers: build, test, git import/export, transcribe, agent
   kodehub-cli        `kodehub` CLI and `kodehub mcp` (stdio MCP over the same API)
 app/                 React + TypeScript + Cytoscape UI, Tauri v2 desktop shell
-deploy/              Kind cluster, Kubernetes manifests, images
+deploy/              Kind cluster, Kubernetes manifests by layer (core, hosted), images;
+                     deploy/README.md lists every container
 examples/auth-poc    seed project (doc 08)
 ```
 
@@ -67,16 +70,21 @@ examples/auth-poc    seed project (doc 08)
 
 ## Run it
 
-Everything in Kind (server + UI on http://127.0.0.1:17878):
+Everything in Kind (the API, MCP and the web application on http://127.0.0.1:17878):
 
 ```sh
 cd app && npm install && cd ..   # once
-make up                          # Kind cluster, images, ArangoDB, storage, server, schedulers
+make up                          # Kind cluster, images, and the core: gateway, orchestrator,
+                                 # ArangoDB, storage, web application, schedulers
 ```
 
-Objects stay on the storage service's own volume by default. To add a self-hosted S3 cold tier
-(SeaweedFS, Apache 2.0) with scheduled per-project backups:
-`KODEHUB_STORAGE_BACKEND=seaweedfs scripts/k8s.sh deploy` (D-054).
+What runs is the core: `core-gateway` (the only way in; it checks every caller), behind it
+`core-orchestrator`, ArangoDB, `core-storage`, `core-web` and `core-scheduler`. The containers,
+their images and their layers are listed in `deploy/README.md`.
+
+Objects stay on the storage service's own volume by default. To keep them in the SeaweedFS that
+runs in the cluster, or in your own S3 bucket, choose it under Configuration → Object store; the
+change takes effect at once, with no redeploy (D-093).
 
 Sign in (the first account administers the installation), create a project (or load the auth
 example on an empty map), and watch the Work screen. Agents in the cluster need a credential in
@@ -150,6 +158,14 @@ migration, the retired-terms check): `kodehub-core/src/semver.rs`,
 `kodehub-store/tests/b1_releases.rs`, `kodehub-server/tests/b1_releases_api.rs`,
 `kodehub-core/tests/terms_check.rs`, `app/e2e/releases.spec.ts`. The CLI: `kodehub release
 new|list|show|verify|freeze|diff`.
+
+Build spec A7 (packaging and naming, the gateway, the object store setting, large source bodies
+in object storage): `kodehub-server/tests/s5_gateway.rs`, `s5_object_store.rs`,
+`kodehub-store/tests/s5_objects.rs`, `kodehub-storage/tests/s5_storage.rs`,
+`kodehub-core/tests/packaging_check.rs` (the two checks `scripts/check-packaging.sh` and
+`scripts/check-layers.sh`), `app/e2e/object-store.spec.ts`, and the cluster smoke test
+(`scripts/k8s.sh smoke`). `make test-gateway` runs the server's whole integration suite through
+the gateway.
 
 Build spec A11 and C6 (documentation: one document per node, computed staleness, the
 documentation agent, release documents, the project page and the documentation buttons):

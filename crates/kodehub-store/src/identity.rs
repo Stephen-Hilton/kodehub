@@ -328,6 +328,87 @@ impl Store {
         Ok(public_user(&created))
     }
 
+    /// Delete a person's account and everything that only exists for it: their sessions and
+    /// tokens, their agent users, their credentials and settings, their shares and
+    /// memberships. Refused while they own a project (delete or hand over the project first)
+    /// and for the system admin. The audit trail keeps what they did.
+    pub async fn delete_user(&self, key: &str) -> Result<()> {
+        let u = self.get_user(key).await?;
+        if u["is_admin"] == true {
+            return Err(StoreError::Conflict(
+                "the system admin's account cannot be deleted".into(),
+            ));
+        }
+        let id = format!("{USERS}/{key}");
+        let owned = self
+            .g_aql(
+                "FOR p IN @@p FILTER p.owner == @o RETURN p.name",
+                json!({"@p": PROJECTS, "o": id}),
+            )
+            .await?;
+        if !owned.is_empty() {
+            return Err(StoreError::Conflict(format!(
+                "this account still owns {} project(s): delete them or hand them over first",
+                owned.len()
+            )));
+        }
+        // the agent users that act for this person, with their tokens and shares
+        let agents = self
+            .g_aql(
+                "FOR e IN @@a FILTER e._to == @u RETURN PARSE_IDENTIFIER(e._from).key",
+                json!({"@a": ACTS_FOR, "u": id}),
+            )
+            .await?;
+        let mut holders = vec![(USERS, key.to_string())];
+        holders.extend(
+            agents
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|a| (REMOTE_AGENTS, a.to_string())),
+        );
+        for (coll, k) in &holders {
+            let hid = format!("{coll}/{k}");
+            self.g_aql(
+                "FOR t IN @@t FILTER t.user == @k REMOVE t IN @@t",
+                json!({"@t": TOKENS, "k": k}),
+            )
+            .await?;
+            for edges in [ACCESS, MEMBER_OF, ACTS_FOR] {
+                self.g_aql(
+                    "FOR e IN @@e FILTER e._from == @id OR e._to == @id REMOVE e IN @@e",
+                    json!({"@e": edges, "id": hid}),
+                )
+                .await?;
+            }
+            self.leave_hub(&hid).await?;
+            self.g_aql(
+                "REMOVE @k IN @@c OPTIONS {ignoreErrors: true}",
+                json!({"@c": coll, "k": k}),
+            )
+            .await?;
+        }
+        self.g_aql(
+            "FOR s IN @@s FILTER s.user == @k REMOVE s IN @@s",
+            json!({"@s": SESSIONS, "k": key}),
+        )
+        .await?;
+        // credentials and settings stored at this person's scope
+        let scope = format!("user:{key}");
+        self.g_aql(
+            "FOR c IN @@c FILTER c.scope == @scope
+               LET gone = (FOR e IN @@sec FILTER e._from == c._id REMOVE e IN @@sec RETURN 1)
+               REMOVE c IN @@c",
+            json!({"@c": crate::credentials::CREDENTIALS, "@sec": crate::credentials::SECURES, "scope": scope}),
+        )
+        .await?;
+        self.g_aql(
+            "FOR s IN @@s FILTER s.scope == @scope REMOVE s IN @@s",
+            json!({"@s": crate::settings::SETTINGS, "scope": scope}),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn get_user(&self, key: &str) -> Result<Value> {
         self.g_get(USERS, key)
             .await?

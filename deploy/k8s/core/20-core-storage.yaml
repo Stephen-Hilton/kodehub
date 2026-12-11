@@ -1,0 +1,60 @@
+# core-storage: the object storage service (spec §3.4, build spec A7). One S3-style interface
+# for built artifacts, large source files and backups; the graph holds only hash and location.
+# Where the bytes live is chosen in the web application's settings (Configuration → Object
+# store) and applied by the orchestrator without a redeploy: this service's own volume, the
+# SeaweedFS in this cluster (25-seaweedfs.yaml, reached with the `storage-upstream` Secret that
+# scripts/k8s.sh writes), or the customer's own S3 bucket.
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-storage
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  # A host port for development and the smoke test (127.0.0.1:19000 in Kind); every call needs
+  # the storage token. It is not an entry point for the API or MCP: only the gateway is.
+  type: NodePort
+  selector: { app: core-storage }
+  ports: [{ name: http, port: 9000, targetPort: 9000, nodePort: 30900 }]
+---
+# (the claim keeps its first name: renaming it would drop the stored objects)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: storage-data
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 10Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core-storage
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: core-storage } }
+  template:
+    metadata: { labels: { app: core-storage, kodehub/layer: core } }
+    spec:
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: core-storage
+          image: kodehub/core-storage:dev
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef: { name: storage-profile, optional: true }
+            - secretRef: { name: storage-upstream, optional: true }
+          env:
+            - { name: KODEHUB_STORAGE_DIR, value: /data/objects }
+            - name: KODEHUB_STORAGE_TOKEN
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: storage-token } }
+          ports: [{ containerPort: 9000 }]
+          readinessProbe: { httpGet: { path: /health, port: 9000 }, periodSeconds: 2 }
+          resources: { requests: { cpu: 50m, memory: 64Mi } }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: storage-data } }]

@@ -12,16 +12,17 @@ export KODEHUB_DB ?= kodehub
 -include local.mk
 export KODEHUB_ENV_FILE ?=
 
-.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms test test-unit test-integration app-check ui-test live-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
+.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms packaging layers test test-unit test-integration test-gateway app-check ui-test live-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
 
 help:
-	@echo "make up       the whole stack in Kind (server + UI on http://127.0.0.1:17878)"
+	@echo "make up       the core in Kind (API, MCP and the web application through core-gateway on http://127.0.0.1:17878)"
 	@echo "make dev      ArangoDB in Kind + kodehub-server on the host (fast dev loop)"
 	@echo "make kind-down  delete the Kind cluster"
 	@echo "make seed     import examples/auth-poc (server must be running)"
 	@echo "make desktop  Tauri desktop app (with make dev running)"
 	@echo "make live-test  live agent tests on the Claude Code backend (DEV#_TOKEN by name)"
-	@echo "make check    fmt, clippy -D warnings, retired-terms check, unit + integration tests, UI typecheck/unit + Playwright e2e"
+	@echo "make check    fmt, clippy -D warnings, retired-terms, packaging and layer checks, unit + integration tests"
+	@echo "              (the server's again through the gateway), UI typecheck/unit + Playwright e2e, the cluster check"
 	@echo "make ui-test  Playwright end-to-end tests of the desktop UI (web build)"
 
 # ArangoDB in the Kind cluster (creates the cluster on first use)
@@ -31,25 +32,25 @@ db kind-up:
 db-down kind-down:
 	scripts/k8s.sh down
 
-# Build the server-side image and load it into Kind
+# Build the core-* and hosted-* images (deploy/README.md lists them) and load them into Kind
 images:
 	scripts/k8s.sh images
 
-# Deploy every component into Kind and wait for it
+# Deploy the core layer (deploy/k8s/core/, and nothing else) into Kind and wait for it
 deploy:
 	scripts/k8s.sh deploy
 
 k8s-smoke:
 	scripts/k8s.sh smoke
 
-# The storage service against SeaweedFS (the optional S3 cold tier) in the cluster
+# The storage service against SeaweedFS (the object store in the cluster), speaking S3
 seaweed-check:
 	scripts/k8s.sh seaweed-check
 
-# The cluster path end to end: image, deploy, smoke test, the S3 tier
+# The cluster path end to end: images, deploy, smoke test (gateway, layers, a full run), S3
 k8s-check: images deploy k8s-smoke seaweed-check
 
-# The whole stack in Kind
+# The core in Kind
 up: k8s-check
 	@echo "Kodehub: http://127.0.0.1:17878"
 
@@ -87,7 +88,12 @@ test-unit:
 test-integration: db build
 	cargo test --workspace --test '*'
 
-test: test-unit test-integration
+# The server's integration tests once more with every call going through core-gateway to an
+# orchestrator that serves only the gateway (build spec O-5: same results as before)
+test-gateway: db build
+	KODEHUB_TEST_VIA_GATEWAY=1 cargo test -p kodehub-server --test '*'
+
+test: test-unit test-integration test-gateway
 
 app-check:
 	@if [ -d app/node_modules ]; then cd app && npm run --silent typecheck && npm run --silent test:unit; else echo "app/node_modules missing: run 'cd app && npm install'"; exit 1; fi
@@ -96,7 +102,15 @@ app-check:
 terms:
 	scripts/check-terms.sh
 
-check: fmt lint terms test app-check ui-test k8s-check
+# Names, labels and layer directories of images and workloads (build spec A7: P-1, P-3)
+packaging:
+	scripts/check-packaging.sh
+
+# Core code never depends on hosted code (build spec A7: P-4)
+layers:
+	scripts/check-layers.sh
+
+check: fmt lint terms packaging layers test app-check ui-test k8s-check
 	@echo "make check: all green"
 
 # Live tests with real Claude Code agents (subscription token chosen by env var NAME).

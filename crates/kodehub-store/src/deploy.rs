@@ -129,7 +129,7 @@ impl Store {
                 .insert_ignore(
                     "container_images",
                     &json!({"_key": image_key, "name": DEPLOY_IMAGE, "purpose": "deploy",
-                            "image": "kodehub/worker:dev", "layers": ["core"],
+                            "image": "kodehub/core-worker:dev", "layers": ["core"],
                             "description": "Deploys a release's containers into a Kubernetes namespace",
                             "source": "default", "created_at": now_iso()}),
                     None,

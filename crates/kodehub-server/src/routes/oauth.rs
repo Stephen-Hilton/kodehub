@@ -309,6 +309,24 @@ pub async fn token(State(s): State<AppState>, Form(f): Form<BTreeMap<String, Str
     }
 }
 
+/// The answer to an MCP call without a valid token: 401 with a pointer to the OAuth metadata
+/// (spec §13A.2). The gateway gives the same answer.
+pub fn mcp_unauthorized(headers: &HeaderMap) -> Response {
+    let b = base(headers);
+    let mut r = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"error": "invalid_token"})),
+    )
+        .into_response();
+    if let Ok(v) = HeaderValue::from_str(&format!(
+        "Bearer resource_metadata=\"{b}/.well-known/oauth-protected-resource\""
+    )) {
+        r.headers_mut()
+            .insert(axum::http::header::WWW_AUTHENTICATE, v);
+    }
+    r
+}
+
 /// MCP over HTTP: the caller's bearer token is checked here and then used, unchanged, for every
 /// API call the tools make — permissions, scoping and audit are the API's.
 pub async fn mcp(
@@ -317,20 +335,7 @@ pub async fn mcp(
     body: axum::body::Bytes,
 ) -> Response {
     let b = base(&headers);
-    let unauthorized = || {
-        let mut r = (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "invalid_token"})),
-        )
-            .into_response();
-        if let Ok(v) = HeaderValue::from_str(&format!(
-            "Bearer resource_metadata=\"{b}/.well-known/oauth-protected-resource\""
-        )) {
-            r.headers_mut()
-                .insert(axum::http::header::WWW_AUTHENTICATE, v);
-        }
-        r
-    };
+    let unauthorized = || mcp_unauthorized(&headers);
     let Some(token) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

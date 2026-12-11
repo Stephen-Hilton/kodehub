@@ -377,7 +377,7 @@ pub async fn list_symbols(State(s): State<AppState>) -> ApiResult<Vec<Value>> {
 pub async fn get_version(State(s): State<AppState>, Path(h): Path<String>) -> ApiResult<Value> {
     let k = s.store.db.pkey(key_of(&h))?;
     for c in ["code_versions", "test_versions"] {
-        match s.store.db.get(c, &k, None).await {
+        match s.store.get_node(&format!("{c}/{k}")).await {
             Ok(v) => return Ok(Json(v)),
             Err(e) if e.is_not_found() => {}
             Err(e) => return Err(e.into()),
@@ -399,7 +399,7 @@ pub async fn symbol_detail(State(s): State<AppState>, Path(key): Path<String>) -
     } else {
         "code_versions"
     };
-    let version = s.store.db.get(vcoll, &cs.version, None).await?;
+    let version = s.store.get_node(&format!("{vcoll}/{}", cs.version)).await?;
     let history = s.store.version_history(&key).await?;
     let parsed = parse_signature(cs.language, version["signature"].as_str().unwrap_or(""));
     let (runnable, reason) = match kodehub_render::runnable(&g, &key) {

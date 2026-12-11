@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
 # Kind cluster lifecycle for Kodehub (spec §3: Kubernetes everywhere, Kind on a laptop).
 #   scripts/k8s.sh up        create the cluster (if missing), secrets, ArangoDB
-#   scripts/k8s.sh images    build kodehub/kodehub:dev and load it (and arangodb:3.12) into Kind
-#   scripts/k8s.sh deploy    apply every manifest and wait for the stack
-#   scripts/k8s.sh smoke     health of server, storage and the DB through the host ports
+#   scripts/k8s.sh images    build the core-* and hosted-* images and load them into Kind
+#   scripts/k8s.sh deploy    apply the core layer (deploy/k8s/core/) and wait for the stack
+#   scripts/k8s.sh smoke     the stack through its gateway, the layers, and an end-to-end run
 #   scripts/k8s.sh seaweed-check   run the storage service's S3 test against in-cluster SeaweedFS
 #   scripts/k8s.sh down      delete the cluster
-# KODEHUB_STORAGE_BACKEND=seaweedfs (on deploy) runs storage in hybrid mode with SeaweedFS as
-# the cold tier; the default, local, keeps every object on the storage service's own volume.
+# Local applies only deploy/k8s/core/. deploy/k8s/hosted/ is the hosted layer on top; it is
+# validated (dry run) by the smoke test and never applied here. Image and workload names are
+# listed in deploy/README.md. Where objects are kept (the storage service's disk, the SeaweedFS
+# in this cluster, or your own S3 bucket) is chosen in the web application, not here.
 set -euo pipefail
 CLUSTER=kodehub
 NS=kodehub
 CTX="kind-$CLUSTER"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 K="kubectl --context $CTX"
+CORE="$ROOT/deploy/k8s/core"
+HOSTED="$ROOT/deploy/k8s/hosted"
+# every image this repository builds (build spec P-1: core-* or hosted-*)
+CORE_TARGETS="core-gateway core-orchestrator core-storage core-web core-scheduler core-worker core-worker-build"
+WORKER_TYPES="core-worker-rust core-worker-python core-worker-transcribe"
 SECRETS="${KODEHUB_HOME:-$ROOT/.kode}/k8s-secrets.env"
 SEAWEED_IMAGE=chrislusf/seaweedfs:3.97
 
@@ -24,7 +31,7 @@ ensure_cluster() {
     kind create cluster --config "$ROOT/deploy/kind/cluster.yaml" --wait 120s
     if [ -n "$prev" ]; then kubectl config use-context "$prev" >/dev/null; fi
   fi
-  $K apply -f "$ROOT/deploy/k8s/00-namespace.yaml" >/dev/null
+  $K apply -f "$CORE/00-namespace.yaml" >/dev/null
   # secrets are generated once per laptop and never committed
   mkdir -p "$(dirname "$SECRETS")"
   if [ ! -f "$SECRETS" ]; then
@@ -40,6 +47,10 @@ ensure_cluster() {
     ( umask 077
       echo "s3-access-key=kodehub$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
       echo "s3-secret-key=$(head -c 30 /dev/urandom | base64 | tr -d '/+=')" ) >> "$SECRETS"
+  fi
+  # added with the gateway: the secret core-gateway and core-orchestrator share (O-5)
+  if ! grep -q '^gateway-secret=' "$SECRETS"; then
+    ( umask 077; echo "gateway-secret=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')" >> "$SECRETS" )
   fi
   $K -n $NS create secret generic kodehub-secrets --from-env-file="$SECRETS" \
     --dry-run=client -o yaml | $K apply -f - >/dev/null
@@ -59,13 +70,18 @@ load_image() {
   fi
 }
 
+# One read from the cluster's ArangoDB as root (path under http://127.0.0.1:18529).
+# The password is the Makefile's local development default unless overridden.
+ARANGO_ROOT="root:${KODEHUB_ARANGO_PASSWORD:-kodehub}"
+arango_get() { curl -sf -u "$ARANGO_ROOT" "http://127.0.0.1:18529$1"; }
+
 db() {
   ensure_cluster
   load_image arangodb:3.12
-  $K apply -f "$ROOT/deploy/k8s/10-arangodb.yaml" >/dev/null
+  $K apply -f "$CORE/10-arangodb.yaml" >/dev/null
   $K -n $NS rollout status statefulset/arangodb --timeout=240s >/dev/null
   for _ in $(seq 1 90); do
-    curl -sf -u "root:${KODEHUB_ARANGO_PASSWORD:-kodehub}" http://127.0.0.1:18529/_api/version >/dev/null && return 0
+    arango_get /_api/version >/dev/null && return 0
     sleep 1
   done
   echo "ArangoDB in Kind is not reachable on 127.0.0.1:18529" >&2; exit 1
@@ -75,60 +91,73 @@ images() {
   ensure_cluster
   if [ -d "$ROOT/app/node_modules" ]; then (cd "$ROOT/app" && npm run --silent build >/dev/null); fi
   mkdir -p "$ROOT/app/dist"
-  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/kodehub.Dockerfile" -t kodehub/kodehub:dev "$ROOT" >/dev/null
-  # test container types: one core layer, language layers on top (spec §5.4.1)
-  for t in core rust python; do
-    DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/test-$t.Dockerfile" -t "kodehub/test-$t:dev" "$ROOT/deploy/images" >/dev/null
+  # one Dockerfile, one target per core image (the Rust build stage is shared and cached)
+  for t in $CORE_TARGETS; do
+    DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/core.Dockerfile" --target "$t" -t "kodehub/$t:dev" "$ROOT" >/dev/null
   done
-  # the one small agent base image (spec §4.1)
-  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/agent.Dockerfile" -t kodehub/agent:dev "$ROOT/deploy/images" >/dev/null
-  # speech transcription: a local Whisper model (spec §14.1)
-  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/transcribe.Dockerfile" -t kodehub/transcribe:dev "$ROOT/deploy/images" >/dev/null
-  for img in kodehub/kodehub:dev kodehub/test-rust:dev kodehub/test-python:dev kodehub/agent:dev kodehub/transcribe:dev arangodb:3.12; do load_image "$img"; done
+  # test container types and the transcribe role: the worker base plus what the type needs
+  for t in $WORKER_TYPES; do
+    DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/$t.Dockerfile" -t "kodehub/$t:dev" "$ROOT/deploy/images" >/dev/null
+  done
+  # the one small base image of the agents Kodehub runs (spec §4.1, build spec A7)
+  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/hosted-agent.Dockerfile" -t kodehub/hosted-agent:dev "$ROOT/deploy/images" >/dev/null
+  docker image inspect "$SEAWEED_IMAGE" >/dev/null 2>&1 || docker pull -q "$SEAWEED_IMAGE" >/dev/null
+  for t in $CORE_TARGETS $WORKER_TYPES hosted-agent; do
+    # the worker base is only built upon; the cluster runs the images made from it
+    [ "$t" = core-worker ] || load_image "kodehub/$t:dev"
+  done
+  load_image arangodb:3.12
+  load_image "$SEAWEED_IMAGE"
 }
 
 images_browser() {
   ensure_cluster
-  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/test-browser.Dockerfile" -t kodehub/test-browser:dev "$ROOT/deploy/images" >/dev/null
-  load_image kodehub/test-browser:dev
+  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/core-worker-browser.Dockerfile" -t kodehub/core-worker-browser:dev "$ROOT/deploy/images" >/dev/null
+  load_image kodehub/core-worker-browser:dev
 }
 
 secret_val() { grep "^$1=" "$SECRETS" | cut -d= -f2-; }
 
-# SeaweedFS in single-server mode, its S3 identity from the generated keys
-seaweed() {
-  ensure_cluster
+# SeaweedFS, the object store in this cluster (part of the core, a stock image): its S3
+# identity from the generated keys, and the same keys for core-storage, which is the only
+# thing that talks to it. core-storage starts on its own disk; the web application's setting
+# decides where objects go (build spec A7).
+seaweed_config() {
   docker image inspect "$SEAWEED_IMAGE" >/dev/null 2>&1 || docker pull -q "$SEAWEED_IMAGE" >/dev/null
   load_image "$SEAWEED_IMAGE"
   local cfg; cfg=$(python3 -c 'import json,sys;print(json.dumps({"identities":[{"name":"kodehub","credentials":[{"accessKey":sys.argv[1],"secretKey":sys.argv[2]}],"actions":["Admin","Read","Write","List","Tagging"]}]}))' \
     "$(secret_val s3-access-key)" "$(secret_val s3-secret-key)")
   $K -n $NS create secret generic seaweedfs-s3 --from-literal=s3.json="$cfg" \
     --dry-run=client -o yaml | $K apply -f - >/dev/null
-  $K apply -f "$ROOT/deploy/k8s/optional/seaweedfs.yaml" >/dev/null
+  $K -n $NS create configmap storage-profile \
+    --from-literal=KODEHUB_STORAGE_MODE=local \
+    --from-literal=KODEHUB_STORAGE_UPSTREAM_URL=http://seaweedfs-s3.$NS.svc:8333 \
+    --from-literal=KODEHUB_STORAGE_UPSTREAM_AUTH=sigv4 \
+    --from-literal=KODEHUB_STORAGE_UPSTREAM_BUCKET=kodehub-objects \
+    --dry-run=client -o yaml | $K apply -f - >/dev/null
+  $K -n $NS create secret generic storage-upstream \
+    --from-literal=KODEHUB_STORAGE_UPSTREAM_ACCESS_KEY="$(secret_val s3-access-key)" \
+    --from-literal=KODEHUB_STORAGE_UPSTREAM_SECRET_KEY="$(secret_val s3-secret-key)" \
+    --dry-run=client -o yaml | $K apply -f - >/dev/null
+}
+
+seaweed() {
+  ensure_cluster
+  seaweed_config
+  $K apply -f "$CORE/25-seaweedfs.yaml" >/dev/null
   $K -n $NS rollout status deployment/seaweedfs --timeout=180s >/dev/null
 }
 
-# Which object store backs the storage service (D-054): local (default) or seaweedfs
-storage_profile() {
-  case "${KODEHUB_STORAGE_BACKEND:-local}" in
-    local)
-      $K -n $NS create configmap storage-profile --from-literal=KODEHUB_STORAGE_MODE=local \
-        --dry-run=client -o yaml | $K apply -f - >/dev/null
-      $K -n $NS delete secret storage-upstream --ignore-not-found >/dev/null ;;
-    seaweedfs)
-      seaweed
-      $K -n $NS create configmap storage-profile \
-        --from-literal=KODEHUB_STORAGE_MODE=hybrid \
-        --from-literal=KODEHUB_STORAGE_UPSTREAM_URL=http://seaweedfs-s3.$NS.svc:8333 \
-        --from-literal=KODEHUB_STORAGE_UPSTREAM_AUTH=sigv4 \
-        --from-literal=KODEHUB_STORAGE_UPSTREAM_BUCKET=kodehub-cold \
-        --dry-run=client -o yaml | $K apply -f - >/dev/null
-      $K -n $NS create secret generic storage-upstream \
-        --from-literal=KODEHUB_STORAGE_UPSTREAM_ACCESS_KEY="$(secret_val s3-access-key)" \
-        --from-literal=KODEHUB_STORAGE_UPSTREAM_SECRET_KEY="$(secret_val s3-secret-key)" \
-        --dry-run=client -o yaml | $K apply -f - >/dev/null ;;
-    *) echo "KODEHUB_STORAGE_BACKEND must be local or seaweedfs" >&2; exit 2 ;;
-  esac
+# Workloads under the names they had before the core was named (build spec P-1). Their
+# volumes are kept: the new workloads mount the same claims.
+retire_old_names() {
+  $K -n $NS delete deployment kodehub-scheduler kodehub-server storage --ignore-not-found >/dev/null
+  $K -n $NS delete jobs -l app=kodehub-job --ignore-not-found >/dev/null
+  $K -n $NS wait --for=delete pod -l 'app in (kodehub-scheduler,kodehub-server,storage)' --timeout=180s >/dev/null 2>&1 || true
+  $K -n $NS delete service kodehub-server storage --ignore-not-found >/dev/null
+  $K -n $NS delete rolebinding kodehub-orchestrator --ignore-not-found >/dev/null
+  $K -n $NS delete role kodehub-orchestrator --ignore-not-found >/dev/null
+  $K -n $NS delete serviceaccount kodehub-orchestrator --ignore-not-found >/dev/null
 }
 
 # The storage service's S3 integration test against the in-cluster SeaweedFS, through a
@@ -149,21 +178,129 @@ seaweed_check() {
 
 deploy() {
   db
-  storage_profile
-  # Schedulers from the previous image must not work against a database the new server has
-  # migrated (D-082): stop them, and wait until their pods are gone, before the server restarts.
-  if $K -n $NS get deployment/kodehub-scheduler >/dev/null 2>&1; then
-    $K -n $NS scale deployment/kodehub-scheduler --replicas=0 >/dev/null
-    $K -n $NS wait --for=delete pod -l app=kodehub-scheduler --timeout=120s >/dev/null
+  if [ -n "${KODEHUB_STORAGE_BACKEND:-}" ]; then
+    echo "note: KODEHUB_STORAGE_BACKEND is no longer read; choose the object store in the web application (Configuration, Object store)" >&2
   fi
-  # the server and storage pick up a freshly loaded image (both are Recreate: no overlap)
-  $K apply -f "$ROOT/deploy/k8s/20-storage.yaml" -f "$ROOT/deploy/k8s/30-server.yaml" >/dev/null
-  $K -n $NS rollout restart deployment/storage deployment/kodehub-server >/dev/null
-  $K -n $NS rollout status deployment/storage --timeout=180s >/dev/null
-  $K -n $NS rollout status deployment/kodehub-server --timeout=300s >/dev/null
-  # everything else, the schedulers included, starts on the new image after the server is up
-  $K apply -f "$ROOT/deploy/k8s/" >/dev/null
-  $K -n $NS rollout status deployment/kodehub-scheduler --timeout=180s >/dev/null
+  seaweed_config
+  retire_old_names
+  # Schedulers from the previous image must not work against a database the new orchestrator
+  # has migrated (D-082): stop them, and wait until their pods are gone, before it restarts.
+  if $K -n $NS get deployment/core-scheduler >/dev/null 2>&1; then
+    $K -n $NS scale deployment/core-scheduler --replicas=0 >/dev/null
+    $K -n $NS wait --for=delete pod -l app=core-scheduler --timeout=120s >/dev/null
+  fi
+  # storage, the object store, the orchestrator and the web application pick up freshly
+  # loaded images (storage and the orchestrator are Recreate: no overlap)
+  $K apply -f "$CORE/20-core-storage.yaml" -f "$CORE/25-seaweedfs.yaml" \
+    -f "$CORE/30-core-orchestrator.yaml" -f "$CORE/35-core-web.yaml" >/dev/null
+  $K -n $NS rollout restart deployment/core-storage deployment/core-orchestrator deployment/core-web >/dev/null
+  $K -n $NS rollout status deployment/core-storage --timeout=180s >/dev/null
+  $K -n $NS rollout status deployment/seaweedfs --timeout=180s >/dev/null
+  $K -n $NS rollout status deployment/core-orchestrator --timeout=300s >/dev/null
+  $K -n $NS rollout status deployment/core-web --timeout=180s >/dev/null
+  # the rest of the core layer, and only the core layer (P-3): the schedulers and the gateway
+  # start on the new image once the orchestrator is up
+  $K apply -f "$CORE/" >/dev/null
+  $K -n $NS rollout restart deployment/core-gateway >/dev/null
+  $K -n $NS rollout status deployment/core-scheduler --timeout=180s >/dev/null
+  $K -n $NS rollout status deployment/core-gateway --timeout=180s >/dev/null
+}
+
+# Run a short Python program in a pod of the cluster (a worker image) and print its last line
+# (kubectl can replay a pod's output when it attaches late).
+in_cluster() {
+  local name="core-worker-smoke-$$-$RANDOM"
+  $K -n $NS run "$name" --rm -i --quiet --restart=Never --image=kodehub/core-worker-python:dev \
+    --image-pull-policy=Never --labels="app=core-worker,kodehub/layer=core,kodehub/role=smoke" \
+    --command -- python3 -c "$1" </dev/null 2>/dev/null | tail -1
+}
+
+# Build spec P-1 and P-3 on the running cluster, and the hosted layer as a dry run.
+layers() {
+  local fail=0 bad
+  # every workload in the namespace carries the layer label and a core- or hosted- name
+  # (ArangoDB and SeaweedFS are stock images: the label applies, the prefix does not)
+  bad=$($K -n $NS get deployments,statefulsets,jobs,pods -o json | python3 -c '
+import json,sys
+bad=[]
+for i in json.load(sys.stdin)["items"]:
+    name=i["metadata"]["name"]; labels=i["metadata"].get("labels") or {}
+    layer=labels.get("kodehub/layer")
+    stock=name.startswith(("arangodb","seaweedfs"))
+    if layer not in ("core","hosted"): bad.append("%s %s: no kodehub/layer label" % (i["kind"],name))
+    elif not stock and not name.startswith(layer+"-"): bad.append("%s %s: name does not start with %s-" % (i["kind"],name,layer))
+print("\n".join(bad))')
+  [ -z "$bad" ] || { echo "workloads that break the naming rule (P-1):" >&2; echo "$bad" >&2; fail=1; }
+  # the hosted layer is valid on top of the core, and Local has applied none of it
+  $K apply --dry-run=server -f "$HOSTED/" >/dev/null || { echo "the hosted layer does not apply on top of the core" >&2; fail=1; }
+  bad=$($K -n $NS get deployments,statefulsets,daemonsets,configmaps,services -l kodehub/layer=hosted -o name)
+  [ -z "$bad" ] || { echo "Local applied hosted files: $bad" >&2; fail=1; }
+  [ $fail = 0 ] && echo "layers: every workload is named and labelled by its layer; the hosted layer applies (dry run) and none of its files is deployed"
+  return $fail
+}
+
+# Build spec O-5 (Local) and H-21 on the running cluster: the gateway is the entry point.
+gateway() {
+  local fail=0 out tok="$1"
+  # the gateway is the only way in for the API and MCP: the orchestrator and the web
+  # application have no port outside the cluster
+  out=$($K -n $NS get services -o json | python3 -c '
+import json,sys
+for s in json.load(sys.stdin)["items"]:
+    if s["spec"].get("type")=="NodePort": print(s["metadata"]["name"])' | sort | tr "\n" " ")
+  [ "$out" = "arangodb core-gateway core-storage " ] || { echo "services with a port outside the cluster: $out" >&2; fail=1; }
+  [ "$($K -n $NS get service core-orchestrator -o jsonpath='{.spec.type}')" = ClusterIP ] || { echo "core-orchestrator is exposed" >&2; fail=1; }
+  [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:17878/api/map)" = "401" ] || { echo "the gateway let an unauthenticated call through" >&2; fail=1; }
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:17878/mcp)" = "401" ] || { echo "the gateway let an unauthenticated MCP call through" >&2; fail=1; }
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" http://127.0.0.1:17878/api/me)" = "200" ] || { echo "a signed-in call did not pass the gateway" >&2; fail=1; }
+  curl -sf -X POST -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:17878/mcp | grep -q '"tools"' || { echo "MCP through the gateway failed" >&2; fail=1; }
+  # from inside the cluster: the orchestrator refuses a caller that did not come through the
+  # gateway, even one with a valid session; the gateway refuses a caller without a credential
+  out=$(in_cluster "
+import urllib.request, urllib.error
+def code(url, token=None):
+    r = urllib.request.Request(url)
+    if token: r.add_header('Authorization', 'Bearer ' + token)
+    try: return urllib.request.urlopen(r, timeout=10).status
+    except urllib.error.HTTPError as e: return e.code
+t = '$tok'
+print(code('http://core-orchestrator:7878/api/me'), code('http://core-orchestrator:7878/api/me', t),
+      code('http://core-gateway:7878/api/me'), code('http://core-gateway:7878/api/me', t))
+")
+  [ "$out" = "401 401 401 200" ] || { echo "in-cluster access (orchestrator without/with a session, gateway without/with): got '$out', want '401 401 401 200'" >&2; fail=1; }
+  [ $fail = 0 ] && echo "gateway: the only entry point; unauthenticated calls stop there; the orchestrator serves only the gateway"
+  return $fail
+}
+
+# Build spec A7 on the running cluster: the object store is changed while core-storage runs.
+# With the setting still on the service's own disk, switch to the SeaweedFS in the cluster,
+# write an object, find it in SeaweedFS itself, switch back (the object stays readable), and
+# clean up. The setting itself is changed by the system admin in the web application; this
+# makes the same call the orchestrator makes. Skipped when the admin chose another store.
+object_store() {
+  local tok="$1" st=http://127.0.0.1:19000 was key="projects/smoke/switch-$$" port=18335 pf ok=0
+  local A=(-H "Authorization: Bearer $tok")
+  was=$(curl -sf "${A[@]}" $st/_config | python3 -c 'import sys,json;print(json.load(sys.stdin)["store"])')
+  case "$was" in deployed|local) ;; *) echo "object store: the admin chose \`$was\`; the switch is not exercised"; return 0 ;; esac
+  curl -sf -X PUT "${A[@]}" -H 'content-type: application/json' -d '{"store":"seaweedfs"}' $st/_config | grep -q '"store":"seaweedfs"' \
+    || { echo "core-storage did not switch to the cluster's object store" >&2; return 1; }
+  curl -sf -X PUT "${A[@]}" --data-binary "switched-$$" "$st/kodehub/$key" >/dev/null || ok=1
+  # the object is in SeaweedFS itself (asked directly, with the S3 keys), not on the disk
+  $K -n $NS port-forward svc/seaweedfs-s3 $port:8333 >/dev/null 2>&1 &
+  pf=$!
+  for _ in $(seq 1 30); do curl -sf "http://127.0.0.1:$port/healthz" >/dev/null && break; sleep 1; done
+  [ "$(curl -sf --aws-sigv4 'aws:amz:us-east-1:s3' -u "$(secret_val s3-access-key):$(secret_val s3-secret-key)" \
+        "http://127.0.0.1:$port/kodehub-objects/kodehub/$key")" = "switched-$$" ] || ok=1
+  kill $pf 2>/dev/null || true
+  # back to the disk, also without a restart; what went to SeaweedFS is still read
+  curl -sf -X PUT "${A[@]}" -H 'content-type: application/json' -d '{"store":"local"}' $st/_config | grep -q '"store":"local"' || ok=1
+  [ "$(curl -sf "${A[@]}" "$st/kodehub/$key")" = "switched-$$" ] || ok=1
+  curl -sf -X PUT "${A[@]}" -H 'content-type: application/json' -d '{"store":"seaweedfs"}' $st/_config >/dev/null \
+    && curl -sf -X DELETE "${A[@]}" "$st/kodehub/$key" >/dev/null || true
+  curl -sf -X PUT "${A[@]}" -H 'content-type: application/json' -d '{"store":"local"}' $st/_config >/dev/null || ok=1
+  [ $ok = 0 ] || { echo "the object store switch failed (core-storage is back on its own disk)" >&2; return 1; }
+  echo "object store: switched to SeaweedFS and back while core-storage ran; the object was in SeaweedFS"
 }
 
 smoke() {
@@ -173,27 +310,23 @@ smoke() {
     curl -sf http://127.0.0.1:17878/health >/dev/null && curl -sf http://127.0.0.1:19000/health >/dev/null && break
     sleep 1
   done
-  curl -sf http://127.0.0.1:17878/health | grep -q '"connected":true' || { echo "server /health failed" >&2; fail=1; }
+  curl -sf http://127.0.0.1:17878/health | grep -q '"connected":true' || { echo "gateway /health failed" >&2; fail=1; }
   curl -sf http://127.0.0.1:19000/health | grep -q '"status":"ok"' || { echo "storage /health failed" >&2; fail=1; }
-  curl -sf -u "root:${KODEHUB_ARANGO_PASSWORD:-kodehub}" http://127.0.0.1:18529/_api/version >/dev/null || { echo "arangodb unreachable" >&2; fail=1; }
+  arango_get /_api/version >/dev/null || { echo "arangodb unreachable" >&2; fail=1; }
   # an object round-trips through the in-cluster storage service
   local tok; tok=$(grep '^storage-token=' "$SECRETS" | cut -d= -f2-)
   curl -sf -X PUT -H "Authorization: Bearer $tok" --data-binary "smoke-$$" http://127.0.0.1:19000/kodehub/projects/smoke/object >/dev/null \
     && [ "$(curl -sf -H "Authorization: Bearer $tok" http://127.0.0.1:19000/kodehub/projects/smoke/object)" = "smoke-$$" ] \
     || { echo "storage round trip failed" >&2; fail=1; }
-  # hybrid mode: a backup of that project lands in the cold tier (SeaweedFS)
-  if [ "$($K -n $NS get configmap storage-profile -o jsonpath='{.data.KODEHUB_STORAGE_MODE}' 2>/dev/null)" = hybrid ]; then
-    curl -sf -X POST -H "Authorization: Bearer $tok" "http://127.0.0.1:19000/_backup?project=smoke" >/dev/null \
-      && curl -sf -H "Authorization: Bearer $tok" "http://127.0.0.1:19000/_backups?project=smoke" | grep -q 'backups/smoke/' \
-      && echo "storage: hybrid backup reached the cold tier" \
-      || { echo "hybrid backup to the cold tier failed" >&2; fail=1; }
-  fi
-  # the UI is served, and the API demands a token
+  curl -sf -X DELETE -H "Authorization: Bearer $tok" http://127.0.0.1:19000/kodehub/projects/smoke/object >/dev/null || true
+  # the storage service knows the object store of this cluster, so it can be chosen in settings
+  curl -sf -H "Authorization: Bearer $tok" http://127.0.0.1:19000/_config | grep -q '"seaweedfs":true' || { echo "core-storage does not offer the cluster's object store" >&2; fail=1; }
+  object_store "$tok" || fail=1
+  # the web application is served through the gateway (by core-web)
   curl -sf http://127.0.0.1:17878/ | grep -qi '<div id="root"' || { echo "UI not served" >&2; fail=1; }
-  [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:17878/api/map)" = "401" ] || { echo "API not protected" >&2; fail=1; }
-  if $K -n $NS get deployment/kodehub-scheduler >/dev/null 2>&1; then
-    $K -n $NS get deployment/kodehub-scheduler -o jsonpath='{.status.readyReplicas}' | grep -q '[1-9]' || { echo "scheduler not ready" >&2; fail=1; }
-  fi
+  for d in core-gateway core-orchestrator core-storage core-web core-scheduler; do
+    $K -n $NS get "deployment/$d" -o jsonpath='{.status.readyReplicas}' | grep -q '[1-9]' || { echo "$d not ready" >&2; fail=1; }
+  done
   [ $fail = 0 ] || return $fail
   e2e
   echo "k8s smoke: ok"
@@ -208,6 +341,10 @@ e2e() {
   proj=$(curl -sf -X POST -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
     -d '{"name":"smoke"}' $api/api/projects | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
   local H=(-H "Authorization: Bearer $tok" -H "x-kodehub-project: $proj" -H 'content-type: application/json')
+  # whatever happens next, the smoke test takes its project and its user away again
+  SMOKE_TOK="$tok"; SMOKE_PROJECT="$proj"
+  trap smoke_cleanup EXIT
+  gateway "$tok"
   curl -sf -X POST "${H[@]}" -d '{"path":"/app/examples/auth-poc"}' $api/api/seed >/dev/null
   curl -sf -X POST "${H[@]}" -d '{"target":"project"}' $api/api/test-now >/dev/null
   for _ in $(seq 1 300); do
@@ -258,6 +395,23 @@ t=json.load(sys.stdin)["text"].lower()
 assert "order" in t, t
 print("in-cluster: transcribed speech: %r" % t)'
   fi
+  # the containers the run started are named and labelled by layer too
+  layers
+  smoke_cleanup
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" $api/api/me)" = "401" ] \
+    && ! arango_get "/_db/${KODEHUB_DB:-kodehub}/_api/document/users/$user" >/dev/null \
+    && ! arango_get "/_db/${KODEHUB_DB:-kodehub}/_api/document/projects/$proj" >/dev/null \
+    || { echo "the smoke test left its user or project behind" >&2; return 1; }
+  echo "smoke: its user ($user) and project are removed again"
+}
+
+# Remove the project and the account the smoke test created (also on failure).
+smoke_cleanup() {
+  [ -n "${SMOKE_TOK:-}" ] || return 0
+  local api=http://127.0.0.1:17878
+  curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $SMOKE_TOK" "$api/api/projects/$SMOKE_PROJECT" || true
+  curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $SMOKE_TOK" "$api/api/me" || true
+  SMOKE_TOK=""
 }
 
 case "${1:-}" in
@@ -267,6 +421,7 @@ case "${1:-}" in
   images-browser) images_browser ;;
   deploy) deploy ;;
   smoke) smoke ;;
+  layers) layers ;;
   seaweed-check) seaweed_check ;;
   down) kind delete cluster --name "$CLUSTER" ;;
   *) echo "usage: $0 up|db|images|deploy|smoke|seaweed-check|down" >&2; exit 2 ;;

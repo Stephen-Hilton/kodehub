@@ -142,3 +142,58 @@ fn validate(cfg: &Config) -> Result<(), ApiError> {
     }
     Ok(())
 }
+
+// ------------------------------------------------------------------ the object store (A7)
+
+/// Where this hub keeps objects: the saved choice (no secret), what the storage service is
+/// doing right now, and which choices this installation offers.
+pub async fn object_store(State(s): State<AppState>) -> ApiResult<Value> {
+    let chosen = s.store.object_store().await?;
+    let live = match s.store.object_storage().config().await {
+        Ok(v) => v,
+        Err(e) => json!({"service": true, "error": e.to_string()}),
+    };
+    Ok(Json(json!({"chosen": chosen, "live": live})))
+}
+
+/// Choose the object store (the system admin, in the app). The storage service switches first,
+/// while it runs; only when it has accepted the new store is the choice saved. A store that
+/// cannot be reached is refused and nothing changes.
+pub async fn put_object_store(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::Extension(who): axum::Extension<kodehub_store::Principal>,
+    Json(input): Json<Value>,
+) -> ApiResult<Value> {
+    crate::require_ui(&s, &headers)?;
+    let choice = s.store.object_store_draft(&who, &input).await?;
+    let live = s
+        .store
+        .object_storage()
+        .configure(&choice)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let chosen = s.store.save_object_store(&who, &choice).await?;
+    s.events
+        .emit("settings.changed", json!({"key": "object_store"}));
+    Ok(Json(json!({"chosen": chosen, "live": live})))
+}
+
+/// Keep the storage service in line with the saved choice: at start-up, and again whenever the
+/// service has restarted (it starts as deployed and knows no customer bucket by itself).
+pub fn spawn_object_store_sync(s: &AppState) {
+    if !s.store.object_storage().is_service() {
+        return;
+    }
+    let store = s.store.clone();
+    tokio::spawn(async move {
+        loop {
+            match store.sync_object_store().await {
+                Ok(true) => tracing::info!("object store: the storage service follows the setting"),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("object store: {e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
+}

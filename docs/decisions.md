@@ -4,6 +4,169 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-096 The cluster script reads ArangoDB through one helper
+- **Context:** The owner's pre-commit secret scan (gitleaks, rule `curl-auth-user`) blocked the
+  S5 commit on the new check in `scripts/k8s.sh` that the smoke test's user and project are
+  gone. The line repeated `curl -u` with the root user and the local development default
+  password written inline, as two older lines of the same script already did.
+- **Decision:** The script sets the root credential once (`ARANGO_ROOT`, from
+  `KODEHUB_ARANGO_PASSWORD` with the Makefile's local default) and every read of the cluster's
+  database goes through one function, `arango_get <path>`. All four call sites use it. No
+  `gitleaks:allow` comment and no `.gitleaksignore` entry were added, and the hook was not
+  skipped.
+- **Consequence:** The scan passes on the staged changes with the owner's own configuration.
+  The default password is still the documented local development value; a real deployment
+  sets `KODEHUB_ARANGO_PASSWORD`.
+
+## D-095 Deleting an account, so the smoke test can clean up after itself
+- **Context:** Plan step S5 requires the cluster smoke test to remove the user and project it
+  creates. A project could already be deleted; an account could not. Earlier runs left a
+  `smoke<time>` user and project in the live hub's database each time.
+- **Decision:** `DELETE /api/me` deletes the caller's own account (a signed-in person only).
+  It removes their sessions, their agent users and those agents' tokens, their shares and
+  memberships, and the credentials and settings stored at their user scope. It is refused
+  (409) while the account owns a project, and for the system admin. The audit trail keeps what
+  the account did. The smoke test deletes its project, then its account, also when it fails
+  (an exit trap), and then asserts that neither is in the database.
+- **Consequence:** There is no admin route to delete someone else's account; nothing needs it
+  yet. The users and projects left by smoke runs before this step are still in the live
+  database (20 users and 21 projects named `smoke…` on 2026-12-11): this step did not delete
+  data it did not create. Their owner, or the system admin through the database, can remove
+  them.
+
+## D-094 Large source bodies live in object storage (H-3): what moves and what does not
+- **Context:** H-3: large files do not go into the graph database; the graph holds the
+  location and a content hash. Code bodies were always stored in the version document.
+- **Decision:** A project setting, `source_inline_max_bytes` (default 262144; 0 means never;
+  below 1024 is refused), sets the limit. When a code or test version is written with a larger
+  body, the body goes to `core-storage` at `projects/<project>/sources/<blake3 of the body>`
+  and the version document keeps `body: ""` and `body_ref {hash, location, size}` (a new
+  system property in the ontology). The same holds for a proposed version and for the copy of
+  it inside the work item's proposal. Every reader gets the body back unchanged: node reads,
+  the code graph, version loads, a node's version history, listings of versions
+  (`/api/query`, the `query_nodes` tool), graph walks that reach a version (`traverse`), the
+  documentation agent's input, release verification, proposals and acceptance. The version's
+  `content_hash` is computed from the whole body before it moves, so hashes do not change
+  (hard rule 3) and a version stays immutable (hard rule 2).
+- **Consequence:** Not moved: rows of `import_staging` (short-lived), and bodies below the
+  limit. Two reads keep the stored form (`body: ""` with the `body_ref`) on purpose: the list of
+  proposals (a summary; opening one proposal gives the bodies back) and a backup, which
+  copies the version documents as stored and the objects beside them. A backup restored
+  under a new project id still points at the old project's object path, so it reads only
+  while those objects exist (a known gap, not fixed in this step). Changing the limit
+  does not move bodies already written. If the object store loses an object, the read fails
+  with an error that names the location; it never returns an empty body as if it were the
+  source.
+
+## D-093 The object store is a setting, changed while the storage service runs
+- **Context:** A7: "the customer chooses in settings in the web application where objects are
+  kept: SeaweedFS run locally, or their own S3 bucket". Before, a deploy-time switch
+  (`KODEHUB_STORAGE_BACKEND`) chose between the service's disk and SeaweedFS.
+- **Decision:**
+  1. Three choices: the storage service's own disk (`local`, the default, what every existing
+     installation has), the SeaweedFS in the cluster (`seaweedfs`), or an S3 bucket (`s3`:
+     endpoint, bucket, region, access key, secret key).
+  2. It is an installation-wide setting, shown as the "Object store" node on the Configuration
+     graph. Everyone signed in can see which store is in use; only the system admin can change
+     it, and only from the app (not with an agent's token).
+  3. The orchestrator tells `core-storage` first (`PUT /_config`, which checks that the store
+     answers) and saves the choice only when that worked, so a bucket that cannot be reached
+     changes nothing. The orchestrator re-sends the saved choice every 30 seconds, so a
+     restarted storage service follows it without anyone acting.
+  4. The S3 secret is encrypted with the same key as credentials and stored inside the
+     setting (scope `system`, key `object_store`). It is never returned by any API, never
+     logged, and the generic settings routes do not expose it. `core-storage` reports only a
+     fingerprint of its live configuration.
+  5. Objects are not moved when the choice changes. Reads fall back to the service's disk and
+     to the cluster's SeaweedFS, so what was written before is still read.
+  6. SeaweedFS is now always deployed with the core (it was optional), so the choice can be
+     made without a deploy. `KODEHUB_STORAGE_BACKEND` is no longer read; `scripts/k8s.sh
+     deploy` says so if it is set.
+- **Consequence:** An installation that had deployed with `KODEHUB_STORAGE_BACKEND=seaweedfs`
+  (the hybrid mode with scheduled backups to SeaweedFS) comes up on `local` after this step
+  and must choose SeaweedFS once in the app; its objects on disk stay readable. Moving old
+  objects to a newly chosen store is not built. With a customer bucket chosen and then
+  unreachable, writes fail with an error; they are not silently written elsewhere.
+
+## D-092 Packaging names (A7, P-1 to P-6): what was renamed and what was kept
+- **Context:** Every image and workload must be named `core-…` or `hosted-…` and labelled
+  `kodehub/layer`. A7 also says the container list is a draft and "do not split or merge
+  containers only to be tidy".
+- **Decision:**
+  1. **Renamed:** images and workloads (the full list is `deploy/README.md`). Jobs are named
+     `core-worker-<role>-…` and `hosted-agent-…` and carry `kodehub/layer` and `kodehub/role`.
+     The default test container types now point at `kodehub/core-worker-<type>:dev`; a
+     default row written before the rename is updated at start-up, a row someone edited is
+     left alone.
+  2. **Kept:** program names inside the images (`kodehub-server`, `kodehub-storage`,
+     `kodehub-scheduler`, `kodehub-worker`, `kodehub`), the Kubernetes secret
+     `kodehub-secrets`, and the volume claims `server-data` and `storage-data` (renaming a
+     claim would abandon the data in it). The rule is about images and workloads.
+  3. **`core-scheduler` stays its own workload**, a sixth next to the five A7 names. Merging
+     it into the orchestrator would be a merge only to be tidy.
+  4. **Stock images** (ArangoDB, SeaweedFS) keep their names and carry the layer label.
+  5. **One worker base.** `kodehub/core-worker:dev` is Python plus the `kodehub-worker`
+     program, which is told its role when it starts. The build image and each test type's
+     image are that base plus what the role needs; they are separate images because a Rust
+     toolchain or a browser does not belong in every worker.
+  6. **`hosted-agent`.** The container that runs one coding agent is what the hosted "Agents"
+     module will run, so it is named and labelled hosted now. Until plan step S9 moves agent
+     runs out of the hub, the core orchestrator still starts it in Local when a project uses
+     the container backend. The crate `kodehub-agents` is marked `core` until then, because
+     the orchestrator links it. `scripts/check-layers.sh` therefore finds ten core crates and
+     no hosted crate today; its test plants a hosted crate to prove it fails.
+  7. **`deploy/k8s/hosted/`** holds one ConfigMap (the hosted modules that are on: none).
+     Hosted workloads arrive in S9. The smoke test applies the directory with
+     `--dry-run=server` and checks Local deployed none of it.
+  8. **Host ports.** `core-gateway` is the only port for the API, MCP and the web
+     application. ArangoDB (18529) and `core-storage` (19000) keep a host port on the Kind
+     cluster because the tests in `make check` use them directly; both still require their
+     own credential. The smoke test asserts that exactly these three services have a port.
+  9. **The packaging check parses YAML in Rust** (`crates/kodehub-core/examples/
+     check_packaging.rs`, run by `scripts/check-packaging.sh`), because the machine's Python
+     has no YAML library and the check must not need one installed.
+- **Consequence:** A cluster deployed before this step is moved by `scripts/k8s.sh deploy`:
+  the old workloads, services and service account are deleted and the new ones mount the same
+  volumes. ArangoDB restarts once (its pod template gained the label); its data is on its
+  volume. Anything outside this repository that used the old image names must use the new
+  ones.
+
+## D-091 The gateway (O-5 in Local form, H-21): where callers are checked
+- **Context:** A7 and O-5: one entry point for the API and MCP that authenticates and
+  authorises every call, for people and agents alike, in front of an orchestrator that is not
+  reachable any other way. The server did all of this in one process.
+- **Decision:**
+  1. `core-gateway` is a second program in the `kodehub-server` crate. It runs the same
+     check the server ran (`auth::check`: session, personal access token, internal agent
+     token, project scope, permission level, agent permissions) and refuses with the same
+     answers (401, 403). It reads the graph to do so; it holds no state of its own.
+  2. A call that passes is forwarded to `core-orchestrator` with two headers: a secret the two
+     share (`x-kodehub-gateway`) and the verdict (`x-kodehub-auth`: who the caller is and which
+     project the call is for). The gateway removes both headers, and `x-kodehub-ui`, from
+     whatever the caller sent.
+  3. An orchestrator that is given the secret refuses every call without it (401,
+     `gateway_required`), valid session or not. Only `GET /health` is exempt, for the
+     cluster's probes. With the secret present it trusts the verdict and does not check again.
+  4. Without a secret (`make dev`, most tests) the server checks callers itself, as before.
+     The check is one function used by both, so the two cannot drift.
+  5. Routing: `/api`, `/mcp`, `/oauth`, `/.well-known` and `/health` go to the orchestrator;
+     everything else is the web application, served by `core-web`. `/mcp` without a valid
+     bearer token is answered at the gateway with the OAuth challenge. Live event streams
+     (WebSocket) pass through after the same check. Sign-in, registration and the OAuth
+     endpoints are public by nature and are forwarded as they are.
+  6. Jobs and agent containers the orchestrator starts call back through the gateway
+     (`KODEHUB_INTERNAL_URL`), with their own short-lived token, so they are checked like any
+     other caller.
+  7. Tests: `s5_gateway.rs`; the server's whole integration suite a second time through a
+     gateway (`make test-gateway`); every Playwright test (the e2e hub runs behind a gateway);
+     the smoke test from inside and outside the cluster.
+- **Consequence:** The secret is generated by `scripts/k8s.sh` into `kodehub-secrets` and is
+  read from the environment only. The gateway needs database access to check callers; in
+  Hosted, where a customer's gateway forwards to Kodehub's (S9), that changes. A rate limit
+  and per-caller metering at the gateway are not built here (S9, O-9). Found while testing and
+  left as it was: `GET /api/me` with an agent's personal access token answers 404, because the
+  route looks the caller up among people; it did so before this step.
+
 ## D-090 Documentation in the UI (build spec C6): the page, the buttons, and what "fast" was measured as
 - **Context:** C6 makes the project document the project's front page, puts a documentation
   button on every documentable node, asks for children as accordions that load one at a time,

@@ -108,7 +108,7 @@ pub fn secret_key() -> Result<[u8; 32]> {
     Ok(k)
 }
 
-fn encrypt(plain: &str) -> Result<(String, String)> {
+pub(crate) fn encrypt(plain: &str) -> Result<(String, String)> {
     let key = secret_key()?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
     let mut n = [0u8; 12];
@@ -119,7 +119,7 @@ fn encrypt(plain: &str) -> Result<(String, String)> {
     Ok((b64().encode(n), b64().encode(ct)))
 }
 
-fn decrypt(nonce: &str, ct: &str) -> Result<String> {
+pub(crate) fn decrypt(nonce: &str, ct: &str) -> Result<String> {
     let key = secret_key()?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
     let n = b64()

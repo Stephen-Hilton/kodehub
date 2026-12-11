@@ -24,8 +24,14 @@ pub fn runner() -> Runner {
     r
 }
 
+/// The secret the test gateway and its orchestrator share.
+pub const GATEWAY_SECRET: &str = "test-gateway-secret-0123456789";
+
 pub struct TestServer {
+    /// Where callers reach the hub: the server itself, or its gateway.
     pub url: String,
+    /// The server behind the gateway (the same as `url` when there is no gateway).
+    pub orchestrator_url: String,
     pub store: Store,
     pub state: AppState,
     http: reqwest::Client,
@@ -50,13 +56,44 @@ impl TestServer {
         Self::start_with(prefix, |_, _| {}).await
     }
 
+    /// `KODEHUB_TEST_VIA_GATEWAY=1` puts `core-gateway` in front of every test server, so a
+    /// whole suite can be run through it (`make test-gateway`).
     pub async fn start_with(prefix: &str, f: impl FnOnce(&mut AppState, &str)) -> TestServer {
+        let via = std::env::var("KODEHUB_TEST_VIA_GATEWAY").as_deref() == Ok("1");
+        Self::start_inner(prefix, f, via).await
+    }
+
+    /// A hub as deployed: `core-orchestrator` reachable only through `core-gateway`.
+    pub async fn start_behind_gateway(prefix: &str) -> TestServer {
+        Self::start_inner(prefix, |_, _| {}, true).await
+    }
+
+    async fn start_inner(
+        prefix: &str,
+        f: impl FnOnce(&mut AppState, &str),
+        gateway: bool,
+    ) -> TestServer {
         let store = temp_store(prefix).await.expect("arangodb reachable");
         let mut cfg = Config::default();
         cfg.agents.backend = "recorded".into();
         let mut state = AppState::new(store.clone(), runner(), cfg);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+        let orchestrator_url = format!("http://{}", listener.local_addr().unwrap());
+        let url = if gateway {
+            let gl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", gl.local_addr().unwrap());
+            state.gateway_secret = Some(std::sync::Arc::new(GATEWAY_SECRET.to_string()));
+            let g = kodehub_server::gateway::Gateway::new(
+                store.clone(),
+                &orchestrator_url,
+                None,
+                GATEWAY_SECRET,
+            );
+            tokio::spawn(async move { kodehub_server::gateway::serve(gl, g).await.unwrap() });
+            url
+        } else {
+            orchestrator_url.clone()
+        };
         f(&mut state, &url);
         let st = state.clone();
         tokio::spawn(async move { kodehub_server::serve(listener, st).await.unwrap() });
@@ -96,6 +133,7 @@ impl TestServer {
         let pat = tok["token"].as_str().expect("token issued").to_string();
         TestServer {
             url,
+            orchestrator_url,
             store,
             state,
             http,

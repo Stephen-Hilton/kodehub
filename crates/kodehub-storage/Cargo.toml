@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "Kodehub storage service: one S3-style object interface over local, cloud or hybrid storage, with per-project backups"
 
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
+[package.metadata.kodehub]
+layer = "core"
+
 [[bin]]
 name = "kodehub-storage"
 path = "src/main.rs"

@@ -329,6 +329,9 @@ export const api = {
   gitImport: (repo_url: string) => call<Json>("POST", "/api/git/import", { repo_url }),
   gitExport: (repo_url: string, branch: string) => call<Json>("POST", "/api/git/export", { repo_url, branch }),
   backup: () => call<Json>("POST", "/api/backups"),
+  /** Where the hub keeps objects: the saved choice (no secret) and what the storage service does now. */
+  objectStore: () => call<{ chosen: Json; live: Json }>("GET", "/api/object-store"),
+  setObjectStore: (choice: Json) => call<{ chosen: Json; live: Json }>("PUT", "/api/object-store", choice),
   seed: (path: string) => call("POST", "/api/seed", { path }),
   map: (at?: string | null) => call<MapData>("GET", "/api/map" + (at ? `?at=${encodeURIComponent(at)}` : "")),
   requirements: () => call<{ requirements: Requirement[]; tags: TagCoverage[]; summary: Record<string, number> }>("GET", "/api/requirements"),

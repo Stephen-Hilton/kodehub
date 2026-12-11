@@ -1,6 +1,6 @@
-# Speech transcription container (spec §14.1): a local Whisper model (faster-whisper, tiny.en,
+# The transcribe role (speech to text) (spec §14.1): a local Whisper model (faster-whisper, tiny.en,
 # baked in at build time) — audio never leaves the cluster and no browser speech service is used.
-FROM kodehub/test-core:dev
+FROM kodehub/core-worker:dev
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir faster-whisper==1.2.0 requests==2.32.5 \

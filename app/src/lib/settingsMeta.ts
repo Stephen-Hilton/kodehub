@@ -157,6 +157,18 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
     ],
   },
   {
+    key: "source_inline_max_bytes",
+    label: "Largest source body kept in the graph (bytes)",
+    kind: "number",
+    integer: true,
+    advanced: true,
+    help: [
+      "A source body larger than this is kept whole in the object store, and the graph holds only its hash and where it is. Reading it gives back the same text. Default: 262144 (256 KiB).",
+      "Lower it when large imported files slow the graph database down. 0 keeps every body in the graph; any other value must be at least 1024.",
+      "It applies to bodies written from now on: bodies already stored stay where they are.",
+    ],
+  },
+  {
     key: "parent_ready_requires_children",
     label: "A parent waits for all its children before it is ready for test",
     kind: "bool",

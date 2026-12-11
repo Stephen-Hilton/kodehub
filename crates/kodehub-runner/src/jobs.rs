@@ -157,11 +157,11 @@ pub struct Kubernetes {
     pub namespace: String,
     token: String,
     http: reqwest::Client,
-    /// Image of build / git jobs (has the toolchains).
+    /// Image of the build and Git roles (the worker base plus the toolchains).
     pub build_image: String,
-    /// Test image per container type.
+    /// Test image per container type (`<prefix><type>:dev`, each built on the worker base).
     pub test_image_prefix: String,
-    /// The tiny agent base image (spec §4.1).
+    /// The small base image of the agents Kodehub runs (spec §4.1, build spec A7).
     pub agent_image: String,
 }
 
@@ -189,12 +189,44 @@ impl Kubernetes {
             token: token.trim().to_string(),
             http,
             build_image: std::env::var("KODEHUB_BUILD_IMAGE")
-                .unwrap_or_else(|_| "kodehub/kodehub:dev".into()),
+                .unwrap_or_else(|_| "kodehub/core-worker-build:dev".into()),
             test_image_prefix: std::env::var("KODEHUB_TEST_IMAGE_PREFIX")
-                .unwrap_or_else(|_| "kodehub/test-".into()),
+                .unwrap_or_else(|_| "kodehub/core-worker-".into()),
             agent_image: std::env::var("KODEHUB_AGENT_IMAGE")
-                .unwrap_or_else(|_| "kodehub/agent:dev".into()),
+                .unwrap_or_else(|_| "kodehub/hosted-agent:dev".into()),
         })
+    }
+
+    /// The layer a job belongs to and the prefix of its name (build spec P-1): Kodehub's own
+    /// agents are `hosted-agent`, every other ephemeral container is a `core-worker` with a
+    /// role.
+    pub fn workload_of(kind: &str) -> (&'static str, &'static str) {
+        match kind {
+            "agent" => ("hosted", "hosted-agent"),
+            _ => ("core", "core-worker"),
+        }
+    }
+
+    /// The name of a job: `core-worker-<role>-<hint>-<id>` or `hosted-agent-<hint>-<id>`.
+    pub fn job_name(spec: &JobSpec, id: &str) -> String {
+        let hint: String = spec
+            .name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let mut parts = vec![Self::workload_of(&spec.kind).1.to_string()];
+        if spec.kind != "agent" {
+            parts.push(spec.kind.clone());
+        }
+        parts.extend(
+            hint[..hint.len().min(20)]
+                .split('-')
+                .filter(|p| !p.is_empty())
+                .map(str::to_string),
+        );
+        parts.push(id.to_string());
+        parts.join("-")
     }
 
     fn image_for(&self, spec: &JobSpec) -> String {
@@ -202,7 +234,7 @@ impl Kubernetes {
             ("test", Some(t)) => format!("{}{t}:dev", self.test_image_prefix),
             ("agent", _) => self.agent_image.clone(),
             ("transcribe", _) => std::env::var("KODEHUB_TRANSCRIBE_IMAGE")
-                .unwrap_or_else(|_| "kodehub/transcribe:dev".into()),
+                .unwrap_or_else(|_| "kodehub/core-worker-transcribe:dev".into()),
             _ => self.build_image.clone(),
         }
     }
@@ -235,7 +267,7 @@ impl Kubernetes {
 
     fn job_manifest_with_secret(&self, name: &str, spec: &JobSpec, secret: Option<&str>) -> Value {
         let mut env = vec![
-            json!({"name": "KODEHUB_STORAGE_URL", "value": std::env::var("KODEHUB_STORAGE_URL").unwrap_or_else(|_| "http://storage:9000".into())}),
+            json!({"name": "KODEHUB_STORAGE_URL", "value": std::env::var("KODEHUB_STORAGE_URL").unwrap_or_else(|_| "http://core-storage:9000".into())}),
             json!({"name": "KODEHUB_STORAGE_TOKEN", "valueFrom": {"secretKeyRef": {"name": "kodehub-secrets", "key": "storage-token"}}}),
             json!({"name": "KODEHUB_HOME", "value": "/work/kode"}),
             // the non-root job user needs a writable cargo registry cache
@@ -251,15 +283,17 @@ impl Kubernetes {
                 );
             }
         }
+        let (layer, workload) = Self::workload_of(&spec.kind);
+        let labels = json!({"app": workload, "kodehub/layer": layer, "kodehub/role": spec.kind});
         json!({
             "apiVersion": "batch/v1", "kind": "Job",
-            "metadata": {"name": name, "labels": {"app": "kodehub-job", "kodehub/kind": spec.kind}},
+            "metadata": {"name": name, "labels": labels},
             "spec": {
                 "backoffLimit": 0,
                 "ttlSecondsAfterFinished": 600,
                 "activeDeadlineSeconds": spec.timeout.as_secs().max(60),
                 "template": {
-                    "metadata": {"labels": {"app": "kodehub-job", "kodehub/kind": spec.kind}},
+                    "metadata": {"labels": labels},
                     "spec": {
                         "restartPolicy": "Never",
                         "automountServiceAccountToken": false,
@@ -282,18 +316,7 @@ impl Kubernetes {
 
     pub async fn run(&self, spec: &JobSpec) -> Result<JobOutcome> {
         let start = Instant::now();
-        let slug: String = spec
-            .name
-            .to_ascii_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let name = format!(
-            "kh-{}-{}-{}",
-            spec.kind,
-            slug[..slug.len().min(20)].trim_matches('-'),
-            &uuid_hex()[..6]
-        );
+        let name = Self::job_name(spec, &uuid_hex()[..6]);
         let ns = &self.namespace;
         // credentials live in a Secret only while the job runs
         let secret = if spec.secret_env.is_empty() {
@@ -411,4 +434,123 @@ fn uuid_hex() -> String {
     blake3::hash(format!("{t}{}", std::process::id()).as_bytes())
         .to_hex()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn k8s() -> Kubernetes {
+        Kubernetes {
+            api: "https://example.invalid".into(),
+            namespace: "kodehub".into(),
+            token: String::new(),
+            http: reqwest::Client::new(),
+            build_image: "kodehub/core-worker-build:dev".into(),
+            test_image_prefix: "kodehub/core-worker-".into(),
+            agent_image: "kodehub/hosted-agent:dev".into(),
+        }
+    }
+
+    fn spec(kind: &str, ty: Option<&str>, name: &str) -> JobSpec {
+        JobSpec {
+            kind: kind.into(),
+            container_type: ty.map(str::to_string),
+            input_key: "in".into(),
+            output_key: "out".into(),
+            timeout: Duration::from_secs(60),
+            env: vec![],
+            secret_env: vec![],
+            name: name.into(),
+        }
+    }
+
+    /// Build spec P-1 and A7: every ephemeral workload is named `core-…` or `hosted-…`,
+    /// carries the `kodehub/layer` label, and is the worker started with a role.
+    #[test]
+    fn jobs_are_named_and_labelled_by_layer_and_started_with_a_role() {
+        let k = k8s();
+        let cases = [
+            (
+                "build",
+                None,
+                "core",
+                "core-worker-build-",
+                "kodehub/core-worker-build:dev",
+            ),
+            (
+                "test",
+                Some("rust"),
+                "core",
+                "core-worker-test-",
+                "kodehub/core-worker-rust:dev",
+            ),
+            (
+                "test",
+                Some("python"),
+                "core",
+                "core-worker-test-",
+                "kodehub/core-worker-python:dev",
+            ),
+            (
+                "git-import",
+                None,
+                "core",
+                "core-worker-git-import-",
+                "kodehub/core-worker-build:dev",
+            ),
+            (
+                "git-export",
+                None,
+                "core",
+                "core-worker-git-export-",
+                "kodehub/core-worker-build:dev",
+            ),
+            (
+                "transcribe",
+                None,
+                "core",
+                "core-worker-transcribe-",
+                "kodehub/core-worker-transcribe:dev",
+            ),
+            (
+                "agent",
+                None,
+                "hosted",
+                "hosted-agent-",
+                "kodehub/hosted-agent:dev",
+            ),
+        ];
+        for (kind, ty, layer, prefix, image) in cases {
+            let s = spec(kind, ty, "Work_Item 42 / with a very long name indeed");
+            let name = Kubernetes::job_name(&s, "abc123");
+            assert!(name.starts_with(prefix), "{name}");
+            assert!(name.len() <= 63, "{name}");
+            assert!(
+                name.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                    && !name.contains("--")
+                    && !name.ends_with('-'),
+                "{name} is not a DNS label"
+            );
+            let m = k.job_manifest(&name, &s);
+            for labels in [
+                &m["metadata"]["labels"],
+                &m["spec"]["template"]["metadata"]["labels"],
+            ] {
+                assert_eq!(labels["kodehub/layer"], layer, "{kind}");
+                assert_eq!(labels["kodehub/role"], kind);
+            }
+            let c = &m["spec"]["template"]["spec"]["containers"][0];
+            assert_eq!(c["image"], image, "{kind}");
+            let image_name = image.rsplit('/').next().unwrap();
+            assert!(image_name.starts_with("core-") || image_name.starts_with("hosted-"));
+            // one entrypoint, the role is its argument
+            assert_eq!(c["command"][0], "kodehub-worker");
+            assert_eq!(c["command"][1], kind);
+        }
+        // an empty name hint still gives a valid name
+        let name = Kubernetes::job_name(&spec("build", None, ""), "abc123");
+        assert_eq!(name, "core-worker-build-abc123");
+    }
 }

@@ -1,6 +1,7 @@
 //! Container images (spec §5.4.1, docs/ontology.md `container_images`): per project, owned by
 //! the project. Test images declare the layers they need on the one core image; the test author
-//! agent keeps the set viable. Bundles name the image they need (`rust`, `python`, `browser`).
+//! agent keeps the set viable. Every test image is the worker base (`core-worker`) plus
+//! what its type needs, started with the `test` role. Bundles name the image they need (`rust`, `python`, `browser`).
 //! Deploy images (`purpose: deploy`) are run by deployers (`deploy.rs`).
 
 use kodehub_core::model::now_iso;
@@ -12,11 +13,11 @@ pub const LAYERS: &[&str] = &["core", "rust", "python", "browser"];
 
 pub fn defaults() -> Vec<Value> {
     vec![
-        json!({"_key": "rust", "layers": ["core", "rust"], "image": "kodehub/test-rust:dev",
+        json!({"_key": "rust", "layers": ["core", "rust"], "image": "kodehub/core-worker-rust:dev",
                "requires": ["rust"], "description": "Rust test binaries (built once, run from the bundle)"}),
-        json!({"_key": "python", "layers": ["core", "python"], "image": "kodehub/test-python:dev",
+        json!({"_key": "python", "layers": ["core", "python"], "image": "kodehub/core-worker-python:dev",
                "requires": ["python>=3.12"], "description": "Python package + vendored dependencies + pytest"}),
-        json!({"_key": "browser", "layers": ["core", "python", "browser"], "image": "kodehub/test-browser:dev",
+        json!({"_key": "browser", "layers": ["core", "python", "browser"], "image": "kodehub/core-worker-browser:dev",
                "requires": ["python>=3.12", "chromium"], "description": "Headless browser for front-end use case tests"}),
     ]
 }
@@ -35,9 +36,26 @@ impl Store {
                 "container_images/{}",
                 d["_key"].as_str().unwrap_or_default()
             );
-            if self.get_node(&id).await.is_err() {
-                self.db.insert_ignore("container_images", &d, None).await?;
-                self.own(&id).await?;
+            match self.get_node(&id).await {
+                Err(_) => {
+                    self.db.insert_ignore("container_images", &d, None).await?;
+                    self.own(&id).await?;
+                }
+                // a default written before the images were renamed (build spec P-1): the
+                // old image no longer exists, so the default follows the new name
+                Ok(old)
+                    if old["source"] == "default"
+                        && old["image"]
+                            .as_str()
+                            .is_some_and(|i| i.starts_with(concat!("kodehub/", "test-"))) =>
+                {
+                    self.aql(
+                        "UPDATE @k WITH {image: @image} IN @@container_images",
+                        json!({"k": d["_key"], "image": d["image"]}),
+                    )
+                    .await?;
+                }
+                Ok(_) => {}
             }
         }
         Ok(())

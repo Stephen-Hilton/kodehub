@@ -3,8 +3,13 @@ name = "kodehub-store"
 version.workspace = true
 edition.workspace = true
 
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
+[package.metadata.kodehub]
+layer = "core"
+
 [dependencies]
 kodehub-core.workspace = true
+kodehub-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
@@ -22,4 +27,5 @@ base64.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 anyhow.workspace = true

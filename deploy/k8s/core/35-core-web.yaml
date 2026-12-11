@@ -1,0 +1,36 @@
+# core-web: the admin web application (build spec A7). Static files only: no data, no
+# credential, its own release rhythm. The browser reaches it through the gateway and calls the
+# API through the gateway.
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-web
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  type: ClusterIP
+  selector: { app: core-web }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core-web
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: core-web } }
+  template:
+    metadata: { labels: { app: core-web, kodehub/layer: core } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: core-web
+          image: kodehub/core-web:dev
+          imagePullPolicy: Never
+          ports: [{ containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /web-health, port: 8080 }, periodSeconds: 2 }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 128Mi }

@@ -20,13 +20,13 @@ import { relTime } from "../lib/health";
 import { cadenceRows, cadenceValue, capError, numberError, withCap, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
 
 
-type Kind = "project" | "agent" | "schedules" | "schedule" | "containers" | "container" | "backup" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
+type Kind = "project" | "agent" | "schedules" | "schedule" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
 interface CNode { id: string; kind: Kind; label: string; sub?: string; ref?: Json }
 interface CEdge { source: string; target: string; label?: string; kind?: string }
 
 const COLOR: Record<Kind, string> = {
   project: "#8b9bff", agent: "#a78bfa", schedules: "#5eead4", schedule: "#5eead4", containers: "#38bdf8", container: "#38bdf8",
-  backup: "#fbbf24", git: "#fb923c", credentials: "#f472b6", mcp: "#c084fc", releases: "#34d399", release: "#34d399", env: "#94a3b8",
+  backup: "#fbbf24", storage: "#fcd34d", git: "#fb923c", credentials: "#f472b6", mcp: "#c084fc", releases: "#34d399", release: "#34d399", env: "#94a3b8",
 };
 
 const hours = (secs: number) => { const h = secs / 3600; return h >= 24 && h % 24 === 0 ? `${h / 24} d` : h < 1 ? `${Math.round(h * 60)} min` : `${Math.round(h * 10) / 10} h`; };
@@ -117,6 +117,8 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
   const [schedules, setSchedules] = useState<Json[]>([]);
   const [containers, setContainers] = useState<Json[]>([]);
   const [creds, setCreds] = useState<number>(0);
+  const [objects, setObjects] = useState<{ chosen: Json; live: Json } | null>(null);
+  const loadObjects = useCallback(() => api.objectStore().then(setObjects).catch(() => {}), []);
   const [mcp, setMcp] = useState<number>(0);
   const [open, setOpen] = useState<{ id: string; x: number; y: number; nodeLeft: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -143,9 +145,9 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     api.agentUsers().then((a) => setMcp(a.length)).catch(() => {});
   }, [scope, me]);
   useEffect(() => {
-    loadSettings(); loadAgents(); loadSchedules(); loadCounts();
+    loadSettings(); loadAgents(); loadSchedules(); loadCounts(); loadObjects();
     api.testContainerTypes().then(setContainers).catch(() => {});
-  }, [loadSettings, loadAgents, loadSchedules, loadCounts]);
+  }, [loadSettings, loadAgents, loadSchedules, loadCounts, loadObjects]);
 
   const caps: Record<string, number> = s?.resolved?.agent_caps?.value ?? {};
   const backupH = s?.resolved?.db_backup_hours?.value;
@@ -172,6 +174,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       add({ id: "containers", kind: "containers", label: "Test containers", sub: `${containers.length} types` }, "schedules", "runs in");
     }
     add({ id: "backup", kind: "backup", label: "Backups", sub: backupH ? `every ${backupH} h` : "on demand" }, "project");
+    add({ id: "storage", kind: "storage", label: "Object store", sub: objectStoreName(objects?.live?.store ?? objects?.chosen?.store) }, "project");
     add({ id: "git", kind: "git", label: "Git bridge", sub: "import · mirror" }, "project");
     add({ id: "credentials", kind: "credentials", label: "Credentials", sub: `${creds} stored` }, "project");
     add({ id: "mcp", kind: "mcp", label: "External agents", sub: `${mcp} (MCP)` }, "project");
@@ -188,7 +191,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     });
     for (const v of versions) for (const env of v.running_in ?? []) edges.push({ source: v._id, target: `env:${env}`, label: "runs in", kind: "runs_in" });
     return { nodes, edges };
-  }, [s, agents, caps, schedules, containers, backupH, creds, mcp, versions, envs]);
+  }, [s, agents, caps, schedules, containers, backupH, creds, mcp, versions, envs, objects]);
 
   // create once; rebuild elements when the graph changes
   useEffect(() => {
@@ -326,6 +329,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
             </>
           )}
           {node.kind === "backup" && s && <BackupBody v={s.resolved?.db_backup_hours} editable={editable} onSave={(v) => set("db_backup_hours", v)} />}
+          {node.kind === "storage" && <ObjectStoreBody state={objects} admin={!!me?.principal?.is_admin} onChanged={setObjects} />}
           {node.kind === "git" && <GitBody />}
           {node.kind === "credentials" && <Credentials project={project} me={me} onChange={loadCounts} />}
           {node.kind === "mcp" && <AgentUsers project={project} onChange={loadCounts} />}
@@ -547,6 +551,91 @@ function BackupBody({ v, editable, onSave }: { v: Json; editable: boolean; onSav
       </div>
       <div className="pop-foot"><span className="spacer" />
         <button className="btn sm" onClick={() => api.backup().then((b) => toast("success", `Backed up (${Math.round(b.bytes / 1024)} KB)`)).catch((e) => toast("error", e.message))}>Back up now</button>
+      </div>
+    </>
+  );
+}
+
+const OBJECT_STORES = [
+  { value: "local", label: "This hub's own disk" },
+  { value: "seaweedfs", label: "The object store in this cluster (SeaweedFS)" },
+  { value: "s3", label: "Your own S3 bucket" },
+] as const;
+
+/** A short name for where objects are kept (`deployed` = as the storage service was started). */
+function objectStoreName(store?: string) {
+  return store === "seaweedfs" ? "in this cluster" : store === "s3" ? "your S3 bucket" : "this hub's disk";
+}
+
+/** Where the installation keeps built artifacts, large source files and backups (build spec A7).
+ *  One choice for the whole installation, made by the system admin; the storage service follows
+ *  while it runs. */
+function ObjectStoreBody({ state, admin, onChanged }: { state: { chosen: Json; live: Json } | null; admin: boolean; onChanged: (s: { chosen: Json; live: Json }) => void }) {
+  const toast = useToast();
+  const chosen = state?.chosen;
+  const live = state?.live;
+  const [store, setStore] = useState<string>(chosen?.store ?? "local");
+  const [url, setUrl] = useState<string>(chosen?.url ?? "");
+  const [bucket, setBucket] = useState<string>(chosen?.bucket ?? "");
+  const [region, setRegion] = useState<string>(chosen?.region ?? "");
+  const [accessKey, setAccessKey] = useState<string>(chosen?.access_key ?? "");
+  const [secret, setSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    setStore(chosen?.store ?? "local"); setUrl(chosen?.url ?? ""); setBucket(chosen?.bucket ?? "");
+    setRegion(chosen?.region ?? ""); setAccessKey(chosen?.access_key ?? ""); setSecret("");
+  }, [chosen?.store, chosen?.url, chosen?.bucket, chosen?.region, chosen?.access_key]);
+  const offered = (v: string) => live?.choices?.[v] !== false;
+  const keepsSecret = store === "s3" && chosen?.store === "s3" && chosen?.has_secret && accessKey === chosen?.access_key;
+  const incomplete = store === "s3" && (!url.trim() || !bucket.trim() || !accessKey.trim() || (!secret && !keepsSecret));
+  const save = () => {
+    setBusy(true); setError("");
+    const body: Json = store === "s3" ? { store, url: url.trim(), bucket: bucket.trim(), region: region.trim(), access_key: accessKey.trim(), ...(secret ? { secret_key: secret } : {}) } : { store };
+    api.setObjectStore(body)
+      .then((r) => { onChanged(r); setSecret(""); toast("success", `Objects are now kept in ${objectStoreName(r.live?.store)}`); })
+      .catch((e) => { setError(e.message); toast("error", e.message); })
+      .finally(() => setBusy(false));
+  };
+  return (
+    <>
+      <div className="pop-head"><b>Object store</b>
+        <Help testid="help-object_store">
+          <span className="help-p">Built artifacts, large source files and backups are kept in an object store; the graph holds only their hash and where they are. Default: this hub's own disk.</span>
+          <span className="help-p">Choose the object store that runs in this cluster (SeaweedFS), or your own S3 bucket: any S3-compatible store, with its endpoint, bucket and keys. The secret key is stored encrypted and never shown again.</span>
+          <span className="help-p">The change takes effect at once, with no restart. It applies to the whole installation, so only the system admin can make it. It moves nothing: what is already stored stays where it is (and is still read from this hub's disk or the cluster's store), so choose before a project grows.</span>
+        </Help>
+      </div>
+      <div className="pop-body" data-testid="object-store">
+        <p className="faint" style={{ marginTop: 0 }} data-testid="object-store-live">
+          {live?.service === false ? "This hub runs without a storage service: objects stay in its own directory."
+            : live?.error ? `The storage service does not answer: ${live.error}`
+            : <>In use now: <b>{objectStoreName(live?.store)}</b>{live?.bucket ? <> · bucket <span className="mono">{live.bucket}</span></> : null}</>}
+        </p>
+        <div className="setting-row">
+          <div className="setting-label">Keep objects in</div>
+          <select className="input" value={store} disabled={!admin || busy} onChange={(e) => setStore(e.target.value)} name="kh-object-store" data-testid="object-store-select">
+            {OBJECT_STORES.map((o) => <option key={o.value} value={o.value} disabled={!offered(o.value)}>{o.label}{offered(o.value) ? "" : " (not deployed)"}</option>)}
+          </select>
+        </div>
+        {store === "s3" && (
+          <div className="col" style={{ gap: 6, marginTop: 8 }} data-testid="object-store-s3">
+            <input className="input" placeholder="Endpoint URL, such as https://s3.eu-west-1.amazonaws.com" value={url} disabled={!admin || busy} onChange={(e) => setUrl(e.target.value)} name="kh-s3-url" autoComplete="off" data-testid="object-store-url" />
+            <div className="row">
+              <input className="input" placeholder="Bucket" value={bucket} disabled={!admin || busy} onChange={(e) => setBucket(e.target.value)} name="kh-s3-bucket" autoComplete="off" data-testid="object-store-bucket" />
+              <input className="input" placeholder="Region (us-east-1)" style={{ width: 150 }} value={region} disabled={!admin || busy} onChange={(e) => setRegion(e.target.value)} name="kh-s3-region" autoComplete="off" data-testid="object-store-region" />
+            </div>
+            <input className="input" placeholder="Access key" value={accessKey} disabled={!admin || busy} onChange={(e) => setAccessKey(e.target.value)} name="kh-s3-access-key" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} data-testid="object-store-access-key" />
+            <input className="input secret" type="text" name="kh-s3-secret" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+              data-1p-ignore="true" data-lpignore="true" data-form-type="other" placeholder={keepsSecret ? "Secret key (stored; leave empty to keep it)" : "Secret key"}
+              value={secret} disabled={!admin || busy} onChange={(e) => setSecret(e.target.value)} data-testid="object-store-secret" />
+          </div>
+        )}
+        {error && <p style={{ color: "#f87171", marginBottom: 0 }} data-testid="object-store-error">{error}</p>}
+        {!admin && <p className="faint" style={{ marginBottom: 0 }} data-testid="object-store-readonly">Only the system admin can change this: it applies to the whole installation.</p>}
+      </div>
+      <div className="pop-foot"><span className="spacer" />
+        <button className="btn sm primary" disabled={!admin || busy || incomplete} onClick={save} data-testid="object-store-save">{busy ? "Checking…" : "Save"}</button>
       </div>
     </>
   );

@@ -1,0 +1,105 @@
+# core-orchestrator: the API behind the gateway, the work queue, locks, releases and
+# coordination (spec §3.1, build spec A7). Stateless apart from the build cache volume; every
+# state change is written to ArangoDB. It is reachable only inside the cluster, and serves only
+# calls that carry the gateway's secret: the gateway is the entry point (O-5).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: core-orchestrator
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+---
+# The orchestrator starts the ephemeral containers (build, test, Git, agent Jobs).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: core-orchestrator
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "delete", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: core-orchestrator
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+subjects: [{ kind: ServiceAccount, name: core-orchestrator, namespace: kodehub }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: core-orchestrator }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-orchestrator
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  type: ClusterIP
+  selector: { app: core-orchestrator }
+  ports: [{ name: http, port: 7878, targetPort: 7878 }]
+---
+# (the claim keeps its first name: renaming it would drop the build cache)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: server-data
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 10Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core-orchestrator
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: core-orchestrator } }
+  template:
+    metadata: { labels: { app: core-orchestrator, kodehub/layer: core } }
+    spec:
+      serviceAccountName: core-orchestrator
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: core-orchestrator
+          image: kodehub/core-orchestrator:dev
+          imagePullPolicy: Never
+          env:
+            - { name: KODEHUB_ARANGO_URL, value: "http://arangodb:8529" }
+            - name: KODEHUB_ARANGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: arango-password } }
+            - name: KODEHUB_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: secret-key } }
+            # only calls that came through core-gateway are served
+            - name: KODEHUB_GATEWAY_SECRET
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: gateway-secret } }
+            - { name: KODEHUB_STORAGE_URL, value: "http://core-storage:9000" }
+            - name: KODEHUB_STORAGE_TOKEN
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: storage-token } }
+            # the gateway keeps the caller's Host header; these are the names callers use
+            - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc,core-orchestrator,core-orchestrator.kodehub,core-orchestrator.kodehub.svc" }
+            - { name: KODEHUB_UI_ORIGINS, value: "http://127.0.0.1:17878,http://localhost:17878" }
+            - { name: KODEHUB_RUNTIME, value: kubernetes }
+            - { name: KODEHUB_NAMESPACE, value: kodehub }
+            # cargo's registry cache must be writable by the non-root user
+            - { name: CARGO_HOME, value: /data/cargo-home }
+            # agents in their containers, and the MCP tools, reach the API through the gateway
+            - { name: KODEHUB_INTERNAL_URL, value: "http://core-gateway.kodehub.svc:7878" }
+          ports: [{ containerPort: 7878 }]
+          readinessProbe: { httpGet: { path: /health, port: 7878 }, periodSeconds: 2, failureThreshold: 60 }
+          resources: { requests: { cpu: 100m, memory: 256Mi } }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: server-data } }]

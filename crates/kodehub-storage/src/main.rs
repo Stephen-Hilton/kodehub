@@ -10,7 +10,7 @@ async fn main() -> anyhow::Result<()> {
     let s = kodehub_storage::from_env()?;
     // an S3 upstream (SeaweedFS, AWS S3, …) may start after us or be brand new: create the
     // bucket, retrying for a while; serving local objects does not wait on it
-    if let Some(up) = s.upstream.clone() {
+    if let Some(up) = s.preset.clone() {
         tokio::spawn(async move {
             for attempt in 1..=60 {
                 match up.ensure_bucket().await {
@@ -31,7 +31,10 @@ async fn main() -> anyhow::Result<()> {
     kodehub_storage::server::spawn_backups(s.clone(), hours);
     let bind = std::env::var("KODEHUB_STORAGE_BIND").unwrap_or_else(|_| "0.0.0.0:9000".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    tracing::info!("kodehub-storage ({}) listening on {bind}", s.mode.as_str());
+    tracing::info!(
+        "kodehub-storage ({}) listening on {bind}",
+        s.mode().as_str()
+    );
     axum::serve(listener, kodehub_storage::server::router(s)).await?;
     Ok(())
 }

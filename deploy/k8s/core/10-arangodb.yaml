@@ -1,21 +1,30 @@
-# ArangoDB: the single source of truth (spec §3.1).
+# ArangoDB: the graph database, the single source of truth (spec §3.1). A stock image: the
+# `core-` prefix does not apply to it (build spec A7), the layer label does.
 apiVersion: v1
 kind: Service
-metadata: { name: arangodb, namespace: kodehub }
+metadata:
+  name: arangodb
+  namespace: kodehub
+  labels: { kodehub/layer: core }
 spec:
+  # A host port for development and the test suites (127.0.0.1:18529 in Kind). It is not an
+  # entry point for the API or MCP: only the gateway is.
   type: NodePort
   selector: { app: arangodb }
   ports: [{ name: http, port: 8529, targetPort: 8529, nodePort: 30529 }]
 ---
 apiVersion: apps/v1
 kind: StatefulSet
-metadata: { name: arangodb, namespace: kodehub }
+metadata:
+  name: arangodb
+  namespace: kodehub
+  labels: { kodehub/layer: core }
 spec:
   serviceName: arangodb
   replicas: 1
   selector: { matchLabels: { app: arangodb } }
   template:
-    metadata: { labels: { app: arangodb } }
+    metadata: { labels: { app: arangodb, kodehub/layer: core } }
     spec:
       containers:
         - name: arangodb
