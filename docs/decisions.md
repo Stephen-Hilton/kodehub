@@ -51,6 +51,13 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-071 Orchestration agent starts as rules and settings (spec update, 2026-12-10)
+- **Decision:** Actions are scaling ephemeral containers by type, adjusting concurrency caps within the
+  budget, restarting unhealthy containers, pausing or resuming new work, triggering backups and raising
+  alerts, mostly driven by settings a person changes in the web app. It starts as deterministic rules; a
+  decision model waits until required.
+- **Consequence:** Build spec O-2 and O-12 updated; open question closed.
+
 ## D-070 Delivery of hosted builds (spec update, 2026-12-10)
 - **Decision:** By default Kodehub hands the finished build back to the customer to download. Deploying to
   a server the customer names is an additional paid service, done only with credentials the customer provides.
