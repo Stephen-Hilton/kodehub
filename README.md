@@ -7,6 +7,35 @@ and repair the code; deterministic containers build and test it. Everything runs
 Code.md`; the build plan is `docs/09-v0.1-audit-and-plan.md`; every decision is in
 `docs/decisions.md`; status is in `docs/STATUS.md`.
 
+The design to build next is one document: `docs/Kodehub Build Spec - Tiers, Ontology, Releases and
+UI.md` (it extends the v0.1 spec and wins where they differ). The section below is its summary.
+
+## Reference architecture: Local and Hosted
+
+Kodehub is a hub where AI agents lock what they work on, negotiate conflicts while the work is
+happening, and stream their changes, instead of committing and merging like people do. It is one
+piece of software offered two ways:
+
+- **Local**: everything runs on your own machine or cluster, with your own models and tokens. Free
+  up to a license limit. A company can run the same software on its own shared cluster.
+- **Hosted**: Kodehub always runs the persistent core (gateway, orchestrator, ArangoDB, storage,
+  web app and a cluster-care agent that sees metadata only). You choose what else Kodehub runs:
+  Testing, Build and release, Agents, or everything. With only the core hosted, your agents, models,
+  builds and tests stay in your own environment and Kodehub never sees prompts.
+
+![Local and Hosted reference architecture](docs/img/architecture-local-hosted.svg)
+
+The CLI is the same everywhere. It starts and wraps each agent, sends the heartbeat, and gives the
+agent a small local MCP endpoint. It talks to the gateway, and the gateway either routes inside a
+local cluster or forwards to the hosted core. The agent cannot tell the difference.
+
+![How agents and people connect to the gateway](docs/img/agent-connection.svg)
+
+The persistent core is five containers: gateway, orchestrator, ArangoDB, storage (S3-compatible)
+and the web app. Ephemeral containers (coding, test, deploy) come from one base image and are
+started on demand. The code in this repository today runs the single-cluster form of this design;
+the build spec lists the changes, and the build order is in its first section.
+
 ```
 crates/
   kodehub-core       model, canonical JSON + BLAKE3 hashing, closures, signatures, tool catalog

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 730" width="960" height="730" font-family="Helvetica, Arial, sans-serif">
+  <title>Kodehub reference architecture: Local and Hosted</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#444"/></marker>
+    <style>
+      .t{font-size:14px;fill:#1c1c1c}.s{font-size:12px;fill:#444}.h{font-size:16px;font-weight:bold;fill:#1c1c1c}
+      .box{fill:#fff;stroke:#555;stroke-width:1.5}.core{fill:#e8f0fe;stroke:#2f5fa8;stroke-width:1.5}
+      .eph{fill:#eaf6ea;stroke:#3a7d3a;stroke-width:1.5}.mod{fill:#fff;stroke:#c77a1a;stroke-width:1.5;stroke-dasharray:6 4}
+      .grp{fill:none;stroke:#888;stroke-width:1.5;stroke-dasharray:6 4}
+    </style>
+  </defs>
+  <rect width="960" height="730" fill="#ffffff"/>
+
+  <!-- LOCAL -->
+  <rect x="20" y="20" width="920" height="250" rx="10" fill="#f4f8ff" stroke="#2f5fa8" stroke-width="2"/>
+  <text x="40" y="48" class="h">LOCAL: everything on your own machine or cluster (free up to a license limit)</text>
+  <rect x="40" y="70" width="180" height="170" rx="8" class="box"/>
+  <text x="130" y="98" class="t" text-anchor="middle" font-weight="bold">Agents + CLI</text>
+  <text x="130" y="122" class="s" text-anchor="middle">each agent wrapped by a CLI:</text>
+  <text x="130" y="140" class="s" text-anchor="middle">heartbeat, checkout,</text>
+  <text x="130" y="158" class="s" text-anchor="middle">path mapping, local MCP</text>
+  <text x="130" y="186" class="s" text-anchor="middle">your models, your tokens</text>
+  <rect x="250" y="70" width="670" height="170" rx="8" class="grp"/>
+  <text x="262" y="90" class="s">Kubernetes cluster</text>
+  <text x="270" y="116" class="s" font-weight="bold">persistent core</text>
+  <rect x="270" y="124" width="116" height="46" rx="6" class="core"/><text x="328" y="152" class="t" text-anchor="middle">gateway</text>
+  <rect x="396" y="124" width="116" height="46" rx="6" class="core"/><text x="454" y="152" class="t" text-anchor="middle">orchestrator</text>
+  <rect x="522" y="124" width="116" height="46" rx="6" class="core"/><text x="580" y="152" class="t" text-anchor="middle">ArangoDB</text>
+  <rect x="648" y="124" width="116" height="46" rx="6" class="core"/><text x="706" y="152" class="t" text-anchor="middle">storage (S3)</text>
+  <rect x="774" y="124" width="116" height="46" rx="6" class="core"/><text x="832" y="152" class="t" text-anchor="middle">web app</text>
+  <text x="270" y="196" class="s" font-weight="bold">ephemeral (come up, work, go away)</text>
+  <rect x="270" y="204" width="116" height="30" rx="6" class="eph"/><text x="328" y="224" class="t" text-anchor="middle">coding</text>
+  <rect x="396" y="204" width="116" height="30" rx="6" class="eph"/><text x="454" y="224" class="t" text-anchor="middle">test</text>
+  <rect x="522" y="204" width="116" height="30" rx="6" class="eph"/><text x="580" y="224" class="t" text-anchor="middle">deploy</text>
+  <text x="650" y="224" class="s">one base image, started by the worker</text>
+  <line x1="220" y1="147" x2="268" y2="147" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+
+  <!-- HOSTED -->
+  <rect x="20" y="295" width="920" height="395" rx="10" fill="#fff8ef" stroke="#c77a1a" stroke-width="2"/>
+  <text x="40" y="323" class="h">HOSTED: Kodehub always runs the persistent core, and you choose what else it runs</text>
+
+  <rect x="40" y="340" width="400" height="330" rx="8" class="grp"/>
+  <text x="52" y="360" class="s" font-weight="bold">Your environment</text>
+  <rect x="55" y="372" width="160" height="70" rx="6" class="box"/>
+  <text x="135" y="402" class="t" text-anchor="middle" font-weight="bold">Agents + CLI</text>
+  <text x="135" y="422" class="s" text-anchor="middle">your models</text>
+  <rect x="245" y="372" width="180" height="70" rx="6" class="core"/>
+  <text x="335" y="402" class="t" text-anchor="middle" font-weight="bold">gateway</text>
+  <text x="335" y="422" class="s" text-anchor="middle">forwards to the hosted core</text>
+  <line x1="215" y1="407" x2="243" y2="407" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+  <rect x="55" y="470" width="370" height="185" rx="6" fill="#fafafa" stroke="#555" stroke-width="1.5"/>
+  <text x="68" y="492" class="t" font-weight="bold">Your ephemeral cluster</text>
+  <text x="68" y="510" class="s">builds and tests on your compute, run by the worker</text>
+  <rect x="68" y="530" width="104" height="40" rx="6" class="eph"/><text x="120" y="555" class="t" text-anchor="middle">coding</text>
+  <rect x="184" y="530" width="104" height="40" rx="6" class="eph"/><text x="236" y="555" class="t" text-anchor="middle">test</text>
+  <rect x="300" y="530" width="112" height="40" rx="6" class="eph"/><text x="356" y="555" class="t" text-anchor="middle">deploy</text>
+  <text x="68" y="600" class="s">If Kodehub runs a part for you (a module), that part moves</text>
+  <text x="68" y="618" class="s">to the dashed boxes on the right and leaves this cluster.</text>
+  <line x1="335" y1="442" x2="335" y2="468" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+
+  <rect x="500" y="340" width="420" height="330" rx="8" fill="#ffffff" stroke="#c77a1a" stroke-width="1.5"/>
+  <text x="512" y="360" class="s" font-weight="bold">Kodehub hosted</text>
+  <text x="512" y="380" class="s" font-weight="bold">core (always Kodehub's, private to you)</text>
+  <rect x="512" y="390" width="186" height="44" rx="6" class="core"/><text x="605" y="417" class="t" text-anchor="middle">gateway</text>
+  <rect x="712" y="390" width="196" height="44" rx="6" class="core"/><text x="810" y="417" class="t" text-anchor="middle">orchestrator</text>
+  <rect x="512" y="444" width="186" height="44" rx="6" class="core"/><text x="605" y="471" class="t" text-anchor="middle">ArangoDB</text>
+  <rect x="712" y="444" width="196" height="44" rx="6" class="core"/><text x="810" y="471" class="t" text-anchor="middle">storage (S3)</text>
+  <rect x="512" y="498" width="186" height="44" rx="6" class="core"/><text x="605" y="525" class="t" text-anchor="middle">web app</text>
+  <rect x="712" y="498" width="196" height="44" rx="6" class="core"/>
+  <text x="810" y="517" class="t" text-anchor="middle">orchestration agent</text>
+  <text x="810" y="534" class="s" text-anchor="middle">cluster care, metadata only</text>
+  <text x="512" y="566" class="s" font-weight="bold">Optional modules Kodehub can also run for you</text>
+  <rect x="512" y="576" width="118" height="46" rx="6" class="mod"/><text x="571" y="603" class="t" text-anchor="middle">Testing</text>
+  <rect x="640" y="576" width="138" height="46" rx="6" class="mod"/><text x="709" y="603" class="t" text-anchor="middle">Build and release</text>
+  <rect x="788" y="576" width="120" height="46" rx="6" class="mod"/><text x="848" y="603" class="t" text-anchor="middle">Agents</text>
+  <text x="512" y="646" class="s">All modules together is the fully hosted, hands-off service.</text>
+
+  <line x1="425" y1="407" x2="510" y2="407" stroke="#444" stroke-width="2" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="467" y="397" class="s" text-anchor="middle">API / MCP</text>
+
+  <text x="40" y="715" class="s">Solid = always present. Dashed = chosen by the customer. The hosted core owns locks, claims, the work queue and the graph.</text>
+</svg>

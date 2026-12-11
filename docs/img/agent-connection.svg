@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" font-family="Helvetica, Arial, sans-serif">
+  <title>How agents and people connect to the gateway</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#444"/></marker>
+    <style>
+      .t{font-size:14px;fill:#1c1c1c}.s{font-size:12px;fill:#444}.h{font-size:15px;font-weight:bold;fill:#1c1c1c}
+      .box{fill:#fff;stroke:#555;stroke-width:1.5}.core{fill:#e8f0fe;stroke:#2f5fa8;stroke-width:1.5}
+      .cli{fill:#fff3cf;stroke:#b8860b;stroke-width:1.5}
+    </style>
+  </defs>
+  <rect width="960" height="600" fill="#ffffff"/>
+
+  <text x="30" y="34" class="h">Three ways in</text>
+  <text x="680" y="34" class="h">Two places the gateway can point</text>
+
+  <!-- row 1 -->
+  <text x="30" y="68" class="t" font-weight="bold">1. Agent inside the cluster (container)</text>
+  <rect x="30" y="78" width="120" height="50" rx="6" class="box"/><text x="90" y="108" class="t" text-anchor="middle">agent</text>
+  <rect x="190" y="78" width="130" height="50" rx="6" class="cli"/><text x="255" y="108" class="t" text-anchor="middle">CLI</text>
+  <line x1="190" y1="103" x2="152" y2="103" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+  <text x="30" y="150" class="s">The CLI starts the agent, holds its process id, sends the</text>
+  <text x="30" y="166" class="s">heartbeat, and offers it a small local MCP endpoint.</text>
+  <text x="30" y="184" class="s">Inside the cluster it uses the internal address.</text>
+
+  <!-- row 2 -->
+  <text x="30" y="226" class="t" font-weight="bold">2. Agent outside (laptop or another server)</text>
+  <rect x="30" y="236" width="120" height="50" rx="6" class="box"/><text x="90" y="266" class="t" text-anchor="middle">agent</text>
+  <rect x="190" y="236" width="130" height="50" rx="6" class="cli"/><text x="255" y="266" class="t" text-anchor="middle">CLI</text>
+  <line x1="190" y1="261" x2="152" y2="261" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+  <text x="30" y="308" class="s">Same wrapper. It reads the gateway URL from its config</text>
+  <text x="30" y="324" class="s">and authenticates with a token.</text>
+
+  <!-- row 3 -->
+  <text x="30" y="366" class="t" font-weight="bold">3. A person's own Claude Code (direct MCP)</text>
+  <rect x="30" y="376" width="290" height="50" rx="6" class="box"/><text x="175" y="406" class="t" text-anchor="middle">Claude Code with Kodehub MCP tools</text>
+  <text x="30" y="448" class="s">Reads the graph, plans, defines use cases and tests.</text>
+  <text x="30" y="464" class="s">Lock and claim calls are refused, so real work goes</text>
+  <text x="30" y="480" class="s">to sub-agents started through the CLI (row 1 or 2).</text>
+
+  <!-- gateway -->
+  <rect x="410" y="110" width="190" height="320" rx="8" class="core"/>
+  <text x="505" y="142" class="h" text-anchor="middle">gateway</text>
+  <text x="505" y="170" class="s" text-anchor="middle">API and MCP routing</text>
+  <text x="505" y="190" class="s" text-anchor="middle">authentication</text>
+  <text x="505" y="210" class="s" text-anchor="middle">authorization</text>
+  <text x="505" y="240" class="s" text-anchor="middle">Authenticates every caller,</text>
+  <text x="505" y="256" class="s" text-anchor="middle">even from inside the cluster.</text>
+  <text x="505" y="290" class="s" text-anchor="middle">Its MCP tools have the same</text>
+  <text x="505" y="306" class="s" text-anchor="middle">signatures as the CLI's, so the</text>
+  <text x="505" y="322" class="s" text-anchor="middle">agent cannot tell them apart.</text>
+  <text x="505" y="356" class="s" text-anchor="middle">A setting decides where it</text>
+  <text x="505" y="372" class="s" text-anchor="middle">sends work (right).</text>
+
+  <line x1="320" y1="103" x2="408" y2="190" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+  <line x1="320" y1="261" x2="408" y2="261" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+  <line x1="320" y1="401" x2="408" y2="350" stroke="#444" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#a)"/>
+
+  <!-- destinations -->
+  <rect x="680" y="60" width="250" height="190" rx="8" fill="#f4f8ff" stroke="#2f5fa8" stroke-width="1.5"/>
+  <text x="805" y="86" class="h" text-anchor="middle">Local cluster</text>
+  <text x="805" y="112" class="s" text-anchor="middle">orchestrator, ArangoDB,</text>
+  <text x="805" y="128" class="s" text-anchor="middle">storage, web app</text>
+  <text x="805" y="160" class="s" text-anchor="middle">Your hub, on your own hardware.</text>
+  <text x="805" y="180" class="s" text-anchor="middle">Free up to a license limit.</text>
+  <text x="805" y="208" class="s" text-anchor="middle">Everything stays inside</text>
+  <text x="805" y="224" class="s" text-anchor="middle">your environment.</text>
+
+  <rect x="680" y="290" width="250" height="210" rx="8" fill="#fff8ef" stroke="#c77a1a" stroke-width="1.5"/>
+  <text x="805" y="316" class="h" text-anchor="middle">Hosted core (Kodehub)</text>
+  <text x="805" y="342" class="s" text-anchor="middle">gateway, orchestrator, ArangoDB,</text>
+  <text x="805" y="358" class="s" text-anchor="middle">storage, web app, orchestration agent</text>
+  <text x="805" y="390" class="s" text-anchor="middle">Your local gateway forwards here.</text>
+  <text x="805" y="410" class="s" text-anchor="middle">Calls are buffered and committed</text>
+  <text x="805" y="426" class="s" text-anchor="middle">only when the hosted core confirms.</text>
+  <text x="805" y="454" class="s" text-anchor="middle">It alone owns locks, claims,</text>
+  <text x="805" y="470" class="s" text-anchor="middle">the work queue and the graph.</text>
+
+  <line x1="600" y1="200" x2="678" y2="150" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+  <line x1="600" y1="340" x2="678" y2="390" stroke="#444" stroke-width="1.8" marker-end="url(#a)"/>
+  <text x="640" y="124" class="s" text-anchor="middle">routes inside</text>
+  <text x="640" y="140" class="s" text-anchor="middle">the cluster</text>
+  <text x="640" y="402" class="s" text-anchor="middle">forwards</text>
+
+  <rect x="30" y="520" width="900" height="56" rx="6" fill="#fafafa" stroke="#bbb"/>
+  <text x="46" y="544" class="s">The agent only ever talks to its CLI. The CLI is the one uniform endpoint: it works the same on a laptop, on another server, or inside the cluster.</text>
+  <text x="46" y="562" class="s">Whether the gateway points at a local cluster or the hosted core changes nothing for the agent.</text>
+</svg>
