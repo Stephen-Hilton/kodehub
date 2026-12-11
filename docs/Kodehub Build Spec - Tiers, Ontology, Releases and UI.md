@@ -177,6 +177,16 @@ tests/                         tests, mirroring the src layout
 - **C-17** A node used in many places in the graph is written once, at one canonical path. Other places use the language's own import or reference. No symlinks, because they do not travel well to Windows and GitHub shows them as plain text. No silent copies, because an edit to a copy could not be mapped back to a single node. If a real copy is ever needed, it is marked generated and read-only, and the sync rejects edits to it. The same applies when code is deployed to a file system.
 - **C-18** The manifest from path to node id (section A4.1) covers this layout, so renames and moves still map back to the right node.
 
+### A4.4 Pulling changes from GitHub
+
+Two systems are kept in step, so the names below are always explicit: **Kodehub** (the hub and its graph), **GitHub** (the remote Git repository) and **the Kodehub CLI** (the tool on the customer's machine). Kodehub is the source of truth.
+
+- **C-19** The Kodehub CLI does the syncing in both directions. It pushes releases from Kodehub to GitHub (A4.2), and it checks GitHub for new commits and carries them to Kodehub. GitHub never writes into Kodehub directly, and Kodehub's servers never reach into GitHub on their own.
+- **C-20** A change found on GitHub is sent to Kodehub as a **work item**, labeled with the exact Kodehub release it was based on. Kodehub does not overwrite its own code with it. Kodehub's agents compare it with what the code looks like now, and the usual negotiation (A3.4) decides whether to apply it, adapt it or reject it. The tests and use cases must pass before it is accepted.
+- **C-21** Repeat imports are matched by repository path and content hash. A file whose path and hash are unchanged since the last sync is skipped and creates no new version. Only changed files become part of a work item.
+
+Example. At 9, the Kodehub CLI pushes release 1.2.0 from Kodehub to GitHub. At 10, a developer edits the login code directly in GitHub. At 11, a Kodehub agent edits the same login code inside Kodehub, and Kodehub moves on to release 1.2.1. At noon, the Kodehub CLI checks GitHub and sees the developer's commit. It sends the change to Kodehub, labeled as made against release 1.2.0. Kodehub creates a work item, and its agents decide whether to apply, adapt or reject the change, with tests required. If 200 files come in on a later check and 198 have the same path and hash as before, only the 2 that changed are part of a work item. (Decided.)
+
 ## A5. Tier 2: monitoring orchestrator
 
 An optional real-time monitor of what is happening in a project. Customers can run it themselves, or hand it to Kodehub to run.
@@ -725,13 +735,12 @@ Each project gets user documentation that is part of the graph, in the same way 
 ## A12. Open questions
 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
-2.  Design detail for the bidirectional GitHub sync, which is itself decided and whose push rule is set in 4.2: how changes pulled from GitHub are applied when the graph is ahead, and how repeat imports are handled.
-3.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
-4.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
-5.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
-6.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
-7.  Federation, discovery and free-tier economics (section 9).
-8.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+2.  Where tests run: in hub sandboxes, or reported from the customer's CI (section 5).
+3.  Default negotiation fallback and round limit (H-13), and the heartbeat interval and lease length (H-10).
+4.  Rollback default confirmed as flag and retest, with revert as an option (H-20). Confirm the circuit breaker and quotas (H-23).
+5.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
+6.  Federation, discovery and free-tier economics (section 9).
+7.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
 
 ---
 
@@ -761,14 +770,14 @@ Apply this change to the Kodehub data model and code. Read `docs/ontology.md` an
 
 ## B4. Changes to make
 
-9. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
-10. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
-11. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
-12. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
-13. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
-14. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
-15. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
-16. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
+8. **Rename** `project_versions` to `releases` and the related edges, indexes, queries, API routes, docs and UI text. Provide a migration for existing data.
+9. **Release label.** Add `major`, `minor`, `patch` (integers), optional `prerelease` and `build_metadata` (text), and a computed `label`. Follow semantic versioning: numeric segments compare as numbers (1.2.10 after 1.2.9), other segments compare alphabetically, a pre-release orders before the plain number, and build metadata such as `+win` is ignored when ordering. Major, minor and patch are required for now.
+10. **Defaults.** If a new release has no patch number, fill it with the previous release's patch plus one and save it. Do the same for major and minor from the previous release. Saved defaults are computed once and never change.
+11. **Root hash.** Add `root_hash` to every release, as its own field and not part of the label: a Merkle-style hash over everything in the release, so anyone can verify what they received. Reuse the existing `tree_hash` and `closure_hash` where they fit, and record how you did it.
+12. **Candidate and frozen.** Keep `open` and `frozen` as stored states. A release is a candidate release while open and not all of its tests have passed. Reconcile the version states (candidate, live, retired, discarded) in the spec with this model and record the decision.
+13. **Platforms are build targets.** A release is one snapshot with one number. Build targets such as macOS, Linux and Windows produce one artifact each. A compiled component declares its targets (`build_targets`, inherited from its container if not set); interpreted components need none. A release is complete only when every declared target builds and passes its tests. Add `platform` to `builds`.
+14. **Concurrency.** Writing a new ancestor chain and moving the open release's edge stay one atomic ArangoDB transaction with a compare-and-set.
+15. **Git sync hook.** A later task will sync to GitHub when a release is complete. Make sure a release exposes what that needs: its label, its state, and whether all tests and use cases passed. Do not build the sync here.
 
 ## B5. Acceptance checks
 
@@ -826,11 +835,11 @@ The goal: create nodes and edges freely and intuitively, with as few clicks as p
 
 ## C4. Suggested order within Part C
 
-17. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
-18. Help icons and the explanation text for every setting.
-19. Replace the JSON fields with add-and-remove row editors.
-20. Context menu and fast node and edge creation on the Design graph.
-21. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
+16. Quick fixes: password manager prompt, remove the engagement selector, rework label, kickoff default off, philosophy text out of the requirements popup.
+17. Help icons and the explanation text for every setting.
+18. Replace the JSON fields with add-and-remove row editors.
+19. Context menu and fast node and edge creation on the Design graph.
+20. Merge Settings, Releases and Use Cases into the two graphs, then rename tabs.
 
 ## C5. Conflicts with the v0.1 spec and open questions
 
