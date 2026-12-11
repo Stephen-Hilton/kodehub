@@ -51,6 +51,21 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-066 Local and Hosted with modules replace the three tiers (spec update, 2026-12-10)
+- **Context:** The three-tier model forced a hard middle tier. Customers want different splits: testing
+  local, build central, or all compute local. Tier one and tier three were easy; tier two was not.
+- **Decision:** Two offerings. **Local**: everything on the customer's machine or cluster, free up to a
+  license limit; company self-hosting is allowed and is Local. **Hosted**: Kodehub always runs the
+  persistent core (graph, queue, locks, releases, API and MCP, access control, backups) and the
+  orchestration agent, which tends the cluster and cannot see coding agents' work. The customer chooses
+  which other parts Kodehub also runs from a short fixed module list: Testing, Build and release, Agents,
+  or Everything. Pricing is a core fee plus module compute and tokens plus a markup (20% is an example),
+  with an optional budget cap. D-065's placement rules (hub never calls a generative LLM; tier two
+  work on the customer's side) now describe Hosted with only the core. I renamed the container prefixes
+  to `core-`, `host-` and `agent-` because the tier names are retired; this was my choice.
+- **Consequence:** Build spec Overview, A1 to A2, A3 intro, A5 to A9, DOC-8, C-22, C-23, H-27, H-30 and
+  A12 rewritten. A marketplace for third-party agents is noted as a future feature (F-9). Supersedes D-065.
+
 ## D-065 Tier model: one hub, three placements (spec update, 2026-12-10)
 - **Context:** The first three-tier spec stacked the tiers as layers (hub, then monitor, then factory) and
   mixed up where the hub runs with who supplies the agents. Later talk showed two separate questions.
