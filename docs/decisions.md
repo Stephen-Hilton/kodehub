@@ -62,6 +62,7 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   Claude Code directly through MCP for additive work, or through the CLI for full agent behaviour.
   The name `local gateway` is dropped. The web-app separation and the in-cluster-is-not-trusted rule
   were my recommendations, accepted in conversation.
+- **Addendum:** The CLI's MCP server and the gateway's MCP server must have identical tool signatures (C-29).
 - **Consequence:** Build spec O-5, C-23, P-5, A4.5 (C-24 to C-27) and the container table updated.
   Supersedes the naming in D-067.
 - **Addendum:** A direct Claude Code session takes no locks. The gateway refuses lock and claim calls from any
