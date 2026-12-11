@@ -51,6 +51,22 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-065 Tier model: one hub, three placements (spec update, 2026-12-10)
+- **Context:** The first three-tier spec stacked the tiers as layers (hub, then monitor, then factory) and
+  mixed up where the hub runs with who supplies the agents. Later talk showed two separate questions.
+- **Decision:** The hub and the CLI are the same software in every tier, and the CLI only needs a hub
+  address. Tier 1 (individuals, free): everything local, including agents, orchestrator roles, builds
+  and tests, with the customer's own tokens; backup is a database dump to a folder or S3 (H-30), separate
+  from the GitHub sync. Tier 2 (teams and regulated companies): Kodehub hosts one private central hub with
+  deterministic central coordination; agents, orchestrator roles that use an LLM, builds and tests run on
+  the customer's side with their own models, and finished work and results stream up. Tier 3 (hands-off):
+  everything central, tokens passed through. The hub never calls a generative LLM in any tier. Tier 2
+  orchestrator roles on the customer's side is proposed, not confirmed (A5, O-4).
+- **Consequence:** `docs/Kodehub Build Spec - Tiers, Ontology, Releases and UI.md` sections Overview,
+  A1 to A3, A5 to A9, A11 (DOC-8) and A12 were rewritten. Test and build placement (O-5) changed for tier 2.
+  A local worker (`t1-worker`) and a configurable hub address are new build items. The code today runs
+  its agents inside the orchestrator, which is the tier 3 shape; it is not changed until the tier split step.
+
 ## D-064 Releases, naming and GitHub sync (spec update, 2026-12-10)
 - **Context:** The three-tier spec settled wording and rules the code and docs did not yet reflect.
 - **Decision:** A *version* belongs to any node; a *release* belongs to a project. Release labels

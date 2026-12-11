@@ -12,13 +12,13 @@ Status: draft for the build, 2026-12-10. This is the single document to build fr
    2. **Part A, section A10, the ontology.** Make the stored ontology and write-time enforcement real, including the two kinds of defaults and the hub nodes (A10.4). Reconcile with `docs/ontology.md` and update that file to match.
    3. **Part C, UI changes,** in the order given there.
    4. **Part A, section A11, documentation, with Part C, C6.** The `docs` and `doc_versions` nodes, the `documents` and `summarizes` edges, the documentation agent, and the project page, release documents and node documents in the UI.
-   5. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2) and the repository layout (A4.3). Do not build the sync before Part B is done.
+   5. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. The hub is one piece of software that runs the same in every tier (A1), so the work is mostly making where it runs a setting. Start with packaging and naming (A7), then the CLI with a configurable hub address (A4, C-22), the local worker (A5, O-5), backup and restore (H-30), then the GitHub sync rule (A4.2) and the repository layout (A4.3). Do not build the sync before Part B is done.
 5. Section numbers written inside Part A text without a prefix (for example "section 4.2" or "3.6") mean the Part A section with that number (A4.2, A3.6). Requirement ids (H-, C-, O-, F-, P-, N-) are unique across this document.
 6. Anything marked "proposed" or "open" is a suggestion or a question, not a requirement. Choose the simplest option and record it.
 
 ## Contents
 
-- **Part A.** The three-tier spec: tiers, positioning, tier 1 hub, customer-side CLI, tiers 2 and 3, packaging and naming, changes from v0.1, business notes, ontology, documentation, open questions.
+- **Part A.** The three-tier spec: tiers and where each piece runs, positioning, the hub, customer-side CLI, tiers 2 and 3, packaging and naming, changes from v0.1, business notes, ontology, documentation, open questions.
 - **Part B.** The releases and versions prompt.
 - **Part C.** The UI feedback guide, including documentation in the UI (C6).
 
@@ -28,37 +28,54 @@ Status: draft for the build, 2026-12-10. This is the single document to build fr
 
 ## Overview
 
-Spec draft v0.2, 2026-12-10. Builds on the v0.1 layered spec.
+Spec draft v0.3, 2026-12-10. Builds on the v0.1 layered spec. The tier model below replaces the earlier version of this section, which stacked the tiers as layers and blurred two separate questions: where the hub runs, and who supplies the agents.
 
-Kodehub started as a software factory that writes the code itself. This spec splits it into three tiers. Tier 1 is a repository and coordination hub that any team's own agents plug into, like GitHub but designed for agents instead of humans. Tiers 2 and 3 add monitoring and the full factory on top.
+Kodehub is a coordination hub for AI agents that write software. It is a live shared graph where agents lock what they work on, negotiate conflicts while the work is happening, and stream their changes, instead of committing and merging the way people do. It is one piece of software that can run in different places with agents supplied by different parties. The three tiers are three answers to two questions: **where does the hub run**, and **who runs the agents**.
 
 ## A1. The three tiers
 
-Each tier uses only the tools of the tier below, so the factory is simply the first customer of the hub.
+**One hub, one CLI, three placements.** The hub is the same software in every tier: the graph, work queue, locks, negotiation, releases, access control, API and MCP service (A3). The customer-side CLI is the same in every tier (A4). It needs only the address of a hub, and it neither knows nor cares whether that hub is on the same laptop or on Kodehub's servers. A local agent only ever asks "give me the next thing to do", does it, and submits the result. Everything else in this section is about where the pieces run and who pays for them.
 
-Architecture, from the top:
+| Tier | For                                                    | Short description                                                                                                  | Cost |
+|------|--------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|------|
+| 1    | Individuals                                            | Everything runs on the customer's own machine: hub, agents, builds and tests. The customer provides the models.   | Free |
+| 2    | Teams and companies, especially regulated ones         | Kodehub hosts one central private hub for the team. The team's agents, builds and tests run on the team's machines with the team's own models. | `$`  |
+| 3    | Companies that want a hands-off service                | Kodehub runs everything: hub, agents, orchestrator, builds and tests. The customer designs and hits build. Tokens pass through. | `$$` |
 
-- **On the customer side:** the customer's own agent talks to the Kodehub CLI, which talks to the tier 1 hub and mirrors to and from GitHub.
-- **Tier 3, software factory ($$):** planning, architect, coding, test author, design, documentation and sysadmin agents; model keys and budgets; token pass-through.
-- **Tier 2, monitoring orchestrator ($):** code review and linting, security sweeps, anomaly checks and write quotas, rollback with flag and retest, test upkeep, circuit breaker.
-- **Tier 1, coordination hub (free):** graph store, work queue, locks and leases, early negotiation, releases as full snapshots, access control, audit and history, decision model interface, object storage by hash, API and MCP, durable backups. No generative LLM in this tier.
+Costs are a relative gauge only; real pricing comes later.
 
-Solid boxes are services Kodehub provides. Dashed boxes are optional or constraints. Costs are a relative gauge only; real pricing comes later.
+### A1.1 Where each piece runs
 
-| Tier                                | What it is                                                                                                                                                     | Who runs it                                                           | Cost                           | Generative LLM                                      |
-|-------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|--------------------------------|-----------------------------------------------------|
-| Tier 1 | Coordination hub: graph-backed repository, priority work queue, locks, early negotiation, releases, access control, CLI and MCP for the customer's own agents. | The customer stands up their own hardware and downloads the software. | Free                           | None. Decision models only.                         |
-| Tier 2 | Adds a monitoring orchestrator: code review, linting, test upkeep, security sweeps, anomaly checks, rollback with flag and retest.                             | Customer runs it, or hands the orchestrator to Kodehub to run.        | `$`   | Only in the orchestrator's review and sweep agents. |
-| Tier 3 | Adds the full software factory: planning, architect, coding, test author, design and documentation agents, a sysadmin agent, model credentials and budgets.                   | Kodehub runs the agents for the customer. Tokens pass through.        | `$$` | Yes, in the agents.                                 |
+| Piece                                                        | Tier 1                                          | Tier 2                                                            | Tier 3                           |
+|--------------------------------------------------------------|-------------------------------------------------|-------------------------------------------------------------------|----------------------------------|
+| Hub: graph, work queue, locks, negotiation, releases, access control, API and MCP | Customer's machine or cluster                   | Kodehub, central, private to the team                             | Kodehub, central                 |
+| Coordination service (deterministic, decision models only, no generative LLM) | Inside the local hub                            | Inside the central hub                                            | Inside the central hub           |
+| Agents that write code, tests and documents                  | Customer's, local                               | Customer's, on each person's machine                              | Kodehub's                        |
+| Orchestrator agents that use an LLM (review, sweeps, test upkeep) | Local, customer's tokens                        | Customer's side, customer's own models (O-4)                      | Kodehub's                        |
+| Builds and tests                                             | Local cluster, ephemeral containers             | Local worker on the customer's side, results and artifacts uploaded to the hub | Kodehub's containers             |
+| Models and tokens                                            | Customer's own                                  | Customer's own, any provider or an internal model                 | Kodehub's agents, tokens passed through |
+| Code and graph data                                          | Customer's machine                              | Kodehub's central store                                           | Kodehub's central store          |
+| Backup                                                       | Customer's job: database dump to a folder or S3 (H-30) | Kodehub's job (H-27)                                       | Kodehub's job (H-27)             |
+| GitHub sync                                                  | Optional, by the CLI on the customer's machine (A4.2) | Optional, by the CLI                                        | Optional, by the CLI             |
+| Who can see the customer's code                              | Nobody outside                                  | Kodehub sees the finished code and the graph. It never sees prompts or model traffic. | Kodehub sees everything          |
+
+### A1.2 Who each tier is for
+
+- **Tier 1** is for individuals who want the coordination hub on their own hardware, free. They run it, back it up, and pay their own model costs.
+- **Tier 2** is for teams where several people each run agents and still want one shared view, one queue and one set of locks. It also fits companies with rules about what may leave the business, or about which language models may be used. A large bank that requires all model use to come from an internal model it built or tuned is the model case. They push finished code to a central repository the way they would push to a private repository on GitHub, but continuously, and all the work that produces it happens inside the company with the models of their choice. The central repository can be marked private.
+- **Tier 3** is for companies, and for people who may not know how to create software at all, that want automation as a service. They do not want to own any build agents. They log in, define contexts, containers, requirements and use cases, hit build, and say where the result should be deployed.
 
 ## A2. Positioning
 
 - GitHub is a human paradigm: discrete commits, pushes and pull requests exist because people coordinate slowly and in separate places. Kodehub treats AI development as a stream. Agents lock what they work on, see who else is working on it, and settle conflicts while the work is happening.
 - Quality of the code is the customer's problem, as it is on GitHub. Kodehub provides coordination, history and control, not a guarantee of what agents write.
-- Most developers will want to keep their own agent framework. Tier 1 lets them, and the factory becomes an upsell rather than a requirement.
-- The hub itself runs no generative LLM. Fast routing and scoring decisions use a decision model, a small LLM or plain rules behind one interface. This is a product rule, written down so it does not erode as features are added.
+- Most developers and companies will want to keep their own agent framework and their own models. Tiers 1 and 2 let them, and the factory in tier 3 is for those who do not want to run agents.
+- The hub itself runs no generative LLM, in any tier. Fast routing and scoring decisions use a decision model, a small LLM or plain rules behind one interface. This is a product rule, written down so it does not erode as features are added. It is also what makes tier 2 possible for regulated customers: the hub works with agents on any model, because it never needs a model of its own.
+- Agents that do use a language model, including the orchestrator roles in A5, are clients of the hub like any other. They run where the model credentials are.
 
-## A3. Tier 1: coordination hub
+## A3. The hub (the tier 1 software, used in every tier)
+
+Everything in this section is the hub itself. It is the same in all three tiers. Only where it runs changes (A1.1).
 
 ### A3.1 Data model
 
@@ -119,7 +136,8 @@ Two words, two meanings. A *version* belongs to any node in the graph: every obj
 
 ### A3.10 Durability
 
-- **H-27** Code saved to a hosted Kodehub must not be lost. The hosted service runs on a major cloud with backups of the graph database and the object store. This comes after the first working release.
+- **H-27** In tiers 2 and 3, where Kodehub hosts the hub, code saved to it must not be lost. The hosted service runs on a major cloud with backups of the graph database and the object store. This comes after the first working release.
+- **H-30** Backup and restore (all tiers). A backup is a dump of the whole database and the object store to a location the customer names: a local folder or an S3-compatible object store. A restore loads a dump into an empty hub. It is for disaster recovery. It is not a sync, and it is not for several people to work from. It is separate from the GitHub sync (A4.2) and uses the `schedules` node with kind `backup`. In tier 1 the customer arranges and runs it. In tiers 2 and 3 Kodehub backs up the hosted hub (H-27), and customers may still export a dump.
 
 ## A4. The customer-side CLI
 
@@ -129,6 +147,8 @@ A small local CLI installs next to the customer's agent instead of a full applic
 - **C-2** Hosts a small MCP server, or exposes the same actions as commands. The tool surface is small: an intro that teaches the paradigm, get next work, claim and heartbeat, declare intent and check overlap, lock and extend, check out, submit change, report test results.
 - **C-3** Checks out locked nodes as ordinary source files, and on submit works out which nodes changed.
 - **C-4** Bidirectional GitHub sync is in scope from day one, replacing the earlier plan to defer reverse sync. The CLI pushes to and pulls from Git remotes, such as GitHub. Because this runs from the customer's machine, GitHub cannot switch it off from the server side. Customers who do not yet trust Kodehub can keep mirroring to GitHub until they stop needing to.
+- **C-22** The CLI is the same in every tier. Its configuration holds the hub address, the credentials and the project. Moving between tiers changes that setting and nothing about how agents work. The CLI talks to the hub only through its API and MCP service.
+- **C-23** The local worker (A5, O-5) installs with the CLI and builds and tests on the customer's side in tiers 1 and 2. In tier 3 it is optional.
 - **C-5** Fetches public agent profiles, such as a security agent's instructions, from the MCP server, so profiles update without a new CLI release. Profiles are versioned and signed, and customers can pin a version, because an automatically downloaded prompt is an attack target.
 
 ### A4.1 Mapping files to nodes
@@ -187,41 +207,47 @@ Two systems are kept in step, so the names below are always explicit: **Kodehub*
 
 Example. At 9, the Kodehub CLI pushes release 1.2.0 from Kodehub to GitHub. At 10, a developer edits the login code directly in GitHub. At 11, a Kodehub agent edits the same login code inside Kodehub, and Kodehub moves on to release 1.2.1. At noon, the Kodehub CLI checks GitHub and sees the developer's commit. It sends the change to Kodehub, labeled as made against release 1.2.0. Kodehub creates a work item, and its agents decide whether to apply, adapt or reject the change, with tests required. If 200 files come in on a later check and 198 have the same path and hash as before, only the 2 that changed are part of a work item. (Decided.)
 
-## A5. Tier 2: monitoring orchestrator
+## A5. Tier 2: private team hub
 
-An optional real-time monitor of what is happening in a project. Customers can run it themselves, or hand it to Kodehub to run.
+Tier 2 is for teams and companies, including those with rules about what may leave the business or which language models may be used. Kodehub hosts one central, private hub for the team. The team's agents, builds and tests run on the team's own machines, with the models the team chooses. Finished work streams up to the hub.
 
-- **O-1** Built-in code review and maintenance: linting, checking that tests exist and pass. This is like CI and CD plus project-level coordination.
-- **O-2** Security sweeps and anomaly checks, run on a schedule such as every few hours or every thousand changes, using public agent profiles from the MCP server.
-- **O-3** Watches write quotas and the circuit breaker (H-23), and runs rollback with flag and retest (H-19, H-20).
-- **O-4** Keeps tests healthy and marks suspicious nodes, which adds queue items (H-7).
+- **O-1** The central hub is hosted by Kodehub and private by default. There is one per team or organization. It holds the graph, work queue, locks, releases, access control and history, so several people share one view (A3).
+- **O-2** Agents run on the customer's side and talk to the hub through the CLI (A4). The customer chooses the models, including a model the organization built or fine-tuned itself. Kodehub never receives prompts or model traffic, and the hub never calls a generative LLM (A2). The hub accepts work from any agent whatever model produced it.
+- **O-3** Central coordination runs in the hub, is deterministic, and uses decision models (A3.9). It assigns queue items, arbitrates locks and negotiation across machines, enforces write quotas and the circuit breaker (H-23), and walks rollback with flag and retest (H-19, H-20). It is central because several people share one queue and one set of locks, and a separate coordinator on each machine would fight over them.
+- **O-4** Orchestrator roles that need a language model are ordinary agents: code review and maintenance (checking that tests exist and pass), security sweeps and anomaly checks (scheduled, such as every few hours or every thousand changes), and test upkeep that marks suspicious nodes and so adds queue items (H-7). In tier 2 the customer runs them on their own side with their own models, using public agent profiles from the MCP server (C-5). Central coordination schedules them by adding queue items. (Proposed. This is the choice that keeps prompts and model traffic off Kodehub's side. A hosted option can be added later without changing the model.)
+- **O-5** Where tests and builds run (decided, revised). In tiers 1 and 2 they run on the customer's side in ephemeral containers on a Kubernetes cluster managed by the Kodehub software. In tier 1 that is the same local cluster as the hub. In tier 2 it is a local worker on each person's machine, or on a shared team cluster. Compiling and testing take a lot of compute, so doing it locally is cheaper and often faster, and Kodehub's hosted service never runs the customer's code. The worker uploads built artifacts (stored by `closure_hash`) and test results to the hub through the API. The hub gates promotion by policy. A customer may also report results from their own CI. In tier 3, Kodehub runs tests and builds in its own containers as part of the managed service. Test containers stay deterministic and make no LLM calls (hard rule 7 in `CLAUDE.md`).
+- **O-6** Tests run on the target's own operating system (decided). Each declared build target (H-28) is tested in a container on a cluster that matches that target's operating system, so a release can be called tested on Linux, Windows or whatever the application targets. Every test result records its `platform`, and a target counts as passed only with a passing result from that platform. Limits to state plainly: a local cluster such as Kind runs Linux containers. Windows targets need a Windows worker node in the cluster. macOS cannot run in containers, so macOS results come from a Mac the customer runs, or from their CI, and are reported to the hub. A release is complete only when every declared target has a passing result (H-28).
+- **O-7** Results and artifacts uploaded by a worker are claims from a machine Kodehub does not control (H-22). The hub records the authenticated worker identity, the platform and the `closure_hash` with each one, and the project's policy can require results from a designated team worker or CI before a release can be promoted.
+- **O-8** Several people can work in one tier 2 project. Roles and permissions apply to people and to agents alike (H-21), and every action is audited.
 
-- **O-5** Where tests run (decided). In tier 1 and tier 2, tests run on the customer's own local cluster, in ephemeral containers on a Kubernetes cluster managed by the Kodehub software on the customer's machine. Kodehub's hosted service never runs the customer's code. Results are reported back to the hub, which gates promotion by policy. A customer may also report results from their own CI. Tier 2 is best thought of as tier 1 plus an extra layer of LLM orchestration, so it follows the same rule. In tier 3, Kodehub runs tests in its own containers as part of the managed service. Test containers stay deterministic and make no LLM calls (hard rule 7 in `CLAUDE.md`).
-- **O-6** Tests run on the target's own operating system (decided). Each declared build target (H-28) is tested in a container on the cluster that matches that target's operating system, so a release can be called tested on Linux, Windows or whatever the application targets. Every test result records its `platform`, and a target counts as passed only with a passing result from that platform. Limits to state plainly: a local cluster such as Kind runs Linux containers. Windows targets need a Windows worker node in the cluster. macOS cannot run in containers, so macOS results come from a Mac the customer runs, or from their CI, and are reported to the hub. A release is complete only when every declared target has a passing result (H-28).
+## A6. Tier 3: software factory as a service
 
-## A6. Tier 3: software factory
+Everything is central: the hub, the agents, the orchestrator, builds and tests, and the data. The customer logs in to the interface, designs what they want, and hits build.
 
-- **F-1** Planning, architect, coding, test author, design and documentation agents (A11), plus a sysadmin agent that tunes agent counts to the cluster.
-- **F-2** The factory is a first-party client of tier 1 and uses the same tools as a customer's agent: it gets work from the queue, locks, negotiates and submits through the same API.
+- **F-1** Kodehub runs planning, architect, coding, test author, design and documentation agents (A11), plus a sysadmin agent that tunes agent counts to the cluster, all on its own side.
+- **F-2** The factory is a first-party client of the hub and uses the same tools as a customer's agent: it gets work from the queue, locks, negotiates and submits through the same API. The factory has no private access to the hub's data.
 - **F-3** Model credentials and budgets, with tokens passed through to the customer.
 - **F-4** Everything else about factory behaviour, including kickoff, testing cadence, escalation to architect agents and use cases, stays as in the v0.1 layered spec.
+- **F-5** When a build is done the customer chooses where it goes: downloaded, or deployed to a target they name. This is a detail to design later (A12).
+- **F-6** The customer needs no software knowledge. The interface is the whole product, and the CLI is optional, for customers who want to sync to GitHub or work with files themselves.
 
 ## A7. Packaging and naming by tier
 
-Anyone reading a Kubernetes manifest should see at once which tier each container belongs to.
+Anyone reading a Kubernetes manifest should see at once which tier each container belongs to. The same containers run in different places in different tiers (A1.1), so the tier prefix says where the code is needed from, not where it runs.
 
 - **P-1** Every container image and workload name starts with its tier: `t1-`, `t2-` or `t3-`. Each workload also carries a label such as `kodehub/tier: "1"`, so tools can select by tier.
-- **P-2** Code lives in the lowest tier that needs it. Where it is natural, all of a tier's own code sits in one container, for example one `t2-` container that does orchestration and the synchronization with the centralized entity. Do not split or merge containers only to make this tidy.
+- **P-2** Code lives in the lowest tier that needs it. The hub, the local worker and the CLI are tier 1, because every tier uses them. Code for team coordination services and for the link between local workers and a central hub is tier 2. The factory agents are tier 3. Where it is natural, all of a tier's own code sits in one container. Do not split or merge containers only to make this tidy.
 - **P-3** Manifests are separated by tier: one directory or overlay per tier, so deploying tier 1 alone means applying only the `t1-` files, and tiers 2 and 3 add their own on top.
 - **P-4** A tier talks to the tier below only through its public API and MCP tools, never by reaching into its database or storage. A simple build check fails if `t1-` code depends on `t2-` or `t3-` code.
-- **P-5** The customer-side CLI is part of tier 1 and ships with it, though it is not a container.
-- **P-6** Tiers 2 and 3 may run centrally on Kodehub's side. In that case the `t2-` container holds the connection and negotiation with the customer's tier 1 hub, and the name stays the same wherever it runs.
+- **P-5** The customer-side CLI and the local worker are part of tier 1 and ship with it, though the CLI is not a container. They are the same in every tier.
+- **P-6** The tier 1 hub is the same hub wherever it runs. When Kodehub hosts it for a team (tier 2) or for the factory (tier 3), it is the same `t1-` containers run by Kodehub. The `t2-` containers hold the team services, such as the link to local workers and the scheduling of orchestrator roles, and keep their names wherever they run.
 
-| Example name      | Tier                                | Holds                                                                                                     |
-|-------------------|-------------------------------------|-----------------------------------------------------------------------------------------------------------|
-| `t1-hub`          | Tier 1 | API, MCP, work queue, locks, negotiation, releases, access control                                        |
-| `t1-storage`      | Tier 1 | Object storage by hash and backups                                                                        |
-| `t2-orchestrator` | Tier 2 | Monitoring, review, sweeps, rollback, and the link to the tier 1 hub                                      |
+| Example name      | Tier   | Holds                                                                                                                    |
+|-------------------|--------|--------------------------------------------------------------------------------------------------------------------------|
+| `t1-hub`          | Tier 1 | API, MCP, work queue, locks, negotiation, releases, access control                                                       |
+| `t1-storage`      | Tier 1 | Object storage by hash, and backup and restore (H-30)                                                                    |
+| `t1-worker`       | Tier 1 | Runs builds and tests on the customer's side in ephemeral containers and reports to the hub                              |
+| `t2-orchestrator` | Tier 2 | Team services: scheduling of orchestrator roles, the link to workers, and team-level policy                              |
 | `t3-agent`        | Tier 3 | The one small base image that runs as planning, architect, coding, test author, design, documentation or sysadmin agents |
 
 These names are examples. The real container list per tier is chosen during the build and recorded in the repository.
@@ -230,17 +256,20 @@ These names are examples. The real container list per tier is chosen during the 
 
 Where this section conflicts with v0.1, this spec wins.
 
-- The orchestrator is no longer the brain that owns the agents. In tier 1 it becomes a coordination service that agents plug into, and in tier 2 it is an optional monitor.
-- Agents being ephemeral and stateless applies only to the factory. A customer's agent can run for hours, so heartbeats, lease renewal and lock expiry provide the crash safety instead.
-- Git: v0.1 said import once, export one way, and defer reverse sync. That is replaced. Bidirectional GitHub sync is a decided requirement and in scope from day one, run from the CLI (C-4).
+- The orchestrator is no longer the brain that owns the agents. The hub is a coordination service that agents plug into, in every tier. The orchestrator roles that use a language model are agents like any other, and each runs on whichever side holds the model credentials (A1.1).
+- Agents being ephemeral and stateless applies only to the factory (tier 3). A customer's agent can run for hours, so heartbeats, lease renewal and lock expiry provide the crash safety instead.
+- Git: v0.1 said import once, export one way, and defer reverse sync. That is replaced. Bidirectional GitHub sync is a decided requirement and in scope from day one, run from the CLI (C-4). It is a sync with GitHub, not a backup. Backup is a separate database dump (H-30).
 - Branches stay out. There is one stream, and releases are fixed marks on it (Part B).
 - The MCP service was a thin wrapper over the API. It now also carries the intro tool and the public agent profiles.
+- The product is now offered in three placements of one hub (A1), not as the v0.1 factory alone.
 
 ## A9. Business notes
 
 - This is a disruption of an existing idea and depends on network effects. Growth will start slowly, then could speed up once it becomes a standard. GitHub could add locks and agent coordination itself, so the moat is speed to adoption.
-- Hosting a free tier for millions of people could cost hundreds of thousands of dollars. Tier 1 is cheap to run because it has no LLM, and tokens are already pass-through.
-- Stub for later: each project's hub can stand alone on the customer's own hardware, with a thin metadata layer on Kodehub's side for discovery. Whether that layer is a plain registry or something like a blockchain is open. A chain would only suit a slow-changing directory, not live lock traffic.
+- Tier 1 costs Kodehub almost nothing to serve, because customers run it on their own hardware, and the hub has no LLM. A free hosted offering for public projects, in the manner of GitHub's free tier, is not part of this model and could cost hundreds of thousands of dollars at scale (open, A12).
+- Tier 2 is where Kodehub hosts the central hub and pays for storage and backups, but not for model tokens or build compute, which stay on the customer's side. That keeps it cheap to serve and suits the regulated customer.
+- Tier 3 passes tokens and compute through to the customer.
+- Stub for later: each project's hub can stand alone on the customer's own hardware (tier 1), with a thin metadata layer on Kodehub's side for discovery. Whether that layer is a plain registry or something like a blockchain is open. A chain would only suit a slow-changing directory, not live lock traffic.
 - Milestone: once a barely working release exists, put Kodehub into Kodehub, with requirements for later work such as AWS durability attached to future releases.
 
 ## A10. Ontology
@@ -721,7 +750,7 @@ Each project gets user documentation that is part of the graph, in the same way 
 - **DOC-5** A **documentation agent** is one of the default agents. It uses a lightweight, cheap model, and it reads one node at a time, writes or updates that node's document, and moves on. It runs after a work item's tests pass, and picks up only stale nodes. Node documents are always written by this separate agent, never by the coding agent. It reads the code cold, so unclear code shows up as unclear documentation, and the coding agent spends no expensive tokens on prose. The coding agent still records its change log on the work item, and the documentation agent uses it as the reason for the change. The cost is a short delay before a document is current. (Decided.)
 - **DOC-6** Roll-up works upward from the child documents through `summarizes` edges, so a container's document is built from its components' documents, and a release document from its contexts, without rereading code.
 - **DOC-7** Documentation depth is a layered setting (user, organization, project). Not every function needs a document. The default is components (decided): every context, container and component gets a document, and code nodes do not. The user can go deeper or stay higher.
-- **DOC-8** Documentation is part of tier 3 as a default agent. In tier 1, the customer's own agents can write documents through the API under the same ontology rules, and the project document and release documents are still shown.
+- **DOC-8** Documentation is a default agent in tier 3, run by Kodehub. In tiers 1 and 2 the customer's own agents, on their own models, write documents through the API under the same ontology rules, and can use Kodehub's public documentation agent profile (C-5). The project document and release documents are shown in every tier.
 - **DOC-9** The UI shows the project document as the project front page, release documents per release, and node documents in an overlay (Part C, C6). The project document must render fast: it is read by key from its current revision, not found by walking the graph, and its rendered form is cached.
 - **DOC-10** Document bodies are Markdown, extended only as described in A11.1. They are exported with the GitHub sync as a README in each folder (A4.3).
 
@@ -737,15 +766,18 @@ Each project gets user documentation that is part of the graph, in the same way 
 ## A12. Open questions
 
 1.  The repository (doc 06) already defines a release as an immutable manifest of exact version hashes plus root closure hashes and build targets, and gates dev to test on building all targets. It has no release label or ordering rule that I found. Reconcile H-17, H-28 and H-29 with this.
-2.  Pricing for tiers 2 and 3, the tier names, and whether tier 2 is sold hosted only or also as a self-run option.
-3.  Federation, discovery and free-tier economics (section 9).
-4.  The exact container list per tier, and whether the t2 container really can hold all tier 2 code in one place (section 7).
+2.  Pricing for tiers 2 and 3. The tier names are settled as tier 1, 2 and 3. Tier 2 is hosted by Kodehub (A5).
+3.  Can a company run the hub itself on its own shared cluster for a team, with no Kodehub hosting at all? That would be the tier 1 software used by several people, and the line between it and tier 2 is then one of licensing and support, not of software.
+4.  Tier 2 orchestrator roles (O-4) are proposed to run on the customer's side with their own models. Confirm, or add a hosted option for customers who allow it.
+5.  Tier 3 deployment: where a finished build goes and how the customer picks it (F-5).
+6.  Federation, discovery, and whether any free hosted offering for public projects exists (A9).
+7.  The exact container list per tier, and where the tier 2 team services draw their line with the tier 1 hub (A7).
 
 ---
 
 # Part B. Releases and versions prompt
 
-Apply this change to the Kodehub data model and code. Read `docs/ontology.md` and the "Kodehub three-tier spec" (sections 3.6, 4.2 and 10) first. Audit the current code, keep the system running at each step, and record every decision you make in `docs/decisions.md`.
+Apply this change to the Kodehub data model and code. Read `docs/ontology.md` and this document's sections A3.6, A4.2 and A10 first. Audit the current code, keep the system running at each step, and record every decision you make in `docs/decisions.md`.
 
 ## B1. Words
 

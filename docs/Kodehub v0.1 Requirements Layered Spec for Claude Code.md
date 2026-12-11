@@ -379,7 +379,7 @@ A separate Git export container exports a project's live versions as ordinary fi
 
 A Git credential, such as an access token, is a layered setting like model credentials in section 12, set at user, organization or project level, and it is what authorizes both cloning private repositories and pushing. Without it, only public repositories can be imported and Git export is unavailable.
 
-Kodehub is the source of truth and the Git repository is a backup and mirror. Humans who want to edit code by hand belong in Git and GitHub, not in Kodehub. Bidirectional GitHub sync is now in scope: changes made in Git are pulled back in, and Kodehub pushes releases and timer commits as set by the user (see the three-tier spec, section 4.2).
+Kodehub is the source of truth and the Git repository is a backup and mirror. Humans who want to edit code by hand belong in Git and GitHub, not in Kodehub. Bidirectional GitHub sync is now in scope: changes made in Git are pulled back in, and Kodehub pushes releases and timer commits as set by the user (see the build spec, section A4.2).
 
 ## 13A. Authentication and external agent identity
 

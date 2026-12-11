@@ -1,6 +1,6 @@
 # Claude Code prompt: releases and versions
 
-Apply this change to the Kodehub data model and code. Read `docs/ontology.md` and the "Kodehub three-tier spec" (sections 3.6, 4.2 and 10) first. Audit the current code, keep the system running at each step, and record every decision you make in `docs/decisions.md`.
+Apply this change to the Kodehub data model and code. Read `docs/ontology.md` and the build spec `docs/Kodehub Build Spec - Tiers, Ontology, Releases and UI.md` (sections A3.6, A4.2 and A10) first. Audit the current code, keep the system running at each step, and record every decision you make in `docs/decisions.md`.
 
 ## Words
 

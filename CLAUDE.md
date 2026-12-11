@@ -83,6 +83,13 @@ The current target is **v0.1**, layered on top of the working v0.05 pilot.
   MCP and OIDC come later.
 - No migration of v0.05 data: start a fresh database and re-create the seed project.
 
+## Product shape: one hub, three placements
+
+The hub and the CLI are the same software in every tier; only where the hub runs and who runs the agents
+differ. Tier 1 (individuals) is all local. Tier 2 (teams, regulated companies) is a private central hub
+hosted by Kodehub, with agents, builds and tests on the customer's side and their own models. Tier 3 is
+everything central. The hub itself never calls a generative LLM in any tier. See section A1 of the build spec.
+
 ## Non-goals for v0.1
 
 Cloud deployment beyond a single cluster, code-editing comparable to an IDE, decomposing languages
