@@ -238,10 +238,22 @@ pub fn registry() -> Vec<SettingDef> {
             description: "A source body larger than this many bytes is kept in object storage, with only its hash and location in the graph (0 = always in the graph; at least 1024 otherwise).",
         },
         SettingDef {
-            key: "git_export",
+            key: "git_sync_granularity",
+            default: || json!(kodehub_core::gitsync::DEFAULT_GRANULARITY),
+            per_actor: false,
+            description: "How often the CLI syncs the project to Git, coarse to fine: `major_release`, `minor_release`, `release` (every release, patches included), `context`, `container` or `timer`. Nothing syncs before it is complete. Syncing on every change is not offered.",
+        },
+        SettingDef {
+            key: "git_sync_timer_minutes",
+            default: || json!(kodehub_core::gitsync::TIMER_STEP_MINUTES),
+            per_actor: false,
+            description: "The interval of the `timer` granularity, in 15-minute steps (15 is the minimum). Read only when the granularity is `timer`.",
+        },
+        SettingDef {
+            key: "git_sync_remote",
             default: || json!(null),
             per_actor: false,
-            description: "Scheduled Git mirror: {repo_url, branch, every_hours} (null = on demand only).",
+            description: "The Git repository the CLI syncs with: {repo_url, branch} (null = named on the CLI's command line). No credential: the CLI uses the Git credentials of the machine it runs on.",
         },
         SettingDef {
             key: "open_registration",
@@ -548,6 +560,33 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             Some(n) if n >= crate::objects::MIN_OFFLOAD_BYTES as i64 => Ok(()),
             _ => bad("must be 0 (always in the graph) or at least 1024 bytes"),
         },
+        "git_sync_granularity" => match v.as_str() {
+            Some(g) if kodehub_core::gitsync::valid_granularity(g) => Ok(()),
+            _ => bad("must be one of major_release, minor_release, release, context, container, timer (syncing on every change is not offered)"),
+        },
+        "git_sync_timer_minutes" => match v.as_i64() {
+            Some(n) => kodehub_core::gitsync::validate_timer_minutes(n)
+                .map(|_| ())
+                .map_err(|e| StoreError::Invalid(format!("{key}: {e}"))),
+            None => bad("must be a whole number of minutes: 15, 30, 45, …"),
+        },
+        "git_sync_remote" => {
+            let url = v["repo_url"].as_str().unwrap_or("").trim();
+            let branch_ok = v["branch"].is_null()
+                || v["branch"].as_str().is_some_and(|b| {
+                    !b.is_empty()
+                        && !b.starts_with('-')
+                        && b.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+                });
+            if let Some(why) = kodehub_core::gitsync::remote_url_problem(url) {
+                bad(&format!("must be {{repo_url, branch}}: {why}"))
+            } else if !branch_ok {
+                bad("branch must be a plain branch name")
+            } else {
+                Ok(())
+            }
+        }
         "documentation_depth" => match v.as_str() {
             Some(d) if crate::docs::DOC_DEPTHS.contains(&d) => Ok(()),
             _ => bad("must be one of contexts, containers, components, code"),

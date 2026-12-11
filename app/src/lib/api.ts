@@ -328,8 +328,8 @@ export const api = {
   createToken: (agent: string, name: string, projects: string[] | null, permission: string) =>
     call<Json>("POST", "/api/tokens", { agent, name, projects, permission }),
   revokeToken: (id: string) => call<Json>("DELETE", `/api/tokens/${id}`),
-  gitImport: (repo_url: string) => call<Json>("POST", "/api/git/import", { repo_url }),
-  gitExport: (repo_url: string, branch: string) => call<Json>("POST", "/api/git/export", { repo_url, branch }),
+  // the Git sync is run by the CLI; the app shows what is ready and what waits (build spec A4.2)
+  syncPlan: () => call<Json>("GET", "/api/sync/plan"),
   backup: () => call<Json>("POST", "/api/backups"),
   /** Where whole-hub backups go (nothing secret) and the last one made. */
   backupStatus: () => call<{ destination: Json; last_hub_backup: Json | null }>("GET", "/api/backups"),

@@ -2,7 +2,6 @@
 //! storage service, does one thing, writes its output back, and exits. No job calls an LLM or
 //! writes the graph; the orchestrator records results.
 
-pub mod git;
 pub mod serve;
 
 use anyhow::{Context, Result};

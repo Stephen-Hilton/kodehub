@@ -1,6 +1,11 @@
 //! S9 acceptance: Git import creates functions (not files) as code nodes through an import agent's
-//! mapping; re-import is refused; Git export round-trips the seed project through a repository;
-//! a project's database backup restores alone.
+//! mapping; re-import is refused; the seed project round-trips through a repository; a
+//! project's database backup restores alone.
+//!
+//! Since build spec C-19 the hub never reaches into Git: the CLI reads the repository on the
+//! customer's machine (`kodehub import`, `kodehub_cli::import::scan`) and sends the parsed
+//! units, and the way out is the CLI's Git sync (`kodehub sync push`, covered in full by
+//! `s8_git_sync.rs`).
 mod common;
 
 use std::path::Path;
@@ -8,9 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use kodehub_agents::{AgentBackend, AgentOutput, AgentTask, EngineOptions};
-use kodehub_runner::jobs::JobRuntime;
-use kodehub_server::orchestrator::{AgentDispatcher, Orchestrator};
-use serde_json::{json, Value};
+use kodehub_server::orchestrator::AgentDispatcher;
+use serde_json::json;
 
 fn sh(dir: &Path, args: &[&str]) {
     let ok = std::process::Command::new("git")
@@ -85,7 +89,7 @@ impl AgentBackend for ImportAgent {
     }
     async fn run(&self, task: &AgentTask) -> kodehub_agents::Result<AgentOutput> {
         self.seen.lock().unwrap().push(task.label.clone());
-        let import = regex::Regex::new(r#""import":"(wi-[0-9a-f]+)""#)
+        let import = regex::Regex::new(r#""import":"(imp-[0-9a-f]+)""#)
             .unwrap()
             .captures(&task.input.replace([' ', '\n'], ""))
             .map(|c| c[1].to_string())
@@ -110,30 +114,6 @@ impl AgentBackend for ImportAgent {
     }
 }
 
-fn orchestrator(t: &TestServer, objects: &Path) -> Orchestrator {
-    let r = t.state.runner.clone();
-    let storage = format!("file://{}", objects.display());
-    Orchestrator {
-        store: t.store.clone(),
-        runner: r.clone(),
-        storage: kodehub_storage::StorageClient::new(&storage, None),
-        jobs: JobRuntime::Local {
-            worker: repo().join("target/debug/kodehub-worker"),
-            env: vec![
-                ("KODEHUB_HOME".into(), r.home.display().to_string()),
-                (
-                    "KODEHUB_CARGO_TARGET".into(),
-                    r.cargo_target.display().to_string(),
-                ),
-                ("KODEHUB_PYENV".into(), r.pyenv.display().to_string()),
-                ("KODEHUB_STORAGE_URL".into(), storage),
-            ],
-        },
-        owner: "orch".into(),
-        events: t.state.events.clone(),
-    }
-}
-
 #[tokio::test]
 async fn import_maps_functions_export_round_trips_backups_restore() {
     let agent = Arc::new(ImportAgent {
@@ -147,8 +127,6 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
         st.engine = Some(Arc::new(e.with_backend(a2)));
     })
     .await;
-    let objects = tempfile::tempdir().unwrap();
-    let o = orchestrator(&t, objects.path());
     let d = AgentDispatcher {
         store: t.store.clone(),
         engine: t.state.engine.clone().unwrap(),
@@ -158,23 +136,23 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
     let pid = t.store.project_id().unwrap();
     let src = tempfile::tempdir().unwrap();
     fixture_repo(src.path());
-    let url = format!("file://{}", src.path().display());
 
-    // import: the container parses, the import agent maps, its work item's proposal is accepted
-    t.ok("POST", "/api/git/import", Some(json!({"repo_url": url})))
-        .await;
-    assert!(o.tick().await.unwrap());
-    let items = t.store.list_work_items(Some(&pid), None, 50).await.unwrap();
-    let gi = items
-        .iter()
-        .find(|w| w["agent_type"] == "git_import")
-        .unwrap();
-    assert_eq!(gi["state"], "done", "{gi}");
-    assert!(
-        gi["result"]["staged"].as_u64().unwrap() >= 7,
+    // import: the CLI parses the repository where it is, the hub stages the units, the
+    // import agent maps them, and its work item's proposal is accepted
+    let scanned = kodehub_cli::import::scan(src.path().to_str().unwrap(), None).unwrap();
+    assert!(scanned["repo_url"].as_str().unwrap().starts_with("file://"));
+    assert_eq!(
+        scanned["commit"].as_str().unwrap().len(),
+        40,
         "{}",
-        gi["result"]
+        scanned["commit"]
     );
+    let queued = t.ok("POST", "/api/git/import", Some(scanned.clone())).await;
+    assert!(queued["staged"].as_u64().unwrap() >= 7, "{queued}");
+    // no container job clones anything: the only work queued is the import agent's
+    let items = t.store.list_work_items(Some(&pid), None, 50).await.unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["agent_type"], "import");
     assert!(d.tick().await.unwrap(), "the import agent ran");
     let ia = t
         .store
@@ -243,11 +221,13 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
         .unwrap();
     assert_eq!(opaque, vec![json!("web/index.js")]);
     assert!(t.ok("GET", "/api/invariants", None).await["ok"] == true);
-    // importing the same repository again is a reverse sync: refused
-    let (s, _) = t
-        .ui("POST", "/api/git/import", Some(json!({"repo_url": url})))
-        .await;
-    assert_eq!(s, 409);
+    // importing the same repository again is refused: later changes come in through the sync
+    let (s, v) = t.ui("POST", "/api/git/import", Some(scanned)).await;
+    assert_eq!(s, 409, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("kodehub sync pull"),
+        "{v}"
+    );
 
     // export round trip: the seed project, in a second project, to a bare repository
     let p2 = t
@@ -261,77 +241,70 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
         .await;
     let bare = tempfile::tempdir().unwrap();
     sh(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
-    let burl = format!("file://{}", bare.path().display());
-    t.ok(
-        "POST",
-        &q("/api/git/export"),
-        Some(json!({"repo_url": burl})),
-    )
-    .await;
-    assert!(o.tick().await.unwrap());
-    let ex = t
-        .store
-        .list_work_items(Some(&p2), None, 50)
+    let burl = bare.path().display().to_string();
+    // the CLI pushes (timer granularity: the seed's tests have not been run)
+    let (st, v) = t
+        .ui(
+            "PUT",
+            &format!("/api/scopes/project:{p2}/settings/git_sync_granularity"),
+            Some(json!({"value": "timer"})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let mut cli = kodehub_cli::Client::new(&t.url);
+    cli.token = Some(t.pat.clone());
+    cli.project = Some(p2.clone());
+    let work = tempfile::tempdir().unwrap();
+    let opts = kodehub_cli::sync::SyncOpts {
+        remote: Some(burl.clone()),
+        branch: Some("main".into()),
+        dir: None,
+    };
+    let ex = kodehub_cli::sync::push(&cli, &opts, work.path())
         .await
-        .unwrap()
-        .into_iter()
-        .find(|w| w["agent_type"] == "git_export")
         .unwrap();
-    assert_eq!(ex["state"], "done", "{ex}");
-    assert_eq!(ex["result"]["pushed"], true);
+    assert!(ex["pushed"][0]["commit"].is_string(), "{ex}");
     let clone = tempfile::tempdir().unwrap();
     sh(clone.path(), &["clone", "-q", &burl, "out"]);
     let out = clone.path().join("out");
-    let lib = std::fs::read_to_string(out.join("rust/src/lib.rs")).unwrap();
+    let files = walkdir(out.join("src"));
+    let lib = files
+        .iter()
+        .find(|f| f.ends_with("/verify_credentials.rs"))
+        .unwrap_or_else(|| panic!("{files:?}"));
+    let lib = std::fs::read_to_string(lib).unwrap();
     assert!(lib.contains("fn verify_credentials"), "{lib}");
-    assert!(out.join("KODEHUB.md").exists());
-    assert!(std::fs::read_to_string(out.join("KODEHUB.md"))
+    assert!(out.join("README.md").exists());
+    assert!(std::fs::read_to_string(out.join("README.md"))
         .unwrap()
-        .contains("source of truth"));
-    let py: Vec<_> = walkdir(out.join("python"));
-    assert!(py.iter().any(|f| f.ends_with(".py")), "{py:?}");
-    // a second export with nothing changed pushes nothing
-    t.ok(
-        "POST",
-        &q("/api/git/export"),
-        Some(json!({"repo_url": burl})),
-    )
-    .await;
-    assert!(o.tick().await.unwrap());
-    let ex2: Vec<Value> = t
-        .store
-        .list_work_items(Some(&p2), None, 50)
+        .contains("Explore the code"));
+    assert!(files.iter().any(|f| f.ends_with(".py")), "{files:?}");
+    // a second run inside the timer's interval pushes nothing
+    let ex2 = kodehub_cli::sync::push(&cli, &opts, work.path())
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|w| w["agent_type"] == "git_export")
-        .collect();
-    assert!(
-        ex2.iter().any(|w| w["result"]["pushed"] == false),
-        "{ex2:?}"
-    );
-    // …and the exported repository imports back: the seed's functions are found again
+        .unwrap();
+    assert_eq!(ex2["pushed"], json!([]), "{ex2}");
+    // …and the pushed repository imports back: the seed's functions are found again
     let p3 = t
         .uok("POST", "/api/projects", Some(json!({"name": "Round trip"})))
         .await["id"]
         .as_str()
         .unwrap()
         .to_string();
-    t.ok(
-        "POST",
-        &format!("/api/git/import?project={p3}"),
-        Some(json!({"repo_url": burl})),
-    )
-    .await;
-    assert!(o.tick().await.unwrap());
+    let back = kodehub_cli::import::scan(out.to_str().unwrap(), None).unwrap();
+    t.ok("POST", &format!("/api/git/import?project={p3}"), Some(back))
+        .await;
     let staged = t
         .store
         .for_project(&p3)
         .aql("FOR u IN @@import_staging RETURN u.name", json!({}))
         .await
         .unwrap();
+    // (one file per node in the A4.3 layout, so a function's name carries its folders)
     assert!(
-        staged.iter().any(|n| n == "verify_credentials"),
+        staged
+            .iter()
+            .any(|n| n.as_str().unwrap().ends_with("::verify_credentials")),
         "{staged:?}"
     );
     assert!(

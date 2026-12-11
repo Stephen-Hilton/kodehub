@@ -16,6 +16,7 @@ pub mod queue;
 pub mod requirements;
 pub mod runs;
 pub mod settings;
+pub mod sync;
 pub mod terminal;
 pub mod worker;
 pub mod workflow;
@@ -181,8 +182,22 @@ pub fn api() -> Router<AppState> {
             post(queue::read_notification),
         )
         .route("/api/agent-types", get(queue::agent_types))
-        .route("/api/git/import", post(queue::git_import))
+        .route(
+            "/api/git/import",
+            post(queue::git_import).layer(axum::extract::DefaultBodyLimit::max(BIG_BODY)),
+        )
         .route("/api/git/export", post(queue::git_export))
+        // the Git sync, run by the CLI (build spec A4.2 to A4.4)
+        .route("/api/sync/plan", get(sync::plan))
+        .route(
+            "/api/sync/export",
+            post(sync::export).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route("/api/sync/record", post(sync::record))
+        .route(
+            "/api/sync/pull",
+            post(sync::pull).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route(
             "/api/backups",
             get(queue::backup_status).post(queue::backup),

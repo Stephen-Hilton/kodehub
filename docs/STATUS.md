@@ -55,6 +55,19 @@ tests in `kodehub-server/tests/s5_gateway.rs`, `s5_object_store.rs`,
 `app/e2e/object-store.spec.ts`, and the server's whole integration suite once more through the
 gateway with `make test-gateway`).
 
+**Build spec step S8 (bidirectional Git sync, A4.2 to A4.4)** is built: the Kodehub CLI keeps
+a Git repository in step with a project in both directions (`kodehub sync plan|push|pull|run`),
+and the hub never runs `git` (the server-side import and export jobs are removed; the one-time
+import is `kodehub import`); one layered setting picks what syncs (major release, minor
+release, every release by default, context, container, or a 15-minute-step timer with a
+"not recommended" warning); nothing syncs before it is complete, one sync is one commit and a
+release's commit is tagged with its label; the repository has the fixed layout of A4.3 with a
+committed manifest mapping every path to its node; and a commit made in Git becomes a work
+item labelled with the exact release it was made against, with unchanged files skipped and
+the hub's own code never overwritten (D-116 to D-120; tests in
+`kodehub-server/tests/s8_git_sync.rs`, `s9_git.rs`, `app/e2e/git_sync.spec.ts`). Limits: tested
+against local bare repositories, not GitHub itself; see D-120.
+
 **Build spec step S7 (the local worker, backup and restore, platforms on results)** is built:
 `core-worker` is its own service that takes build and test work through the API with no
 database or storage credential, and does the test runs in the Kind cluster; every test result

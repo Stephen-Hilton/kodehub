@@ -6,8 +6,10 @@ pub mod agent;
 pub mod backup;
 pub mod config;
 pub mod files;
+pub mod import;
 pub mod mcp;
 pub mod profile;
+pub mod sync;
 
 use serde_json::Value;
 

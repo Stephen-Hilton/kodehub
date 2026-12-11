@@ -149,7 +149,7 @@ impl Store {
         Ok(node)
     }
 
-    async fn doc_by_id(&self, doc_id: &str) -> Result<Option<Value>> {
+    pub(crate) async fn doc_by_id(&self, doc_id: &str) -> Result<Option<Value>> {
         match self.db.get("docs", crate::key_of(doc_id), None).await {
             Ok(d) => Ok(Some(d)),
             Err(e) if e.is_not_found() => Ok(None),
@@ -158,7 +158,7 @@ impl Store {
     }
 
     /// The title of the thing a document describes.
-    async fn doc_title(&self, node: &str) -> Result<String> {
+    pub(crate) async fn doc_title(&self, node: &str) -> Result<String> {
         if coll_of(node) == "projects" {
             let p = self.db.require_project()?;
             let reg = self.g_get(crate::schema::PROJECTS, &p).await?;
@@ -631,7 +631,10 @@ impl Store {
     }
 
     /// The revisions a frozen release pinned (`None` for an open release).
-    async fn release_pins(&self, release: &str) -> Result<Option<BTreeMap<String, String>>> {
+    pub(crate) async fn release_pins(
+        &self,
+        release: &str,
+    ) -> Result<Option<BTreeMap<String, String>>> {
         let doc_id = self.db.pid("docs", &doc_local_key(release))?;
         let Some(d) = self.doc_by_id(&doc_id).await? else {
             return Ok(None);
@@ -1266,7 +1269,7 @@ fn level_name(id: &str) -> &'static str {
 
 /// The child nodes of a documented node in a release tree: for the project and a release, the
 /// nodes directly beneath the root.
-fn tree_children(t: &TreeIndex, node: &str, project_node: &str) -> Vec<String> {
+pub(crate) fn tree_children(t: &TreeIndex, node: &str, project_node: &str) -> Vec<String> {
     match coll_of(node) {
         "projects" | "releases" => t
             .parent

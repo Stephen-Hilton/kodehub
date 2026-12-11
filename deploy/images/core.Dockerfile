@@ -8,7 +8,7 @@
 #   core-scheduler     the test scheduler
 #   core-worker        the one small base image of every ephemeral container; the role is the
 #                      command's argument (`kodehub-worker <role>`)
-#   core-worker-build  core-worker plus the toolchains: the build and Git roles
+#   core-worker-build  core-worker plus the toolchains: the build role
 #
 # Build one with `docker build -f deploy/images/core.Dockerfile --target <name> .`
 # (scripts/k8s.sh images builds them all). The names, and which workload runs which image, are
@@ -66,8 +66,9 @@ WORKDIR /work
 ENV KODEHUB_HOME=/work/kode
 ENTRYPOINT []
 
-# the build and Git roles: a C toolchain, Rust, uv and git for building user code (Rust
-# crates, PyO3 extensions) and for Git import and export
+# the build role: a C toolchain, Rust, uv and git for building user code (Rust crates, PyO3
+# extensions; git is there for dependencies fetched from Git). The worker has no Git role:
+# Git import and sync are run by the CLI on the customer's side (A4.2, D-116)
 FROM core-worker AS core-worker-build
 USER root
 RUN apt-get update \

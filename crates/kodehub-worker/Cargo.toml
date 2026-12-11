@@ -2,7 +2,7 @@
 name = "kodehub-worker"
 version.workspace = true
 edition.workspace = true
-description = "Entrypoint of Kodehub's deterministic containers: build, test, git import and export (no LLM)"
+description = "Entrypoint of Kodehub's deterministic containers: build and test (no LLM)"
 
 # build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
 [package.metadata.kodehub]
@@ -29,5 +29,3 @@ tempfile.workspace = true
 reqwest.workspace = true
 axum.workspace = true
 uuid.workspace = true
-syn.workspace = true
-proc-macro2.workspace = true

@@ -35,7 +35,7 @@ pub const AGENT_TYPES: &[&str] = &[
     "documentation",
 ];
 /// Work done by deterministic containers, not agents (no cap, no LLM).
-pub const CONTAINER_TYPES: &[&str] = &["build", "test_run", "git_import", "git_export", "backup"];
+pub const CONTAINER_TYPES: &[&str] = &["build", "test_run", "backup"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NewWorkItem {

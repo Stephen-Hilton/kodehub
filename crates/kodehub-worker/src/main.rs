@@ -1,4 +1,4 @@
-//! `kodehub-worker <build|test|git-import|git-export> --input <key> --output <key>`: one
+//! `kodehub-worker <build|test> --input <key> --output <key>`: one
 //! deterministic container job; or `kodehub-worker serve`: the long-running worker that takes
 //! build and test work from the hub through the API and starts those jobs (build spec O-4).
 
@@ -10,7 +10,7 @@ use serde_json::json;
 #[derive(Parser)]
 #[command(name = "kodehub-worker", about = "Kodehub deterministic container job")]
 struct Args {
-    /// build | test | git-import | git-export | serve
+    /// build | test | serve
     kind: String,
     #[arg(long, default_value = "")]
     input: String,
@@ -58,14 +58,6 @@ async fn main() -> anyhow::Result<()> {
         "transcribe" => {
             let input: serde_json::Value = kodehub_worker::read_json(&s, &a.input).await?;
             kodehub_worker::transcribe(&s, &input).await
-        }
-        "git-import" => {
-            let input = kodehub_worker::read_json(&s, &a.input).await?;
-            kodehub_worker::git::import(&input).await
-        }
-        "git-export" => {
-            let input = kodehub_worker::read_json(&s, &a.input).await?;
-            kodehub_worker::git::export(&input).await
         }
         other => Err(anyhow::anyhow!("unknown job kind `{other}`")),
     };

@@ -315,6 +315,7 @@ impl Store {
             crate::schedules::TRIGGERS,
             crate::governance::NOTIFICATIONS,
             crate::workflow::LOCKS,
+            crate::gitsync::GIT_SYNC,
         ] {
             self.db
                 .aql_raw(

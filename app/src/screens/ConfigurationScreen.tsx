@@ -1,7 +1,7 @@
 // Configuration (UI review §2): how we are building — a labeled property graph instead of a
 // long page of settings. The project is a node; attached to it are the agent types (each with
 // its concurrency cap), the test schedule with its schedules and test containers, backups, the
-// Git bridge, credentials, external agents, and the releases with the
+// Git sync, credentials, external agents, and the releases with the
 // environments they run in. Every node is edited in an overlay next to it. Values are layered:
 // each shows where it comes from (app default, user / org, project).
 import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
@@ -17,7 +17,7 @@ import { api, releaseKey, type DocStatus, type Json, type Release } from "../lib
 import { CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
-import { cadenceRows, cadenceValue, capError, numberError, withCap, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
+import { cadenceRows, cadenceValue, capError, gitRemoteProblem, numberError, withCap, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
 
 
 type Kind = "project" | "agent" | "schedules" | "schedule" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
@@ -183,7 +183,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     }
     add({ id: "backup", kind: "backup", label: "Backups", sub: backupH ? `every ${backupH} h` : "on demand" }, "project");
     add({ id: "storage", kind: "storage", label: "Object store", sub: objectStoreName(objects?.live?.store ?? objects?.chosen?.store) }, "project");
-    add({ id: "git", kind: "git", label: "Git bridge", sub: "import · mirror" }, "project");
+    add({ id: "git", kind: "git", label: "Git sync", sub: "push · pull" }, "project");
     add({ id: "credentials", kind: "credentials", label: "Credentials", sub: `${creds} stored` }, "project");
     add({ id: "mcp", kind: "mcp", label: "External agents", sub: `${mcp} (MCP)` }, "project");
     add({ id: "releases", kind: "releases", label: "Releases", sub: `${versions.length} release${versions.length === 1 ? "" : "s"}` }, "project");
@@ -340,7 +340,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
           )}
           {node.kind === "backup" && s && <BackupBody v={s.resolved?.db_backup_hours} editable={editable} admin={!!me?.principal?.is_admin} onSave={(v) => set("db_backup_hours", v)} />}
           {node.kind === "storage" && <ObjectStoreBody state={objects} admin={!!me?.principal?.is_admin} onChanged={setObjects} />}
-          {node.kind === "git" && <GitBody />}
+          {node.kind === "git" && <GitBody s={s} editable={editable} onSave={set} onClear={clear} />}
           {node.kind === "credentials" && <Credentials project={project} me={me} onChange={loadCounts} />}
           {node.kind === "mcp" && <AgentUsers project={project} onChange={loadCounts} required={s?.resolved?.required_worker} editable={editable} onRequired={(v) => set("required_worker", v)} />}
           {node.kind === "releases" && <ReleasesBody versions={versions} onChanged={onReleasesChanged} />}
@@ -722,22 +722,78 @@ function ObjectStoreBody({ state, admin, onChanged }: { state: { chosen: Json; l
   );
 }
 
-function GitBody() {
-  const toast = useToast();
-  const [url, setUrl] = useState("");
-  const [exp, setExp] = useState("");
+/** The six granularity levels of the Git sync, coarse to fine (build spec C-9). Syncing on
+ *  every change is not offered (C-12). */
+export const GIT_SYNC_LEVELS: { value: string; label: string }[] = [
+  { value: "major_release", label: "Major releases (1.0.0, 2.0.0)" },
+  { value: "minor_release", label: "Minor releases (1.1.0, 1.2.0)" },
+  { value: "release", label: "Every release, patches included (default)" },
+  { value: "context", label: "Each context, when it is complete" },
+  { value: "container", label: "Each container, when it is complete" },
+  { value: "timer", label: "On a timer (not recommended)" },
+];
+
+function GitBody({ s, editable, onSave, onClear }: { s: Json; editable: boolean; onSave: (key: string, v: Json) => void; onClear: (key: string) => void }) {
+  const level = String(s?.resolved?.git_sync_granularity?.value ?? "release");
+  const minutes = Number(s?.resolved?.git_sync_timer_minutes?.value ?? 15);
+  const remote = s?.resolved?.git_sync_remote?.value ?? null;
+  const [draftMinutes, setDraftMinutes] = useState(String(minutes));
+  const [url, setUrl] = useState(remote?.repo_url ?? "");
+  const [branch, setBranch] = useState(remote?.branch ?? "main");
+  const [plan, setPlan] = useState<Json | null>(null);
+  useEffect(() => { setDraftMinutes(String(minutes)); }, [minutes]);
+  useEffect(() => { setUrl(remote?.repo_url ?? ""); setBranch(remote?.branch ?? "main"); }, [remote?.repo_url, remote?.branch]);
+  useEffect(() => { api.syncPlan().then(setPlan).catch(() => setPlan(null)); }, [level, minutes]);
+  const urlProblem = gitRemoteProblem(url);
+  const m = Number(draftMinutes);
+  const badMinutes = !Number.isInteger(m) || m < 15 || m % 15 !== 0;
+  const last = (plan?.state?.pushes ?? []).slice(-1)[0];
+  const lastPull = (plan?.state?.pulled ?? []).slice(-1)[0];
   return (
     <>
-      <div className="pop-head"><b>Git bridge</b><Help testid="help-git"><span className="help-p">Kodehub is the source of truth. Import brings an existing repository in once; Export writes the current code to a Git mirror. Edits made in Git are not merged back.</span></Help></div>
+      <div className="pop-head"><b>Git sync</b><Help testid="help-git">
+        <span className="help-p">Kodehub is the source of truth, and the Kodehub CLI keeps a Git repository in step with it, in both directions. The CLI runs on your machine: Kodehub's servers never reach into Git.</span>
+        <span className="help-p">Push: one sync is one Git commit, and nothing is synced before it is complete. A release is synced once it is frozen, built, and every test and use case passes, and its commit is tagged with the release label. Default: every release, patches included.</span>
+        <span className="help-p">Pull: a commit made in Git becomes a work item, labelled with the release it was made against. Kodehub does not overwrite its own code: an agent applies, adapts or rejects the change, and its tests must pass.</span>
+        <span className="help-p">Run it with: kodehub sync run (once), or kodehub sync run --watch (keeps going; this is what runs the timer). Bring an existing repository in once with: kodehub import &lt;directory or repository&gt;.</span>
+      </Help></div>
       <div className="pop-body" data-testid="git">
-        <div className="row">
-          <input className="input" placeholder="https://github.com/you/repo (one-time import)" value={url} onChange={(e) => setUrl(e.target.value)} name="kh-git-import" autoComplete="off" />
-          <button className="btn sm" disabled={!url} onClick={() => api.gitImport(url).then(() => toast("success", "Import queued")).catch((e) => toast("error", e.message))}>Import</button>
+        <div className="setting-row" data-testid="setting-git_sync_granularity">
+          <div className="setting-label">Sync to Git</div>
+          <select className="input" value={level} disabled={!editable} onChange={(e) => onSave("git_sync_granularity", e.target.value)} name="kh-git-sync-granularity" autoComplete="off" data-testid="input-git_sync_granularity">
+            {GIT_SYNC_LEVELS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
         </div>
+        {level === "timer" && (
+          <>
+            <p data-testid="git-sync-timer-warning" style={{ color: "#fbbf24", margin: "8px 0" }}>Not recommended. Timer commits are not named releases or features, and say little about the work. Choose a release, a context or a container instead.</p>
+            <div className="setting-row" data-testid="setting-git_sync_timer_minutes">
+              <div className="setting-label">Every (minutes)</div>
+              <div className="row">
+                <input className={`input ${badMinutes ? "invalid" : ""}`} inputMode="numeric" style={{ width: 70 }} value={draftMinutes} disabled={!editable} onChange={(e) => setDraftMinutes(e.target.value)} name="kh-git-sync-minutes" autoComplete="off" data-testid="input-git_sync_timer_minutes" />
+                <button className="btn sm" disabled={!editable || badMinutes || m === minutes} onClick={() => onSave("git_sync_timer_minutes", m)} data-testid="save-git_sync_timer_minutes">Save</button>
+              </div>
+            </div>
+            {badMinutes && <p className="faint" data-testid="git-sync-timer-error" style={{ color: "#f87171" }}>15-minute steps, and 15 is the minimum: 15, 30, 45, …</p>}
+          </>
+        )}
+        <div className="cascade-label" style={{ marginTop: 10 }}>Repository</div>
         <div className="row">
-          <input className="input" placeholder="https://github.com/you/mirror (export)" value={exp} onChange={(e) => setExp(e.target.value)} name="kh-git-export" autoComplete="off" />
-          <button className="btn sm" disabled={!exp} onClick={() => api.gitExport(exp, "main").then(() => toast("success", "Export queued")).catch((e) => toast("error", e.message))}>Export now</button>
+          <input className={`input ${urlProblem ? "invalid" : ""}`} placeholder="https://github.com/you/repo.git" value={url} disabled={!editable} onChange={(e) => setUrl(e.target.value)} name="kh-git-sync-remote" autoComplete="off" data-testid="input-git_sync_remote" />
+          <input className="input" style={{ width: 90 }} placeholder="main" value={branch} disabled={!editable} onChange={(e) => setBranch(e.target.value)} name="kh-git-sync-branch" autoComplete="off" data-testid="input-git_sync_branch" />
+          <button className="btn sm" disabled={!editable || !!urlProblem || (url.trim() === (remote?.repo_url ?? "") && branch.trim() === (remote?.branch ?? "main"))}
+            onClick={() => (url.trim() ? onSave("git_sync_remote", { repo_url: url.trim(), branch: branch.trim() || "main" }) : onClear("git_sync_remote"))} data-testid="save-git_sync_remote">Save</button>
         </div>
+        {urlProblem && <p className="faint" data-testid="git-sync-remote-error" style={{ color: "#f87171" }}>{urlProblem}</p>}
+        <p className="faint" style={{ marginBottom: 0 }}>No password or token goes here: the CLI uses the Git credentials of the machine it runs on.</p>
+        <div className="cascade-label" style={{ marginTop: 10 }}>Status</div>
+        <div data-testid="git-sync-status">
+          {(plan?.push ?? []).map((p: Json, i: number) => <div key={`r${i}`} className="pop-row-main static"><b>Ready</b><span className="faint">{p.kind === "release" ? `release ${p.label}` : p.kind === "timer" ? "timer run" : `${p.kind} ${p.name}`}</span></div>)}
+          {(plan?.waiting ?? []).map((w: Json, i: number) => <div key={`w${i}`} className="pop-row-main static"><b>Waiting</b><span className="faint">{w.label ?? w.name ?? w.kind}: {w.reason}</span></div>)}
+          <div className="pop-row-main static"><b>Last push</b><span className="faint" data-testid="git-sync-last-push">{last ? `${last.kind === "release" ? `release ${last.label}` : last.kind === "timer" ? "timer run" : `${last.kind} ${last.name ?? ""}`.trim()}, commit ${String(last.commit).slice(0, 8)}, ${last.at}` : "never"}</span></div>
+          <div className="pop-row-main static"><b>Last change from Git</b><span className="faint" data-testid="git-sync-last-pull">{lastPull ? `commit ${String(lastPull.commit).slice(0, 8)} against release ${lastPull.based_on_release}, work item ${lastPull.work_item}` : "none"}</span></div>
+        </div>
+        <p className="faint mono" style={{ marginBottom: 0 }} data-testid="git-sync-command">kodehub sync run --watch</p>
       </div>
     </>
   );

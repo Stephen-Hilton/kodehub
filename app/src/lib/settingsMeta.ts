@@ -259,6 +259,9 @@ export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
   backup_destination: "the Backups node (Where whole-hub backups go)",
   required_worker: "the External agents node (Required worker)",
   environments: "the environment nodes beside the releases",
+  git_sync_granularity: "the Git sync node (Sync to Git)",
+  git_sync_timer_minutes: "the Git sync node (Every (minutes), shown with the timer)",
+  git_sync_remote: "the Git sync node (Repository)",
 };
 
 /** Settings in the server's registry that the Configuration graph does not show, with the
@@ -268,7 +271,6 @@ export const NOT_SHOWN: Record<string, string> = {
   session_ttl_hours: "belongs to a person's account, not to a project",
   token_max_lifetime_days: "belongs to a person's account, not to a project",
   open_registration: "applies to the whole installation (app scope only)",
-  git_export: "the scheduled Git mirror is replaced by GitHub sync (build spec A4.2); the Git bridge node exports on demand",
   lease_secs: "registered, but no code reads it yet (workers pass their own lease length)",
   test_levels_up: "registered, but no code reads it yet",
   agent_model: "registered, but no code reads it yet (the backend's own configuration picks the model)",
@@ -336,4 +338,25 @@ export function numberError(d: Pick<SettingMeta, "max" | "integer">, draft: stri
   if (d.integer && !Number.isInteger(n)) return "a whole number";
   if (d.max !== undefined && n > d.max) return `at most ${d.max}`;
   return null;
+}
+
+/** Why a repository address cannot be saved as the Git sync repository, or null. The address
+ *  is stored and shown in plain text, so it never carries a credential: nothing before an @
+ *  in a web address (`https://token@host/…` as much as `https://user:password@host/…`).
+ *  Only the plain user name of an SSH address (`ssh://git@host/…`) is let through. This
+ *  mirrors `remote_url_problem` on the server, which refuses the same addresses. */
+export function gitRemoteProblem(raw: string): string | null {
+  const why = "The address must not carry a password or token: remove everything before the @.";
+  const url = raw.trim();
+  if (url === "") return null; // an empty address clears the setting
+  if (url.startsWith("-") || /\s/.test(url)) return "One address, without spaces.";
+  const i = url.indexOf("://");
+  if (i < 0) return null;
+  const scheme = url.slice(0, i).toLowerCase();
+  const authority = url.slice(i + 3).split(/[/?#]/)[0];
+  const at = authority.lastIndexOf("@");
+  if (at < 0) return null;
+  const user = authority.slice(0, at);
+  const ssh = scheme === "ssh" || scheme === "git+ssh" || scheme === "ssh+git";
+  return ssh && /^[A-Za-z0-9._-]+$/.test(user) ? null : why;
 }

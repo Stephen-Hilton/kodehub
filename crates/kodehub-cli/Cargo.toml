@@ -30,6 +30,8 @@ kodehub-storage.workspace = true
 bytes.workspace = true
 # the hidden tag that names a checked-out file's node (build spec A4.1)
 xattr = "1"
-
-[dev-dependencies]
+# the one-time import parses Rust on the customer's machine (build spec C-19)
+syn.workspace = true
+proc-macro2.workspace = true
 tempfile.workspace = true
+chrono.workspace = true

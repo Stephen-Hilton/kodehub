@@ -1,4 +1,5 @@
-//! Container jobs (spec §3.1, §5.3–5.4): build, test, git-import and git-export containers.
+//! Container jobs (spec §3.1, §5.3–5.4): build and test containers. Nothing here touches
+//! Git: the Git sync and the one-time import are run by the CLI (build spec C-19).
 //!
 //! The orchestrator never runs that work in its own process: it writes the job input to the
 //! storage service, starts `kodehub-worker <kind> --input <key> --output <key>` in a container,
@@ -19,7 +20,7 @@ use crate::{Result, RunnerError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
-    /// `build` | `test` | `git-import` | `git-export`
+    /// `build` | `test` | `agent` | `transcribe`
     pub kind: String,
     /// Test container type (`rust`, `python`, `browser`) for test jobs.
     #[serde(default)]
@@ -30,7 +31,7 @@ pub struct JobSpec {
     /// Extra environment for this job.
     #[serde(default)]
     pub env: Vec<(String, String)>,
-    /// Secret environment (a model or Git credential): in Kubernetes a Secret that exists only
+    /// Secret environment (a model credential): in Kubernetes a Secret that exists only
     /// while the job runs; never logged, never written to the graph (spec §12.1).
     #[serde(default, skip_serializing)]
     pub secret_env: Vec<(String, String)>,
@@ -157,7 +158,7 @@ pub struct Kubernetes {
     pub namespace: String,
     token: String,
     http: reqwest::Client,
-    /// Image of the build and Git roles (the worker base plus the toolchains).
+    /// Image of the build role (the worker base plus the toolchains).
     pub build_image: String,
     /// Test image per container type (`<prefix><type>:dev`, each built on the worker base).
     pub test_image_prefix: String,
@@ -505,20 +506,6 @@ mod tests {
                 "core",
                 "core-worker-test-",
                 "kodehub/core-worker-python:dev",
-            ),
-            (
-                "git-import",
-                None,
-                "core",
-                "core-worker-git-import-",
-                "kodehub/core-worker-build:dev",
-            ),
-            (
-                "git-export",
-                None,
-                "core",
-                "core-worker-git-export-",
-                "kodehub/core-worker-build:dev",
             ),
             (
                 "transcribe",

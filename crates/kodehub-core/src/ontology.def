@@ -143,6 +143,8 @@ node work_items work_item global hub:work_queue | One unit of queued work. Globa
   agent_test_reports list sys + | Test results the agent reported. Not formal: the hub's own runs decide acceptance.
   worker_plan any sys + | What a worker was handed when it claimed a test run: the bundles (by closure hash) and their tests (O-4).
   rolled_back any sys + | Set when the accepted work was rolled back: by whom, when, and the rollback record (H-19).
+  based_on_release text sys + | For a change found in Git: the label of the exact release it was made against (C-20).
+  git any sys + | For a change found in Git: the commit, its author and message, the repository and branch.
   updated_at time sys +
   created_at time sys +
   created_by ref sys +
@@ -498,9 +500,9 @@ node container_images container_image project | An image used to test, build or 
   updated_at time sys +
   updated_by ref sys +
 
-node schedules schedule project | A recurring job: test cadence, backup, Git export.
-  action text req spec:kind | test_run, backup or git_export (A10.2 lists test, backup, git_export, sweep).
-  interval_secs integer req spec:every_minutes | Stored in seconds. Git export: a multiple of 15 minutes, minimum 15.
+node schedules schedule project | A recurring job: test cadence, backup.
+  action text req spec:kind | test_run or backup (A10.2 lists test, backup, git_export, sweep; the Git sync is run by the CLI and has no hub schedule, D-116).
+  interval_secs integer req spec:every_minutes | Stored in seconds.
   enabled boolean fill =true
   target ref opt + | What it acts on (also the targets edge).
   level text opt + | project, context, container, component, code or backup.
@@ -582,6 +584,7 @@ node usage usage_record system | Token metering for one model call.
 node notifications notification system | A notice for the people of a project.
 node schedule_triggers schedule_trigger system | An event-driven schedule firing.
 node import_staging import_unit system | A Git import's parsed unit while the import agent maps it.
+node git_sync git_sync_state system | What the hub remembers of a project's Git repository: the commits the CLI pushed, how far it has read, when the timer last ran (C-19).
 node ontology_node_types ontology_node_type system | A node type of this ontology (N-1).
 node ontology_edge_types ontology_edge_type system | An edge type of this ontology (N-1).
 

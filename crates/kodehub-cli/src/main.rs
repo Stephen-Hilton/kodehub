@@ -148,6 +148,25 @@ enum Cmd {
         from: std::path::PathBuf,
         to: std::path::PathBuf,
     },
+    /// Git sync, run on this machine: plan | push | pull | run. One sync is one commit; a
+    /// release sync tags it with the release label. The hub never touches Git.
+    Sync {
+        #[command(subcommand)]
+        cmd: SyncCmd,
+    },
+    /// Bring an existing repository in, once: read a directory (or clone a repository) here,
+    /// and send its functions, types and modules to the hub for the import agent to map.
+    Import {
+        /// A directory on this machine, or anything `git clone` accepts.
+        source: String,
+        /// The branch or tag to clone.
+        #[arg(long = "ref")]
+        reference: Option<String>,
+        /// Sign in as this person (the password is read from KODEHUB_PASSWORD or standard
+        /// input). Without it the configured credential is used.
+        #[arg(long)]
+        user: Option<String>,
+    },
     /// Public agent profiles: list | fetch NAME | pin NAME VERSION | unpin NAME
     Profile {
         #[command(subcommand)]
@@ -166,6 +185,56 @@ enum Cmd {
         /// Work item whose proposal write tools act on (agent sessions).
         #[arg(long)]
         work_item: Option<String>,
+    },
+}
+
+#[derive(clap::Args)]
+struct SyncArgs {
+    /// The repository to sync with (default: the project's `git_sync_remote` setting).
+    #[arg(long)]
+    remote: Option<String>,
+    /// The branch (default: the setting's, else `main`).
+    #[arg(long)]
+    branch: Option<String>,
+    /// The CLI's own clone (default: `.kodehub/sync/<project>` in the working directory).
+    #[arg(long)]
+    dir: Option<std::path::PathBuf>,
+}
+
+impl SyncArgs {
+    fn opts(&self) -> kodehub_cli::sync::SyncOpts {
+        kodehub_cli::sync::SyncOpts {
+            remote: self.remote.clone(),
+            branch: self.branch.clone(),
+            dir: self.dir.clone(),
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum SyncCmd {
+    /// What is ready to sync at the project's granularity, and what waits and why.
+    Plan,
+    /// Read new commits from the remote, then push everything that is ready.
+    Push {
+        #[command(flatten)]
+        at: SyncArgs,
+    },
+    /// Read new commits from the remote: each becomes a work item, labelled with the
+    /// release it was based on. The hub's code is not changed.
+    Pull {
+        #[command(flatten)]
+        at: SyncArgs,
+    },
+    /// Pull and push; with --watch keep doing it (this is what runs the timer).
+    Run {
+        #[command(flatten)]
+        at: SyncArgs,
+        #[arg(long)]
+        watch: bool,
+        /// Seconds between checks with --watch.
+        #[arg(long, default_value_t = 60)]
+        every: u64,
     },
 }
 
@@ -358,19 +427,92 @@ async fn wrapped_tool(name: &str, args: &Value) -> anyhow::Result<Value> {
     kodehub_cli::agent::rpc_tool(&url, &token, None, name, args).await
 }
 
+/// Sign in as a person: the password is read from `KODEHUB_PASSWORD`, or from standard input.
+async fn sign_in(c: &mut Client, user: &str) -> anyhow::Result<()> {
+    let password = match std::env::var("KODEHUB_PASSWORD") {
+        Ok(p) if !p.is_empty() => p,
+        _ => {
+            eprint!("password for {user}: ");
+            let mut p = String::new();
+            std::io::stdin().read_line(&mut p)?;
+            p.trim_end_matches(['\n', '\r']).to_string()
+        }
+    };
+    c.sign_in(user, &password).await
+}
+
+fn print_sync(v: &Value) {
+    if let Some(e) = v["error"].as_str() {
+        eprintln!("sync failed: {e}");
+        return;
+    }
+    let pulled = &v["pulled"];
+    if let Some(n) = pulled["note"].as_str() {
+        println!("pull: {n}");
+    }
+    for i in pulled["items"].as_array().cloned().unwrap_or_default() {
+        let sha: String = i["commit"].as_str().unwrap_or("").chars().take(8).collect();
+        match i["work_item"].as_str() {
+            Some(w) => println!(
+                "pull: commit {sha} -> work item {w}, against release {} ({} file(s){})",
+                i["based_on_release"].as_str().unwrap_or("?"),
+                i["files"],
+                if i["existing"] == true {
+                    ", already known"
+                } else {
+                    ""
+                }
+            ),
+            None => println!(
+                "pull: commit {sha}: nothing taken{}",
+                i["note"]
+                    .as_str()
+                    .map(|n| format!(" ({n})"))
+                    .unwrap_or_default()
+            ),
+        }
+        for r in i["rejected"].as_array().cloned().unwrap_or_default() {
+            println!(
+                "pull:   rejected {}: {}",
+                r["path"].as_str().unwrap_or(""),
+                r["reason"].as_str().unwrap_or("")
+            );
+        }
+    }
+    for p in v["pushed"].as_array().cloned().unwrap_or_default() {
+        let what = match p["kind"].as_str().unwrap_or("") {
+            "release" => format!("release {}", p["label"].as_str().unwrap_or("")),
+            "timer" => "timer run".to_string(),
+            k => format!("{k} {}", p["name"].as_str().unwrap_or("")),
+        };
+        match p["commit"].as_str() {
+            Some(sha) => println!(
+                "push: {what} -> commit {}{} ({} written, {} removed)",
+                &sha[..sha.len().min(8)],
+                p["tag"]
+                    .as_str()
+                    .map(|t| format!(", tag {t}"))
+                    .unwrap_or_default(),
+                p["written"].as_array().map_or(0, |a| a.len()),
+                p["removed"].as_array().map_or(0, |a| a.len()),
+            ),
+            None => println!("push: {what}: nothing changed, no commit"),
+        }
+    }
+    for w in v["waiting"].as_array().cloned().unwrap_or_default() {
+        println!(
+            "wait: {} {}: {}",
+            w["kind"].as_str().unwrap_or(""),
+            w["label"].as_str().or(w["name"].as_str()).unwrap_or(""),
+            w["reason"].as_str().unwrap_or("")
+        );
+    }
+}
+
 /// The client for backup and restore: signed in as the administrator when `--user` is given.
 async fn admin_client(mut c: Client, with: &BackupOpts) -> anyhow::Result<Client> {
     if let Some(user) = &with.user {
-        let password = match std::env::var("KODEHUB_PASSWORD") {
-            Ok(p) if !p.is_empty() => p,
-            _ => {
-                eprint!("password for {user}: ");
-                let mut p = String::new();
-                std::io::stdin().read_line(&mut p)?;
-                p.trim_end_matches(['\n', '\r']).to_string()
-            }
-        };
-        c.sign_in(user, &password).await?;
+        sign_in(&mut c, user).await?;
     } else if c.token.is_none() {
         anyhow::bail!(
             "backup and restore are for the installation's administrator: give --user <name> \
@@ -783,6 +925,83 @@ async fn real_main() -> anyhow::Result<()> {
                 .await?,
         ),
         Cmd::Rollback { env } => pretty(&c.tool("rollback", &json!({"environment": env})).await?),
+        Cmd::Sync { cmd } => match cmd {
+            SyncCmd::Plan => {
+                let v = kodehub_cli::sync::plan(&c).await?;
+                if cli.json {
+                    pretty(&v)
+                } else {
+                    println!(
+                        "granularity: {}{}",
+                        v["granularity"].as_str().unwrap_or(""),
+                        if v["granularity"] == "timer" {
+                            format!(
+                                " (every {} minutes; not recommended: timer commits are not named releases)",
+                                v["timer"]["minutes"]
+                            )
+                        } else {
+                            String::new()
+                        }
+                    );
+                    for p in v["push"].as_array().cloned().unwrap_or_default() {
+                        println!(
+                            "ready: {} {}",
+                            p["kind"].as_str().unwrap_or(""),
+                            p["label"].as_str().or(p["name"].as_str()).unwrap_or("")
+                        );
+                    }
+                    print_sync(&json!({"waiting": v["waiting"]}));
+                }
+            }
+            SyncCmd::Push { at } => {
+                let v = kodehub_cli::sync::push(&c, &at.opts(), &workdir()?).await?;
+                if cli.json {
+                    pretty(&v)
+                } else {
+                    print_sync(&v)
+                }
+            }
+            SyncCmd::Pull { at } => {
+                let v = kodehub_cli::sync::pull(&c, &at.opts(), &workdir()?).await?;
+                if cli.json {
+                    pretty(&v)
+                } else {
+                    print_sync(&v)
+                }
+            }
+            SyncCmd::Run { at, watch, every } => {
+                let as_json = cli.json;
+                kodehub_cli::sync::run(&c, &at.opts(), &workdir()?, watch, every, |v| {
+                    if as_json {
+                        println!("{}", serde_json::to_string(v).unwrap())
+                    } else {
+                        print_sync(v)
+                    }
+                })
+                .await?;
+            }
+        },
+        Cmd::Import {
+            source,
+            reference,
+            user,
+        } => {
+            let mut c = c;
+            if let Some(u) = &user {
+                sign_in(&mut c, u).await?;
+            }
+            let scanned = kodehub_cli::import::scan(&source, reference.as_deref())?;
+            let v = c.call("POST", "/api/git/import", Some(&scanned)).await?;
+            if cli.json {
+                pretty(&v)
+            } else {
+                println!(
+                    "{} code unit(s) sent; work item {} asks the import agent for the C4 mapping",
+                    v["staged"],
+                    v["work_item"].as_str().unwrap_or("")
+                );
+            }
+        }
         Cmd::Backup { to, with } => {
             let c = admin_client(c, &with).await?;
             let target = kodehub_cli::backup::target(

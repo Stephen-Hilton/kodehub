@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cadenceRows, cadenceValue, capError, numberError, withCap, NOT_SHOWN, PROJECT_SETTINGS, SHOWN_ON_OTHER_NODES } from "./settingsMeta";
+import { cadenceRows, cadenceValue, capError, gitRemoteProblem, numberError, withCap, NOT_SHOWN, PROJECT_SETTINGS, SHOWN_ON_OTHER_NODES } from "./settingsMeta";
 
 describe("setting explanations (build spec C1.3 to C1.5, C1.7)", () => {
   it("every row says what it does and what its default is", () => {
@@ -76,5 +76,18 @@ describe("row editors keep the stored shapes (build spec C1.6)", () => {
     expect(numberError({ max: 1 }, "1.5")).toBe("at most 1");
     expect(numberError({ max: 1 }, "0.6")).toBeNull();
     expect(numberError({ integer: true }, "2.5")).toBe("a whole number");
+  });
+
+  it("a Git repository address never carries a credential", () => {
+    for (const ok of ["", "https://github.com/you/repo.git", "http://example.invalid:8080/a/b.git", "ssh://git@github.com/you/repo.git",
+      "git@github.com:you/repo.git", "file:///tmp/x@y/repo", "/srv/git/repo.git", "https://example.invalid/a/b@c.git"]) {
+      expect(gitRemoteProblem(ok), ok).toBeNull();
+    }
+    for (const bad of ["https://someone:hunter2@example.invalid/a/b.git", "https://ghp_FAKEFAKEFAKEFAKE1234@github.com/a/b.git",
+      "https://x-access-token:ghp_FAKE@github.com/a/b.git", "HTTPS://token@github.com/a/b.git", "http://token@example.invalid/a/b.git",
+      "https://token@github.com", "https://@github.com/a/b.git", "git://token@example.invalid/a/b.git",
+      "ssh://git:secret@github.com/you/repo.git", "https://a@b@github.com/a/b.git", "https://example.invalid/a b.git", "--upload-pack=x"]) {
+      expect(gitRemoteProblem(bad), bad).not.toBeNull();
+    }
   });
 });

@@ -9,6 +9,7 @@ pub mod credentials;
 pub mod decisions;
 pub mod deploy;
 pub mod docs;
+pub mod gitsync;
 pub mod governance;
 pub mod guardrails;
 pub mod hubdump;

@@ -37,6 +37,12 @@ pub struct Entry {
     /// The file's inode when it was checked out (0 where the system has none).
     #[serde(default)]
     pub inode: u64,
+    /// A generated, read-only file of the Git sync: an edit to it is rejected (C-17).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated: bool,
+    /// What the file is in the Git sync's layout: code, test, module, doc, readme, release_doc.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -55,7 +61,15 @@ pub struct Manifest {
     /// Path (relative to the working directory, `/` separated) → the node it is.
     pub files: BTreeMap<String, Entry>,
     /// Files added with `new-file` that have no node yet.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub new: BTreeMap<String, NewEntry>,
+    /// In a repository the Git sync writes: the exact release the files show (C-20).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<Value>,
+    /// In a repository the Git sync writes: folder → the context, container or component
+    /// it is (A4.3), so a file added in Git is known to belong to that component.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dirs: BTreeMap<String, String>,
 }
 
 impl Manifest {
@@ -232,6 +246,7 @@ pub fn write_checkout(workdir: &Path, result: &Value) -> Result<Written, String>
                 hash,
                 version: f["version"].as_str().unwrap_or("").to_string(),
                 inode: inode_of(&full),
+                ..Default::default()
             },
         );
         out.written.push(rel);

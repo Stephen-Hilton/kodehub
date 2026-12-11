@@ -69,7 +69,7 @@ impl Store {
         .await
     }
 
-    /// A timer schedule for any deterministic action: `test_run`, `backup`, `git_export`.
+    /// A timer schedule for any deterministic action: `test_run`, `backup`.
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_action_schedule(
         &self,
@@ -195,7 +195,8 @@ impl Store {
             self.upsert_schedule(project, "project", "project", project_secs, "default")
                 .await?,
         ];
-        // off-site backup of the graph (spec §3.4) and the scheduled Git mirror (spec §13.2)
+        // off-site backup of the graph (spec §3.4). The Git sync has no hub schedule: the CLI
+        // runs it, timer included (build spec C-19, D-116)
         let backup_h = self
             .setting(project, "db_backup_hours")
             .await?
@@ -215,27 +216,9 @@ impl Store {
                 .await?,
             );
         }
-        let gx = self.setting(project, "git_export").await?;
-        if let Some(url) = gx["repo_url"].as_str() {
-            let every = gx["every_hours"].as_f64().unwrap_or(24.0);
-            out.push(
-                self.upsert_action_schedule(
-                    project,
-                    "git_export",
-                    "git_export",
-                    ((every * 3600.0) as i64).max(3600),
-                    "default",
-                    "git_export",
-                    json!({"repo_url": url, "branch": gx["branch"].as_str().unwrap_or("main"),
-                           "message": "Kodehub scheduled export"}),
-                )
-                .await?,
-            );
-        }
         let mut keep: std::collections::BTreeSet<String> =
             eligible.iter().map(|(id, _, _)| id.clone()).collect();
         keep.insert("backup".into());
-        keep.insert("git_export".into());
         for (id, level, secs) in eligible {
             out.push(
                 self.upsert_schedule(project, &id, level, secs, "default")

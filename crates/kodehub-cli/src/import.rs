@@ -1,12 +1,13 @@
-//! Git import and export containers (spec §13). Deterministic, no LLM, no graph writes.
+//! One-time import of an existing repository (v0.1 spec §13.1), run on the customer's side
+//! (build spec C-19: Kodehub's servers never reach into Git).
 //!
-//! **Import** clones a repository and parses it into code units — functions, classes (structs,
-//! enums, traits), methods and modules, not files — with the references between them. Rust is
-//! parsed with `syn` (bodies sliced from the original source by span), Python with the standard
-//! `ast` module; other languages become one opaque module unit per file, marked not decomposed.
-//! The orchestrator stages the units; the import agent maps them onto the C4 graph.
-//!
-//! **Export** writes a project's rendered live versions as ordinary files and pushes them.
+//! The CLI reads a directory, or clones a repository into a temporary one, and parses it into
+//! code units: functions, classes (structs, enums, traits), methods and modules, not files,
+//! with the references between them. Rust is parsed with `syn` (bodies sliced from the
+//! original source by span), Python with the standard `ast` module; other languages become
+//! one opaque module unit per file, marked not decomposed. The units go to the hub through
+//! its API; the hub stages them and its import agent maps them onto the C4 graph.
+//! Deterministic, no LLM.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,59 +19,52 @@ use syn::spanned::Spanned;
 fn run(cmd: &mut std::process::Command) -> Result<String> {
     let out = cmd
         .output()
-        .with_context(|| format!("cannot run {cmd:?}"))?;
+        .with_context(|| format!("cannot run {:?}", cmd.get_program()))?;
     if !out.status.success() {
         bail!(
             "{:?} failed: {}",
             cmd.get_program(),
-            String::from_utf8_lossy(&out.stderr).replace(
-                &std::env::var("GIT_TOKEN").unwrap_or_else(|_| "\u{0}".into()),
-                "***"
-            )
+            String::from_utf8_lossy(&out.stderr)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// `https://host/path` + token → `https://x-access-token:<token>@host/path` (never logged).
-fn authed_url(url: &str) -> String {
-    match (
-        std::env::var("GIT_TOKEN").ok().filter(|t| !t.is_empty()),
-        url.strip_prefix("https://"),
-    ) {
-        (Some(t), Some(rest)) => format!("https://x-access-token:{t}@{rest}"),
-        _ => url.to_string(),
+/// Read a repository into code units. `source` is a directory on this machine, or anything
+/// `git clone` accepts (the machine's own Git credentials are used; none pass through the
+/// hub). The answer is what the hub's `POST /api/git/import` takes.
+pub fn scan(source: &str, reference: Option<&str>) -> Result<Value> {
+    let local = Path::new(source);
+    if local.is_dir() {
+        let commit = crate::sync::git_out(local, &["rev-parse", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let units = parse_tree(local)?;
+        let url = format!(
+            "file://{}",
+            local.canonicalize().unwrap_or(local.into()).display()
+        );
+        return Ok(
+            json!({"repo_url": url, "commit": commit, "summary": summarize(&units),
+                         "units": units}),
+        );
     }
-}
-
-fn git(dir: &Path) -> std::process::Command {
-    let mut c = std::process::Command::new("git");
-    c.current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1");
-    c
-}
-
-// ---------------------------------------------------------------------- import
-
-pub async fn import(input: &Value) -> Result<Value> {
-    let url = input["repo_url"].as_str().context("repo_url is required")?;
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("repo");
-    let mut c = git(tmp.path());
-    c.args(["clone", "--depth", "1", "--quiet"]);
-    if let Some(r) = input["ref"].as_str().filter(|r| !r.is_empty()) {
-        c.args(["--branch", r]);
+    let mut args = vec!["clone", "--depth", "1", "--quiet"];
+    if let Some(r) = reference.filter(|r| !r.is_empty()) {
+        args.extend(["--branch", r]);
     }
-    c.arg(authed_url(url)).arg(&dir);
-    run(&mut c)?;
-    let commit = run(git(&dir).args(["rev-parse", "HEAD"]))?
+    let dir_s = dir.display().to_string();
+    args.extend([source, dir_s.as_str()]);
+    crate::sync::git_out(tmp.path(), &args)?;
+    let commit = crate::sync::git_out(&dir, &["rev-parse", "HEAD"])?
         .trim()
         .to_string();
     let units = parse_tree(&dir)?;
     Ok(
-        json!({"ok": true, "repo_url": url, "commit": commit, "units": units,
-              "summary": summarize(&units)}),
+        json!({"repo_url": source, "commit": commit, "summary": summarize(&units),
+              "units": units}),
     )
 }
 
@@ -425,69 +419,6 @@ fn summarize(units: &[Value]) -> Value {
             .or_default() += 1;
     }
     json!({"units": units.len(), "groups": by})
-}
-
-// ---------------------------------------------------------------------- export
-
-/// Write the rendered files and push them (Kodehub is the source of truth; Git is a mirror).
-pub async fn export(input: &Value) -> Result<Value> {
-    let url = input["repo_url"].as_str().context("repo_url is required")?;
-    let branch = input["branch"].as_str().unwrap_or("main");
-    let files = input["files"].as_object().context("files are required")?;
-    let tmp = tempfile::tempdir()?;
-    let dir = tmp.path().join("repo");
-    std::fs::create_dir_all(&dir)?;
-    run(git(&dir).args(["init", "--quiet", "-b", branch]))?;
-    run(git(&dir).args(["config", "user.name", "Kodehub"]))?;
-    run(git(&dir).args(["config", "user.email", "export@kodehub.invalid"]))?;
-    // keep history: fetch the branch if the remote has it
-    let remote = authed_url(url);
-    let have = git(&dir)
-        .args(["fetch", "--quiet", "--depth", "1", &remote, branch])
-        .output()?
-        .status
-        .success();
-    if have {
-        run(git(&dir).args(["reset", "--quiet", "--soft", "FETCH_HEAD"]))?;
-    }
-    // the mirror is exactly the project: clear tracked files, write the render
-    let _ = git(&dir).args(["rm", "-r", "-q", "--cached", "."]).output();
-    for (path, content) in files {
-        let p = Path::new(path);
-        if p.is_absolute()
-            || p.components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            bail!("unsafe export path {path}");
-        }
-        let full = dir.join(p);
-        if let Some(d) = full.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(&full, content.as_str().unwrap_or(""))?;
-    }
-    run(git(&dir).args(["add", "-A"]))?;
-    let msg = input["message"].as_str().unwrap_or("Kodehub export");
-    let changed = !git(&dir)
-        .args(["diff", "--cached", "--quiet"])
-        .status()?
-        .success()
-        || !have;
-    if changed {
-        run(git(&dir).args(["commit", "--quiet", "--allow-empty", "-m", msg]))?;
-        run(git(&dir).args([
-            "push",
-            "--quiet",
-            &remote,
-            &format!("HEAD:refs/heads/{branch}"),
-        ]))?;
-    }
-    let commit = run(git(&dir).args(["rev-parse", "HEAD"]))?
-        .trim()
-        .to_string();
-    Ok(
-        json!({"ok": true, "commit": commit, "pushed": changed, "files": files.len(), "branch": branch}),
-    )
 }
 
 #[cfg(test)]

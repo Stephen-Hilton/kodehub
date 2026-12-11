@@ -41,6 +41,14 @@ impl ApiError {
             message: m.into(),
         }
     }
+    /// Something the hub used to do and no longer does.
+    pub fn gone(m: impl Into<String>) -> Self {
+        ApiError {
+            status: StatusCode::GONE,
+            kind: "gone",
+            message: m.into(),
+        }
+    }
     /// The refusal of a claim, lock, checkout or submission from a session the Kodehub CLI
     /// did not start (build spec C-28).
     pub fn wrap_required() -> Self {

@@ -636,6 +636,13 @@ Covers: C-4, C-9 – C-21.
    version for the other 198.
 10. Push then pull with no edits changes nothing in either system.
 
+**Status: built** (decisions D-116 to D-120). Tests: `kodehub-server/tests/s8_git_sync.rs`
+(criteria 1 to 10, one test or more each, against local bare repositories, and the `kodehub`
+command itself), `kodehub-server/tests/s9_git.rs` (the one-time import through the CLI and
+the round trip), `kodehub-core/src/gitsync.rs` and `kodehub-cli/src/sync.rs` (unit tests),
+`app/e2e/git_sync.spec.ts` (the Git sync node: six levels, the timer warning, 10 and 20
+refused, what the CLI pushed and pulled). What it does not do is in D-120.
+
 ### S9 — A5/A6: the hosted service layer
 
 Covers: O-1, O-2, O-3, O-5, O-9, O-12, F-1, F-2, F-3, F-5, F-6, F-7, F-8, A2 (no LLM in the

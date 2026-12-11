@@ -349,28 +349,43 @@ pub async fn put_agent_type(
     Ok(Json(s.store.put_agent(&name, &b, &who.id()).await?))
 }
 
-// ---------------------------------------------------------------------- git import / export
+// ---------------------------------------------------------------------- git import
 
 #[derive(Deserialize)]
 pub struct GitImport {
     pub repo_url: String,
     #[serde(default)]
-    pub r#ref: Option<String>,
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub summary: Value,
+    /// The code units the CLI parsed out of the repository on the customer's machine.
+    #[serde(default)]
+    pub units: Option<Vec<Value>>,
 }
 
-/// One-time import of a repository into this project (spec §13.1). Re-importing the same
-/// repository would be a reverse sync, which is out of scope.
+/// One-time import of a repository into this project (spec §13.1). The hub never clones
+/// (build spec C-19): the CLI reads the repository where it runs (`kodehub import`) and sends
+/// the parsed units here. They are staged and the import agent is asked for the C4 mapping.
+/// Bringing in later changes of the same repository is the Git sync's pull, not a second
+/// import.
 pub async fn git_import(
     State(s): State<AppState>,
     Extension(p): Extension<ProjectCtx>,
     Extension(who): Extension<Principal>,
     Json(b): Json<GitImport>,
 ) -> ApiResult<Value> {
-    let url = b.repo_url.trim().to_string();
-    if !(url.starts_with("https://") || url.starts_with("file://") || url.starts_with("git@")) {
+    let url = kodehub_store::gitsync::redact_url(b.repo_url.trim());
+    if url.is_empty() {
+        return Err(ApiError::bad_request("repo_url is required"));
+    }
+    let Some(units) = b.units else {
         return Err(ApiError::bad_request(
-            "repo_url must be https://, git@ or file://",
+            "the hub does not reach into Git: run `kodehub import <directory or repository>` \
+             on your machine, which reads the repository there and sends its code units",
         ));
+    };
+    if units.is_empty() {
+        return Err(ApiError::bad_request("the repository has no code units"));
     }
     let earlier = s
         .store
@@ -378,66 +393,52 @@ pub async fn git_import(
         .await?
         .into_iter()
         .any(|w| {
-            w["agent_type"] == "git_import"
+            w["agent_type"] == "import"
                 && w["task"]["repo_url"] == json!(url)
                 && w["state"] != "failed"
+                && w["state"] != "cancelled"
         });
     if earlier {
         return Err(ApiError::conflict(
-            "this repository was already imported; re-import (reverse sync) is out of scope",
+            "this repository was already imported; later changes come in through `kodehub sync pull`",
         ));
     }
+    let brief: Vec<Value> = units
+        .iter()
+        .map(|u| json!({"id": u["id"], "kind": u["kind"], "language": u["language"], "file": u["file"],
+                        "package": u["package"], "module": u["module"], "decomposed": u["decomposed"]}))
+        .collect();
+    // the units are staged before the item exists, so the import agent never finds none
+    let import = kodehub_store::new_key("imp");
+    let meta = json!({"repo_url": url, "commit": b.commit});
+    let staged = s.store.stage_import(&import, &meta, &units).await?;
     let w = s
         .store
         .enqueue(&NewWorkItem {
             project: p.id.clone(),
-            agent_type: "git_import".into(),
-            kind: "import".into(),
-            target: Some(kodehub_store::c4::philosophy_id_of(&p.id)),
+            agent_type: "import".into(),
+            kind: "map_import".into(),
+            target: Some(kodehub_store::c4::project_node_of(&p.id)),
             priority: kodehub_store::queue::PRIORITY_NORMAL,
-            task: json!({"repo_url": url, "ref": b.r#ref}),
+            task: json!({"import": import, "repo_url": url, "commit": b.commit,
+                         "summary": b.summary, "units": brief,
+                         "note": "answer with one import_mapping action naming this import"}),
             requested_by: Some(who.id()),
             ..Default::default()
         })
         .await?;
-    Ok(Json(w))
+    Ok(Json(
+        json!({"work_item": w["_key"], "import": import, "staged": staged,
+                   "state": w["state"]}),
+    ))
 }
 
-#[derive(Deserialize)]
-pub struct GitExport {
-    pub repo_url: String,
-    #[serde(default = "main_branch")]
-    pub branch: String,
-    #[serde(default)]
-    pub message: Option<String>,
-}
-
-fn main_branch() -> String {
-    "main".into()
-}
-
-/// Mirror the project's live versions to a Git repository (spec §13.2).
-pub async fn git_export(
-    State(s): State<AppState>,
-    Extension(p): Extension<ProjectCtx>,
-    Extension(who): Extension<Principal>,
-    Json(b): Json<GitExport>,
-) -> ApiResult<Value> {
-    let w = s
-        .store
-        .enqueue(&NewWorkItem {
-            project: p.id.clone(),
-            agent_type: "git_export".into(),
-            kind: "export".into(),
-            target: Some(kodehub_store::c4::philosophy_id_of(&p.id)),
-            priority: kodehub_store::queue::PRIORITY_NORMAL,
-            task: json!({"repo_url": b.repo_url, "branch": b.branch,
-                         "message": b.message.unwrap_or_else(|| format!("Kodehub export of {}", p.id))}),
-            requested_by: Some(who.id()),
-            ..Default::default()
-        })
-        .await?;
-    Ok(Json(w))
+/// The server-side Git mirror is gone (build spec C-19): the CLI syncs.
+pub async fn git_export() -> ApiError {
+    ApiError::gone(
+        "the hub does not push to Git: run `kodehub sync push` (or `kodehub sync run`) on your \
+         machine. See GET /api/sync/plan for what is ready to sync",
+    )
 }
 
 // ---------------------------------------------------------------------- database backups

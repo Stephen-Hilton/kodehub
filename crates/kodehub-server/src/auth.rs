@@ -128,6 +128,10 @@ const REMOTE_AGENT_WRITES: &[&str] = &[
     // session's credential (`WRAPPED_ONLY`, C-28), and checkout and submit need its locks.
     "/api/agent-sessions",
     "/api/workflow",
+    // the Git sync the CLI runs under its own token (build spec C-19): it reads the layout,
+    // reports what it pushed, and hands in what it found in Git as a work item. None of
+    // these changes code
+    "/api/sync",
 ];
 
 /// Calls only a session wrapped by the Kodehub CLI may make (build spec C-28): claiming work

@@ -54,6 +54,66 @@ fn until(secs: i64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// The folders of a node in the repository layout (build spec A4.3): its context, container
+/// and component, outermost first. The same folders are used for a checkout (C-3) and for
+/// the Git sync, so a node has one path.
+pub(crate) fn layout_dirs(tree: &TreeIndex, node: &str) -> Vec<String> {
+    let mut dirs: Vec<String> = tree
+        .ancestors(node)
+        .into_iter()
+        .skip(1)
+        .filter(|n| LOCKABLE.contains(&coll_of(n)))
+        .map(|n| crate::arango::local_key(key_of(&n)).to_string())
+        .collect();
+    dirs.reverse();
+    dirs
+}
+
+/// A code or test node as a file, from its identity and version documents:
+/// `src/<context>/<container>/<component>/<name>.<ext>`; tests mirror it under `tests/`.
+/// `None` for a node that is not a decomposed Rust or Python item.
+pub(crate) fn leaf_file(tree: &TreeIndex, node: &str, ident: &Value, v: &Value) -> Option<Value> {
+    let version = tree.version(node)?;
+    let (Ok(kind), Ok(language)) = (
+        serde_json::from_value::<Kind>(ident["kind"].clone()),
+        serde_json::from_value::<Language>(ident["language"].clone()),
+    ) else {
+        // not a decomposed node (an opaque imported module): it has no file form here
+        return None;
+    };
+    let name = ident["display_name"].as_str().unwrap_or_default();
+    let content = nodefile::render(
+        kind,
+        language,
+        name,
+        v["signature"].as_str().unwrap_or(""),
+        v["body"].as_str().unwrap_or(""),
+    );
+    let file: String = name
+        .replace("::", "__")
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let top = if coll_of(node) == "tests" {
+        "tests"
+    } else {
+        "src"
+    };
+    let mut path = vec![top.to_string()];
+    path.extend(layout_dirs(tree, node));
+    path.push(format!("{file}.{}", nodefile::extension(language)));
+    Some(json!({
+        "node": node, "path": path.join("/"), "hash": nodefile::file_hash(&content),
+        "version": version, "content": content,
+    }))
+}
+
 fn coll_of(id: &str) -> &str {
     id.split_once('/').map(|x| x.0).unwrap_or("")
 }
@@ -736,59 +796,13 @@ impl Store {
     // ------------------------------------------------------------------ checkout
 
     /// A code or test node of the current release as a file: path, content, hash.
-    async fn node_file(&self, tree: &TreeIndex, node: &str) -> Result<Option<Value>> {
+    pub(crate) async fn node_file(&self, tree: &TreeIndex, node: &str) -> Result<Option<Value>> {
         let Some(version) = tree.version(node) else {
             return Ok(None);
         };
         let ident = self.get_node(node).await?;
         let v = self.get_node(version).await?;
-        let (Ok(kind), Ok(language)) = (
-            serde_json::from_value::<Kind>(ident["kind"].clone()),
-            serde_json::from_value::<Language>(ident["language"].clone()),
-        ) else {
-            // not a decomposed node (an opaque imported module): it has no file form here
-            return Ok(None);
-        };
-        let name = ident["display_name"].as_str().unwrap_or_default();
-        let content = nodefile::render(
-            kind,
-            language,
-            name,
-            v["signature"].as_str().unwrap_or(""),
-            v["body"].as_str().unwrap_or(""),
-        );
-        // src/<context>/<container>/<component>/<name>.<ext>; tests mirror it under tests/
-        let mut dirs: Vec<String> = tree
-            .ancestors(node)
-            .into_iter()
-            .skip(1)
-            .filter(|n| LOCKABLE.contains(&coll_of(n)))
-            .map(|n| crate::arango::local_key(key_of(&n)).to_string())
-            .collect();
-        dirs.reverse();
-        let file: String = name
-            .replace("::", "__")
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let top = if coll_of(node) == "tests" {
-            "tests"
-        } else {
-            "src"
-        };
-        let mut path = vec![top.to_string()];
-        path.extend(dirs);
-        path.push(format!("{file}.{}", nodefile::extension(language)));
-        Ok(Some(json!({
-            "node": node, "path": path.join("/"), "hash": nodefile::file_hash(&content),
-            "version": version, "content": content,
-        })))
+        Ok(leaf_file(tree, node, &ident, &v))
     }
 
     /// The nodes a session has locked, as files (C-3). `have` maps node ids to the hash of

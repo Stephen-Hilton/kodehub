@@ -361,8 +361,8 @@ belongs to a node. (Build spec A3.6, Part B; decisions D-076 to D-080.)
 - **Candidate and complete.** `GET /api/releases/{key}` reports `tests_passed` (every test in
   the release passed at its closure hash), `use_cases_passed` (every live use case has tests and
   they passed), `candidate` (open and not `tests_passed`) and `complete` (`tests_passed`,
-  `use_cases_passed`, and every declared build target built and tested). This is what the later
-  Git sync reads.
+  `use_cases_passed`, and every declared build target built and tested). This is what the
+  Git sync reads: a release is pushed once it is frozen and `complete` (D-116).
 - **Frozen** releases refuse every edit, their label included. A fix is a hotfix: a new release
   `based_on` the frozen one, labelled with the next free patch on its line.
 
@@ -429,6 +429,10 @@ heartbeat and lease, H-10), `locks` (a lease on an identity node held by an agen
 H-8; one document per node, carrying its project, D-097), `oauth_clients`, `oauth_codes`, `usage` (token metering), `notifications`,
 `schedule_triggers` (event-driven schedule firings), `import_staging` (a Git import's parsed
 units while the import agent maps them; project-scoped like graph data, but no edges touch it),
+`git_sync` (one document per project: what the hub remembers of the Git repository the CLI
+syncs it with, that is the commits the CLI pushed with the release or unit each one carried,
+the remote commits already turned into work items, and when the timer last ran; the hub
+never reads the repository itself, C-19),
 `agent_guard` (the guardrail counters of one agent: calls and writes per minute, failed test
 rounds, and a suspension, H-23), and `rollbacks` (one record per rollback of an agent's work:
 what was put back, what was flagged for retest, what was reverted with it, H-19 and H-20).
@@ -553,7 +557,7 @@ the spec's tables do not list (D-083).
 | `build` | `builds` | project, immutable | `project` --1:M--> `build` | A build artifact, keyed by closure hash. Bytes live in object storage. |
 | `test_log` | `test_logs` | project, immutable | `project` --1:M--> `test_log` | One test execution or ad-hoc run, and its result. |
 | `container_image` | `container_images` | project | `project` --1:M--> `container_image` | An image used to test, build or deploy. |
-| `schedule` | `schedules` | project | `project` --1:M--> `schedule` | A recurring job: test cadence, backup, Git export. |
+| `schedule` | `schedules` | project | `project` --1:M--> `schedule` | A recurring job: test cadence, backup. |
 | `environment` | `environments` | project | `project` --1:M--> `environment` | A stage of the promotion ladder. |
 | `deploy_target` | `deploy_targets` | project | `project` --1:M--> `deploy_target` | A logical place code runs. |
 | `deployer` | `deployers` | project | `project` --1:M--> `deployer` | The setup for one deploy target in one environment. |
@@ -572,6 +576,7 @@ the spec's tables do not list (D-083).
 | `notification` | `notifications` | system | — | A notice for the people of a project. |
 | `schedule_trigger` | `schedule_triggers` | system | — | An event-driven schedule firing. |
 | `import_unit` | `import_staging` | system | — | A Git import's parsed unit while the import agent maps it. |
+| `git_sync_state` | `git_sync` | system | — | What the hub remembers of a project's Git repository: the commits the CLI pushed, how far it has read, when the timer last ran (C-19). |
 | `ontology_node_type` | `ontology_node_types` | system | — | A node type of this ontology (N-1). |
 | `ontology_edge_type` | `ontology_edge_types` | system | — | An edge type of this ontology (N-1). |
 
@@ -721,6 +726,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `agent_test_reports` | list | `sys` |  | added. Test results the agent reported. Not formal: the hub's own runs decide acceptance. |
 | `worker_plan` | any | `sys` |  | added. What a worker was handed when it claimed a test run: the bundles (by closure hash) and their tests (O-4). |
 | `rolled_back` | any | `sys` |  | added. Set when the accepted work was rolled back: by whom, when, and the rollback record (H-19). |
+| `based_on_release` | text | `sys` |  | added. For a change found in Git: the label of the exact release it was made against (C-20). |
+| `git` | any | `sys` |  | added. For a change found in Git: the commit, its author and message, the repository and branch. |
 | `updated_at` | time | `sys` |  | added |
 | `created_at` | time | `sys` |  | added |
 | `created_by` | ref | `sys` |  | added |
@@ -1213,8 +1220,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
 | `created_at` | time | `sys` |  | When it was created (N-8). |
 | `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
-| `action` | text | `req` |  | A10.2 name: `kind`. test_run, backup or git_export (A10.2 lists test, backup, git_export, sweep). |
-| `interval_secs` | integer | `req` |  | A10.2 name: `every_minutes`. Stored in seconds. Git export: a multiple of 15 minutes, minimum 15. |
+| `action` | text | `req` |  | A10.2 name: `kind`. test_run or backup (A10.2 lists test, backup, git_export, sweep; the Git sync is run by the CLI and has no hub schedule, D-116). |
+| `interval_secs` | integer | `req` |  | A10.2 name: `every_minutes`. Stored in seconds. |
 | `enabled` | boolean | `fill` | `true` |  |
 | `target` | ref | `opt` |  | added. What it acts on (also the targets edge). |
 | `level` | text | `opt` |  | added. project, context, container, component, code or backup. |

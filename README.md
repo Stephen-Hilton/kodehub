@@ -163,6 +163,15 @@ whole-hub backup and restore, rollback, agent guardrails, the decision model, ne
 containers only, Windows tests need a Windows node, macOS results are reported from outside
 (`deploy/README.md`, "The worker").
 
+Build spec step S8 (the Git sync, run by the CLI; the hub never runs `git`):
+`kodehub-server/tests/s8_git_sync.rs`, `s9_git.rs`; `app/e2e/git_sync.spec.ts`. The CLI:
+`kodehub sync plan|push|pull|run [--watch] [--remote <repository>] [--branch <name>]` and
+`kodehub import <directory or repository> --user <name>`. What syncs is one layered setting
+(major release, minor release, every release (default), context, container, or a timer in
+15-minute steps, which is not recommended); one sync is one commit, a release's commit is
+tagged with its label, and a commit made in Git comes back as a work item labelled with the
+release it was made against (D-116 to D-120).
+
 Build spec Part B (releases: labels and ordering, saved defaults, root hash, build targets,
 migration, the retired-terms check): `kodehub-core/src/semver.rs`,
 `kodehub-store/tests/b1_releases.rs`, `kodehub-server/tests/b1_releases_api.rs`,

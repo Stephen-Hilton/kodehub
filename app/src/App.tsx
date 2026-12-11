@@ -294,7 +294,7 @@ function Shell({ me }: { me: Json }) {
               <div className="welcome glass" data-testid="welcome">
                 <Logo size={44} />
                 <h2>Nothing built yet</h2>
-                <p className="muted">Agents plan contexts into containers and components, write tests first, then the code. Right-click the empty graph to add a context, start from the proof-of-concept project, write a requirement, or import a repository ({CONFIGURATION_LABEL} → Git bridge).</p>
+                <p className="muted">Agents plan contexts into containers and components, write tests first, then the code. Right-click the empty graph to add a context, start from the proof-of-concept project, write a requirement, or import a repository with the CLI (kodehub import; see {CONFIGURATION_LABEL} → Git sync).</p>
                 <div className="row" style={{ justifyContent: "center", marginTop: 14 }}>
                   <button className="btn primary" data-testid="load-example" onClick={async () => {
                     try { await api.seed("examples/auth-poc"); toast("success", "Loaded the auth-poc example"); data.refresh(); } catch (e) { toast("error", String((e as Error).message)); }

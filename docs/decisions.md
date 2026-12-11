@@ -4,6 +4,175 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-121 One rule for taking the credential out of a repository address
+- **Context:** The hub's `redact_url` cut a repository address at its first `@`. A password
+  that itself contains an `@` (`https://user:p@ss@host/repo.git`) left its tail in the stored
+  sync state and on Git-change work items. The CLI also sent the address it was given on
+  `--remote` to the hub as typed.
+- **Decision:** One function, `kodehub_core::gitsync::redact_remote`, used by both sides. It
+  takes the authority of a URL (up to the first `/`, `?` or `#`) and drops everything up to
+  its last `@`. The whole user part goes, the plain `git` of `ssh://git@host/...` included,
+  because a token can sit in that place too; the stored address is for showing, not for
+  connecting. The scp form (`git@host:owner/repo.git`) and paths are left as they are. The
+  CLI applies the rule before an address goes to the hub or into its own output; Git on the
+  customer's machine still gets the address as typed. The `git_sync_remote` setting keeps
+  its own stricter check (`remote_url_problem` refuses such an address outright).
+- **Consequence:** A credential typed on `--remote` never leaves the customer's machine, and
+  the hub removes one anyway if another client sends it. A stored SSH address reads
+  `ssh://host/...` without its user name.
+
+---
+
+## D-120 What step S8 does not do
+- **Context:** Step S8 is the Git sync (A4.2 to A4.4). Some things near it were left out on
+  purpose.
+- **Decision:**
+  - A change from Git is one work item for the `architect` agent type (kind `git_change`),
+    with the commit's files, the nodes they map to and the release it was based on in its
+    task. It writes no `intends_changes` edges: the agent that takes it declares what it will
+    change like any other work. There is no agent prompt special to Git changes.
+  - A hotfix release on an older line, frozen after a newer release was pushed, is not pushed:
+    the repository has one branch and it does not go backwards. It is listed as waiting with
+    that reason.
+  - A merge commit is read as one commit against its first parent. A file that is not text
+    is refused and listed on the item; one call carries at most 64 MiB.
+  - A file added in Git under `src/` or `tests/` is carried on the item as `added`, with the
+    component its folder maps to. Making a node of it is the agent's work, not the pull's.
+  - The hub has no "sync now" button. The Git sync node shows what is ready, what waits and
+    what was last pushed and pulled; the CLI does the work.
+  - Not tested against GitHub itself: every test uses a local bare repository (the plan's
+    acceptance says so). Nothing in the CLI is specific to GitHub; it runs `git`.
+- **Consequence:** Each of these is a later, additive change.
+
+---
+
+## D-119 Git import moves to the CLI, the Git export is removed
+- **Context:** C-19: Kodehub's servers never reach into Git. v0.1 cloned and pushed from
+  container jobs the hub started (`kodehub-worker git-import` and `git-export`), with a Git
+  token the hub handed to the job.
+- **Decision:** Both jobs are removed, with their container work types and the `git_export`
+  setting and schedule. `POST /api/git/export` answers 410 Gone and names `kodehub sync push`.
+  The one-time import is now `kodehub import <directory or repository> [--ref] [--user]`: the
+  CLI clones (or reads the directory), parses Rust and Python into units with the code that
+  was in the worker (now `kodehub-cli/src/import.rs`), and posts them to
+  `POST /api/git/import`, which stages them and queues the `import` agent as before. The
+  route takes units only, refuses a second import of a project (409, pointing to
+  `kodehub sync pull`), and stays a person's action: an agent's token is refused (403), so
+  the command signs in with `--user`. The hub no longer hands a Git token to anything.
+- **Consequence:** `kodehub-worker` does builds and tests only and no hub crate runs `git` or
+  links a Git library (`s8_git_sync.rs::the_hub_never_runs_git` reads the sources and
+  manifests to check). `s9_git.rs` drives the import through the CLI's scanner, and its
+  round trip is now a CLI push to a bare repository and an import of the clone. The stored
+  `git_token` credential kind remains but nothing reads it.
+
+---
+
+## D-118 Pull: one work item per commit, labelled from the manifest
+- **Context:** A4.4: a change made in Git comes in as a work item labelled with the exact
+  release it was made against; Kodehub never overwrites its own code; unchanged files are
+  skipped.
+- **Decision:**
+  - The CLI walks the first-parent commits since the last one the hub knows, and hands each
+    commit that is not a sync's own to `POST /api/sync/pull`. A sync's own commit is one the
+    hub recorded when it was pushed, or one whose message carries the `Kodehub-Sync:` trailer.
+  - The release a commit was based on is read from the manifest as it was in the commit's
+    parent (`release.label`). The spec's example holds: pushed at 1.2.0, edited in Git, hub
+    moves to 1.2.1, the item says 1.2.0. The work item carries `based_on_release` and `git`
+    (commit, author, message, repository with any credential removed).
+  - Files are matched through the manifest by path. A renamed file is still its node (Git's
+    rename detection, then the manifest). The CLI sends only the files the commit changed;
+    the hub then drops any whose path and hash equal what that release holds (C-21), so
+    handing all 200 gives the same item of 2. Nothing left means no item.
+  - Refused, and listed on the item: an edit to a generated read-only README, an edit to the
+    manifest, a symlink, a path that leaves the repository. A file outside `src/`, `tests/`,
+    `docs/` and the READMEs (a licence, CI configuration) is not Kodehub's and is left alone
+    in both directions.
+  - The pull writes no version. The item is taken by an agent, which applies, adapts or
+    rejects the change through the normal gates. The same commit handed in twice is the same
+    item. `kodehub sync push` always pulls first, so no remote commit is passed over, and
+    the next push is made on top of the developer's commit: Git keeps it in history, the
+    hub's content wins in the tree.
+- **Consequence:** `work_items` gained `based_on_release` and `git`. Tests:
+  `the_nine_ten_eleven_noon_example`, `two_hundred_files_two_changed_make_an_item_of_two`.
+
+---
+
+## D-117 The repository layout and its manifest
+- **Context:** A4.3 fixes the layout and asks for a manifest mapping every path to its node.
+  The CLI already had a manifest for `kodehub pull` (A4.1).
+- **Decision:**
+  - Layout: `README.md` (the project's document), `docs/<release label>.md` (the release's
+    document), `src/<context>/<container>/<component>/` with a `README.md` at each level and
+    one file per code node, `tests/` with the same folders for tests. Folder and file names
+    come from the nodes' names (`gitsync::path_segment`).
+  - A README is the node's document with its `::children` and `::child[...]` directives
+    written as plain relative links; the project's README links "Explore the code" to the
+    contexts. A node with no document gets a generated README, whose first line is
+    `<!-- kodehub:generated read-only -->`; an edit to it is refused on pull.
+  - The manifest is the A4.1 one, `.kodehub/manifest.json`, committed with each sync. It
+    gained the release it was written from (`key`, `label`, `root_hash`, `project`), the
+    folder-to-node map, and on each entry `generated` and `kind`. Each node is at one path;
+    no symlink is written; a symlink or a manifest edit coming from Git is refused.
+  - `src/` and `tests/` are exactly the graph: on push the CLI removes a file there that the
+    export does not hold (a developer's renamed copy, for instance), so no node ends up at
+    two paths. Everything else in the repository is left alone.
+- **Consequence:** The path logic is shared with `kodehub pull` (`workflow.rs::layout_dirs`,
+  `leaf_file`). Tests: `a_complete_release_is_pushed_as_one_tagged_commit_in_the_fixed_layout`.
+
+---
+
+## D-116 Git sync: run by the CLI, one granularity setting, what "complete" means
+- **Context:** A4.2 (C-4, C-9 to C-13, C-19): the CLI runs the sync in both directions, the
+  user picks one granularity, nothing syncs before it is complete, one sync is one commit, a
+  release sync is tagged, the timer is in 15-minute steps with an overlap and a warning. The
+  spec leaves open what the hub stores, what "complete" is below a release, the tag's form,
+  where the timer runs and whose Git credentials are used.
+- **Decision:**
+  - Commands: `kodehub sync plan|push|pull|run` (`run` pulls then pushes; `--watch` keeps
+    going, `--every` sets how often it looks). The CLI keeps its own clone under
+    `.kodehub/sync/<project>/` in its working directory, or `--dir`. The hub's part is four
+    routes: `GET /api/sync/plan`, `POST /api/sync/export`, `POST /api/sync/record`,
+    `POST /api/sync/pull`. The hub keeps one document per project in the system collection
+    `git_sync`: the pushes it was told of, the commits pulled, when the timer last ran.
+  - Settings (layered like the rest): `git_sync_granularity` (`major_release`,
+    `minor_release`, `release` = default, `context`, `container`, `timer`),
+    `git_sync_timer_minutes` (15 by default; multiples of 15 from 15, so 10 and 20 are
+    refused), `git_sync_remote` (`{repo_url, branch}`; an address with a password or token in
+    it is refused: any user part of a URL, so `https://token@host/…` as much as
+    `https://user:password@host/…`. Only the plain user name of an SSH address,
+    `ssh://git@host/…` or `git@host:owner/repo.git`, is let through, because it is not a
+    secret. One rule, `kodehub_core::gitsync::remote_url_problem`, mirrored in the UI by
+    `gitRemoteProblem`, which shows the reason and disables Save). There is no per-change level.
+  - A release syncs when it is frozen and complete (`release_status.complete`: every test and
+    use case passed, every declared target built and tested), is of the chosen kind (major:
+    x.0.0; minor: x.y.0; pre-releases never at those two), has not been pushed, and is newer
+    than the last release pushed. An open release is not whole, so it waits. Releases go
+    oldest first, one commit each, always a commit (`--allow-empty`) so the tag has its own.
+  - The tag is the label itself (`1.2.0`, no `v`), annotated, pushed with the commit in one
+    atomic push.
+  - Context and container granularity: one commit for each unit of the current release that
+    is complete and differs from what the repository holds. A unit is complete when every
+    test inside it, or attached to code inside it, passed at its current closure hash, and
+    every live use case that exercises something inside it has tests and they passed. The
+    project's README and `docs/` travel with whichever unit is committed. An incomplete
+    unit's files stay as they were.
+  - Timer: the CLI runs it (`kodehub sync run --watch`); the hub only says when a run is due
+    and records when one read. There is no hub schedule for it, because hub schedules start
+    hub work and the hub does no Git. A run takes the current release as it stands, tests
+    passed or not, which is why the UI and the CLI say "not recommended". The window starts
+    120 seconds before the last run (`TIMER_OVERLAP_SECS`); files changed in the window are
+    sent again and reported as `changed_since`, and a file's content hash decides whether it
+    is written, so a change is neither lost nor committed twice. No change, no commit.
+  - Git credentials: the CLI uses the Git credentials of the machine it runs on. The hub
+    holds none for the sync and hands none out. Commits are made as
+    `Kodehub <sync@kodehub.invalid>` unless `KODEHUB_GIT_NAME` / `KODEHUB_GIT_EMAIL` say
+    otherwise.
+- **Consequence:** The CLI's token is an agent user's; `/api/sync` is among the writes a remote
+  agent may make. Tests: `kodehub-server/tests/s8_git_sync.rs` (ten tests),
+  `kodehub-core/src/gitsync.rs`, `kodehub-cli/src/sync.rs`, `app/e2e/git_sync.spec.ts`.
+
+---
+
 ## D-115 Deleting a project removes its work, and the cluster smoke test had been passing on old work
 - **Context:** Making `core-worker` do the test run in the cluster (D-108) added one assertion
   to the smoke test: the run was done by `internal/core-worker`. It failed, and showed that the
