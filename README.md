@@ -163,6 +163,31 @@ whole-hub backup and restore, rollback, agent guardrails, the decision model, ne
 containers only, Windows tests need a Windows node, macOS results are reported from outside
 (`deploy/README.md`, "The worker").
 
+Build spec step S9 (the hosted service layer; D-122 to D-128):
+`kodehub-server/tests/s9_forward.rs`, `s9_orchestration_agent.rs`, `s9_delivery.rs`;
+`kodehub-hosted-ops/tests/s9_modules.rs`; `kodehub-hosted-agent/tests/s9_hosted_agent.rs`;
+`app/e2e/s9_hosted.spec.ts`. In short:
+- `core-gateway --forward <core>` is the gateway of a customer's own cluster in front of a
+  hosted core: the same calls, the same answers, and a write is reported only when the core
+  confirmed it (`make test-forward` runs the server suite through it).
+- The hub calls no model. Agents run as `hosted-agent --role <role> --task <id>`, a client
+  of the API; `scripts/check-no-llm.sh` fails the build when a hub crate links a model
+  client.
+- The orchestration agent is rules in `core-orchestrator`. It scales ephemeral containers,
+  adjusts agent caps within the budget, restarts unhealthy containers, pauses or resumes
+  claiming, triggers backups and raises alerts, and nothing else; each action is logged
+  (`GET /api/ops/actions`). Turn on "Pause all work" on the project node of the
+  Configuration graph to stop new claims.
+- `hosted-ops modules|apply|show|budget|model|usage|serve` switches what Kodehub runs for a
+  customer (`--bundle core|core_and_testing|core_testing_and_build|everything`, or
+  `--modules core,testing,build_release,agents:<role>+<role>`), sets the budget cap and the
+  model per role, and reports usage per module.
+- A release downloads as one archive (the Download button on its node, or
+  `GET /api/releases/<label>/download`). To deploy to your own server instead of this
+  cluster, point a deployer at it (`PUT /api/deployers/<environment>-<target>` with
+  `{"kind": "customer_target", "address": "https://…"}`) and store a credential of kind
+  `deploy_key` for it on the project; without the credential nothing is sent.
+
 Build spec step S8 (the Git sync, run by the CLI; the hub never runs `git`):
 `kodehub-server/tests/s8_git_sync.rs`, `s9_git.rs`; `app/e2e/git_sync.spec.ts`. The CLI:
 `kodehub sync plan|push|pull|run [--watch] [--remote <repository>] [--branch <name>]` and

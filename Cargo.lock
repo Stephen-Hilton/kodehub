@@ -1170,6 +1170,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "kodehub-hosted-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "clap",
+ "kodehub-agents",
+ "kodehub-core",
+ "kodehub-runner",
+ "kodehub-server",
+ "kodehub-storage",
+ "kodehub-store",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "kodehub-hosted-ops"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "kodehub-core",
+ "kodehub-runner",
+ "kodehub-server",
+ "kodehub-storage",
+ "kodehub-store",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "kodehub-render"
 version = "0.1.0"
 dependencies = [
@@ -1243,6 +1285,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.26.2",
@@ -1292,6 +1335,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1306,7 +1350,6 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
- "kodehub-agents",
  "kodehub-core",
  "kodehub-runner",
  "kodehub-storage",

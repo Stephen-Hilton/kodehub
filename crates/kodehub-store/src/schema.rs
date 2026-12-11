@@ -101,6 +101,9 @@ pub fn global_document_collections() -> Vec<&'static str> {
         // lease records of agents the CLI wraps (build spec H-8, H-10)
         crate::workflow::AGENT_SESSIONS,
         crate::workflow::LOCKS,
+        // tasks in transit to Kodehub's own agents (build spec F-2)
+        crate::agent_tasks::AGENT_TASKS,
+        crate::ops::OPS_ACTIONS,
     ];
     v.extend(crate::identity::IDENTITY_DOCS);
     v

@@ -391,6 +391,22 @@ export const api = {
   hubs: () => call<Json>("GET", "/api/hubs"),
   // releases are project-level snapshots; deployments carry them into environments (D-059, D-060)
   releases: () => call<Release[]>("GET", "/api/releases"),
+  /** Whether new work is being claimed, for the installation and this project (O-12). */
+  opsStatus: () => call<Json>("GET", `/api/ops/status${session.project() ? `?project=${encodeURIComponent(session.project()!)}` : ""}`),
+  /** What the download of a release holds: file name, size, manifest (F-6). */
+  releaseContents: (id: string) => call<Json>("GET", `/api/releases/${localKey(id)}/contents`),
+  /** The release as one archive: the release, the project as files, its built artifacts. */
+  downloadRelease: async (id: string): Promise<{ name: string; blob: Blob }> => {
+    const headers: Record<string, string> = {};
+    const token = session.token();
+    if (token) headers["authorization"] = `Bearer ${token}`;
+    const project = session.project();
+    if (project) headers["x-kodehub-project"] = project;
+    const res = await fetch(`${apiBase()}/api/releases/${localKey(id)}/download`, { headers });
+    if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
+    const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "release.tar";
+    return { name, blob: await res.blob() };
+  },
   /** One release with whether it is the candidate release and whether everything passed. */
   release: (id: string) => call<Release>("GET", `/api/releases/${releaseKey(id)}`),
   /** Numbers left out are filled by the server from the previous release (patch plus one). */

@@ -291,14 +291,17 @@ impl Store {
     /// another three intervals. A lease that already ended is not brought back.
     pub async fn session_heartbeat(&self, session: &str, pid: Option<i64>) -> Result<Value> {
         let s = self.agent_session(session).await?;
-        let now = now_iso();
+        // one reading of the clock: the lease is exactly three intervals after this beat
+        let at = chrono::Utc::now();
+        let now = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         if s["state"] != "active" || s["lease_expires"].as_str().unwrap_or("") < now.as_str() {
             return Err(StoreError::Conflict(format!(
                 "agent session {session}: the lease has expired"
             )));
         }
         let beat = s["heartbeat_secs"].as_i64().unwrap_or(30).max(1);
-        let lease = until(beat * MISSED_HEARTBEATS);
+        let lease = (at + chrono::Duration::seconds(beat * MISSED_HEARTBEATS))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let sid = format!("{AGENT_SESSIONS}/{session}");
         self.g_aql(
             "FOR w IN @@w FILTER w.owner == @o AND w.state == 'claimed' AND w.lease_expires > @now
@@ -538,7 +541,7 @@ impl Store {
         agent_type: Option<&str>,
     ) -> Result<Option<Value>> {
         let types: Vec<String> = agent_type.map(|t| vec![t.to_string()]).unwrap_or_default();
-        if self.project_at_budget(project).await.unwrap_or(false) {
+        if self.claims_stopped(project).await?.is_some() {
             return Ok(None);
         }
         Ok(self
@@ -565,10 +568,8 @@ impl Store {
         let s = self.agent_session(key_of(session)).await?;
         let lease = s["heartbeat_secs"].as_i64().unwrap_or(30).max(1) * MISSED_HEARTBEATS;
         let types: Vec<String> = agent_type.map(|t| vec![t.to_string()]).unwrap_or_default();
-        if self.project_at_budget(project).await.unwrap_or(false) {
-            return Err(StoreError::Conflict(
-                "the project is at its budget: no new work is claimed".into(),
-            ));
+        if let Some(why) = self.claims_stopped(project).await? {
+            return Err(StoreError::Conflict(why));
         }
         let candidates = self.claimable(&types, 200).await?;
         for w in candidates

@@ -12,7 +12,17 @@
 //! accepts a call only with the secret the two share (`auth::GATEWAY_SECRET`) and takes the
 //! caller's identity from the gateway's verdict (`auth::GATEWAY_AUTH`), so authentication stays
 //! inside the gateway. WebSockets (`/api/events`, the terminal) are passed through after the
-//! same check. Forwarding to a hosted core instead of local services is build step S9.
+//! same check.
+//!
+//! **Forward mode** (O-5, a customer's own ephemeral cluster with a hosted core): the gateway is
+//! given the address of the hosted core instead of local services, and passes every API and MCP
+//! call on to it, credential and all. The core's own gateway authenticates and authorizes the
+//! call, so authentication stays inside a gateway, and the core stays the single owner of the
+//! graph, the queue, the locks and the claims. A forwarding gateway opens no database and keeps
+//! no state, so there is nothing it could commit by itself: a write has succeeded only when
+//! the core's answer came back. A write the core did not answer is reported as an error and is
+//! never sent a second time (the caller reads the state again and decides). Reads are tried
+//! twice.
 
 use std::sync::Arc;
 
@@ -31,10 +41,13 @@ const MAX_BODY: usize = 512 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Gateway {
-    /// Sessions, tokens and permissions are read here; nothing else is.
-    pub store: Store,
-    /// Base URL of `core-orchestrator`.
+    /// Sessions, tokens and permissions are read here; nothing else is. A forwarding gateway
+    /// has none: the hosted core's gateway does the check.
+    pub store: Option<Store>,
+    /// Base URL of `core-orchestrator` (empty in forward mode).
     pub orchestrator: String,
+    /// Forward mode: base URL of the hosted core (its gateway).
+    pub core: Option<String>,
     /// Base URL of `core-web`; without one, only the API and MCP are served.
     pub web: Option<String>,
     /// The secret shared with the orchestrator.
@@ -47,19 +60,63 @@ pub struct Gateway {
 impl Gateway {
     pub fn new(store: Store, orchestrator: &str, web: Option<&str>, secret: &str) -> Self {
         Gateway {
-            store,
+            store: Some(store),
             orchestrator: orchestrator.trim_end_matches('/').to_string(),
+            core: None,
             web: web.map(|w| w.trim_end_matches('/').to_string()),
             secret: Arc::new(secret.to_string()),
             origins: Arc::new(crate::default_origins()),
-            // redirects belong to the caller; an upgrade needs HTTP/1.1
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .http1_only()
-                .build()
-                .expect("http client"),
+            http: client(),
         }
     }
+
+    /// A gateway in forward mode (O-5): everything goes to the hosted core at `core`. It has
+    /// no database and shares no secret with an orchestrator. `web`: a `core-web` in this
+    /// cluster; without one the web application is the core's too.
+    pub fn forwarding(core: &str, web: Option<&str>) -> Self {
+        Gateway {
+            store: None,
+            orchestrator: String::new(),
+            core: Some(core.trim_end_matches('/').to_string()),
+            web: web.map(|w| w.trim_end_matches('/').to_string()),
+            secret: Arc::new(String::new()),
+            origins: Arc::new(crate::default_origins()),
+            http: client(),
+        }
+    }
+}
+
+fn client() -> reqwest::Client {
+    // redirects belong to the caller; an upgrade needs HTTP/1.1
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .http1_only()
+        .build()
+        .expect("http client")
+}
+
+/// What a call is passed on to.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Upstream {
+    Orchestrator,
+    Web,
+    /// The hosted core (forward mode).
+    Core,
+}
+
+impl Upstream {
+    fn name(self) -> &'static str {
+        match self {
+            Upstream::Orchestrator => "core-orchestrator",
+            Upstream::Web => "core-web",
+            Upstream::Core => "the hosted core",
+        }
+    }
+}
+
+/// True for a call that changes nothing, which may be sent again when it was not answered.
+pub fn safe_to_repeat(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
 /// Where a path is served.
@@ -117,6 +174,25 @@ fn bad_gateway(what: &str, e: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
+/// The hosted core did not answer a forwarded call. Nothing is committed by a forwarding
+/// gateway, and a write is not sent again.
+fn core_unreachable(write: bool, e: impl std::fmt::Display) -> Response {
+    let what = if write {
+        "the hosted core did not confirm this change, so it is not reported as made; this \
+         gateway stores nothing and has not sent it again. Read the state before trying again"
+    } else {
+        "the hosted core is not reachable"
+    };
+    (
+        StatusCode::BAD_GATEWAY,
+        axum::Json(
+            json!({"error": format!("{what}: {e}"), "kind": "core_unreachable",
+                          "confirmed": false}),
+        ),
+    )
+        .into_response()
+}
+
 async fn handle(State(g): State<Gateway>, mut req: Request) -> Response {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
@@ -145,11 +221,20 @@ async fn handle(State(g): State<Gateway>, mut req: Request) -> Response {
         req.headers_mut().remove(*h);
     }
     if route(&path) == Route::Web {
-        return match &g.web {
-            Some(web) => forward(&g, web, req, None).await,
-            None => StatusCode::NOT_FOUND.into_response(),
+        return match (&g.web, &g.core) {
+            (Some(web), _) => forward(&g, Upstream::Web, &web.clone(), req, None).await,
+            // no web application in this cluster: the hosted core serves its own
+            (None, Some(core)) => forward(&g, Upstream::Core, &core.clone(), req, None).await,
+            (None, None) => StatusCode::NOT_FOUND.into_response(),
         };
     }
+    // forward mode: the hosted core's gateway checks the caller; this one keeps no accounts
+    let Some(store) = g.store.clone() else {
+        let Some(core) = g.core.clone() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        return forward(&g, Upstream::Core, &core, req, None).await;
+    };
     // a CORS preflight carries no credential; the orchestrator's CORS layer answers it
     let preflight = method == Method::OPTIONS
         && req
@@ -165,34 +250,38 @@ async fn handle(State(g): State<Gateway>, mut req: Request) -> Response {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(|t| t.trim().to_string());
-        let ok = match token {
-            Some(t) => auth::authenticate(&g.store, &t).await.is_some(),
-            None => false,
+        let who = match token {
+            Some(t) => auth::authenticate_mcp(&store, &t).await,
+            None => Err(StatusCode::UNAUTHORIZED),
         };
-        if !ok {
-            return crate::routes::oauth::mcp_unauthorized(req.headers());
+        match who {
+            Ok(_) => {}
+            Err(StatusCode::FORBIDDEN) => return auth::mcp_forbidden(),
+            Err(_) => return crate::routes::oauth::mcp_unauthorized(req.headers()),
         }
     } else if !preflight {
-        match auth::check(&g.store, &method, &path, req.uri().query(), req.headers()).await {
+        match auth::check(&store, &method, &path, req.uri().query(), req.headers()).await {
             Gate::Public => {}
             Gate::Refused(r) => return *r,
             Gate::Allowed(v) => verdict = Some(v.encode()),
         }
     }
     let orchestrator = g.orchestrator.clone();
-    forward(&g, &orchestrator, req, verdict).await
+    forward(&g, Upstream::Orchestrator, &orchestrator, req, verdict).await
 }
 
 /// Send the request to `base` and return its response, passing a protocol upgrade (a
 /// WebSocket) through as a byte stream. `verdict` is set for calls to the orchestrator that the
 /// gateway has authenticated.
-async fn forward(g: &Gateway, base: &str, mut req: Request, verdict: Option<String>) -> Response {
-    let to_orchestrator = base == g.orchestrator;
-    let what = if to_orchestrator {
-        "core-orchestrator"
-    } else {
-        "core-web"
-    };
+async fn forward(
+    g: &Gateway,
+    to: Upstream,
+    base: &str,
+    mut req: Request,
+    verdict: Option<String>,
+) -> Response {
+    let to_orchestrator = to == Upstream::Orchestrator;
+    let what = to.name();
     let pq = req
         .uri()
         .path_and_query()
@@ -226,15 +315,25 @@ async fn forward(g: &Gateway, base: &str, mut req: Request, verdict: Option<Stri
         Ok(b) => b,
         Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response(),
     };
-    let sent = g
-        .http
-        .request(parts.method, format!("{base}{pq}"))
-        .headers(headers)
-        .body(body)
-        .send()
-        .await;
+    let send = || {
+        g.http
+            .request(parts.method.clone(), format!("{base}{pq}"))
+            .headers(headers.clone())
+            .body(body.clone())
+            .send()
+    };
+    let mut sent = send().await;
+    // a read the hosted core did not answer is asked once more; a write never is (O-5: the
+    // core alone commits, and a change must not be made twice)
+    let repeatable = to == Upstream::Core && safe_to_repeat(&parts.method) && !upgrade;
+    if sent.is_err() && repeatable {
+        sent = send().await;
+    }
     let upstream = match sent {
         Ok(r) => r,
+        Err(e) if to == Upstream::Core => {
+            return core_unreachable(!safe_to_repeat(&parts.method), e)
+        }
         Err(e) => return bad_gateway(what, e),
     };
     let status = upstream.status();

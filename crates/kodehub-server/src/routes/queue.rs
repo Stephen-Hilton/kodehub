@@ -230,6 +230,14 @@ pub async fn spend(
     Ok(Json(s.store.project_spend(&p.id).await?))
 }
 
+/// What the project used, by module (build spec A6, F-5).
+pub async fn metering(
+    State(s): State<AppState>,
+    Extension(p): Extension<ProjectCtx>,
+) -> ApiResult<Value> {
+    Ok(Json(s.store.metering(&p.id).await?))
+}
+
 // ---------------------------------------------------------------------- approvals & notifications
 
 #[derive(Deserialize, Default)]

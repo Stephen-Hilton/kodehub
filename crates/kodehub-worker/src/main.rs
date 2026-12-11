@@ -1,4 +1,4 @@
-//! `kodehub-worker <build|test> --input <key> --output <key>`: one
+//! `kodehub-worker <build|test|deploy|transcribe> --input <key> --output <key>`: one
 //! deterministic container job; or `kodehub-worker serve`: the long-running worker that takes
 //! build and test work from the hub through the API and starts those jobs (build spec O-4).
 
@@ -51,9 +51,14 @@ async fn main() -> anyhow::Result<()> {
             let input = kodehub_worker::read_json(&s, &a.input).await?;
             kodehub_worker::test(&s, &runner, &input).await
         }
-        "agent" => {
+        // Kodehub's own agents are not a worker role: they run as `hosted-agent`, a client
+        // of the hub's API with no storage access (build spec F-2)
+        "agent" => Err(anyhow::anyhow!(
+            "agents run as `hosted-agent --role <role> --task <id>`, not as a worker job"
+        )),
+        "deploy" => {
             let input: serde_json::Value = kodehub_worker::read_json(&s, &a.input).await?;
-            kodehub_worker::agent(&runner, &input).await
+            kodehub_worker::deploy(&s, &input).await
         }
         "transcribe" => {
             let input: serde_json::Value = kodehub_worker::read_json(&s, &a.input).await?;

@@ -428,7 +428,7 @@ function AgentBody({ a, catalogue, editable, cap, onCap, onSaved }: {
         <div className="setting-row" data-testid="agent-cap">
           <div className="setting-label">At most this many at once <Help testid="help-agent-cap">
             <span className="help-p">How many agents of this type may work on this project at the same time. Work beyond the cap waits in the queue. Default: {a.name === "coding" ? 3 : a.name === "test_author" || a.name === "review" || a.name === "planning" ? 2 : 1}.</span>
-            <span className="help-p">Raise it to finish more work in parallel (more spend at once, more merge negotiation); lower it to slow spending. 0 stops this type. The sysadmin agent may tune caps; a person's hard limit always wins.</span>
+            <span className="help-p">Raise it to finish more work in parallel (more spend at once, more merge negotiation); lower it to slow spending. 0 stops this type. Near a budget the orchestration agent lowers caps and puts them back when there is room; a person's hard limit always wins.</span>
             <span className="help-p">A type with no cap set runs one at a time. Remove cap takes the cap off this type again.</span>
           </Help></div>
           <div className="row">
@@ -1082,6 +1082,16 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: R
         <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`verify-${live.label}`} title="Recompute the root hash from everything in the release and compare"
           onClick={() => act("verify", async () => { const r = await api.verifyRelease(live._id); toast(r.ok ? "success" : "error", r.ok ? `Root hash of ${live.label} verified (${r.versions} versions)` : `Root hash of ${live.label} does not match its content`); })}>Verify</button>
         {cur && cur._id !== live._id && <button className="btn sm ghost-btn" onClick={async () => setDiff(await api.diff(live._id, cur._id))}>Diff with {cur.label}</button>}
+        <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`download-${live.label}`} title="Everything of this release in one archive: the release, the project as files, and its built artifacts"
+          onClick={() => act("download", async () => {
+            const { name, blob } = await api.downloadRelease(live._id);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url; a.download = name;
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10_000);
+            toast("success", `Downloaded ${name}`);
+          })}>Download</button>
       </div>
     </>
   );

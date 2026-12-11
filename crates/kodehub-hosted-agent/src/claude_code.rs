@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::{extract_json, AgentBackend, AgentError, AgentOutput, AgentTask, Result};
+use kodehub_agents::{extract_json, AgentBackend, AgentError, AgentOutput, AgentTask, Result};
 
 pub struct ClaudeCodeBackend {
     /// `scripts/claude-as.sh` (written to $KODEHUB_HOME/bin at startup).
@@ -25,7 +25,7 @@ pub struct ClaudeCodeBackend {
     pub oauth_token: Option<String>,
 }
 
-pub const WRAPPER_SCRIPT: &str = include_str!("../../../../scripts/claude-as.sh");
+pub const WRAPPER_SCRIPT: &str = include_str!("../../../scripts/claude-as.sh");
 
 /// Write the wrapper into `$KODEHUB_HOME/bin/claude-as.sh` and return its path.
 pub fn install_wrapper(home: &std::path::Path) -> std::io::Result<PathBuf> {

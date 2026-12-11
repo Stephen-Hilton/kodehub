@@ -355,8 +355,10 @@ pub async fn mcp(
     else {
         return unauthorized();
     };
-    if crate::auth::authenticate(&s.store, &token).await.is_none() {
-        return unauthorized();
+    match crate::auth::authenticate_mcp(&s.store, &token).await {
+        Ok(_) => {}
+        Err(axum::http::StatusCode::FORBIDDEN) => return crate::auth::mcp_forbidden(),
+        Err(_) => return unauthorized(),
     }
     let msg: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,

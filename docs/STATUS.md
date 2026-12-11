@@ -55,6 +55,24 @@ tests in `kodehub-server/tests/s5_gateway.rs`, `s5_object_store.rs`,
 `app/e2e/object-store.spec.ts`, and the server's whole integration suite once more through the
 gateway with `make test-gateway`).
 
+**Build spec step S9 (the hosted service layer, A5 and A6)** is built, as settings on the same
+software: `core-gateway --forward <core>` sends every API and MCP call to a hosted core and
+reports a write only when the core confirmed it; the hub calls no model (every model call is
+made by `hosted-agent`, one image run with a role, a client of the API with no database or
+storage access; `scripts/check-no-llm.sh` keeps it so); the orchestration agent is rules in
+`core-orchestrator` with exactly six logged actions and a token that reads operational
+metadata only, and the setting "Pause all work" stops and resumes claiming; `hosted-ops`
+switches the modules (Core, Testing, Build and release, Agents by role, Everything, four
+bundles) and refuses anything else, usage is metered per module, and at the budget cap new
+claims stop while running work finishes; a release downloads as one archive, and deploying
+to a customer's own target happens only with their stored credential (D-122 to D-128; tests
+in `kodehub-server/tests/s9_forward.rs`, `s9_orchestration_agent.rs`, `s9_delivery.rs`,
+`kodehub-hosted-ops/tests/s9_modules.rs`, `kodehub-hosted-agent/tests/s9_hosted_agent.rs`,
+`app/e2e/s9_hosted.spec.ts`). Not built, on purpose: the outage reservoir (O-10), pricing
+(F-4), licensing limits, the marketplace (F-9), Kodehub's own backup of a hosted core
+(H-27); see D-128. The v0.1 `sysadmin` agent type is replaced by the orchestration agent's
+rules (D-125).
+
 **Build spec step S8 (bidirectional Git sync, A4.2 to A4.4)** is built: the Kodehub CLI keeps
 a Git repository in step with a project in both directions (`kodehub sync plan|push|pull|run`),
 and the hub never runs `git` (the server-side import and export jobs are removed; the one-time
@@ -141,14 +159,15 @@ cluster); `s9_git` covers import, export round trip and restore.
 | S9 Git import (import agent mapping) and export, graph backups | ✅ | `kodehub-server/tests/s9_git.rs` |
 | S10 UI: screens, in-node badges and overlays | ✅ | `app/e2e/demo.spec.ts`, `app/e2e/v01.spec.ts` |
 | S11 Speech transcription, remote MCP over OAuth 2.1 | ✅ | `kodehub-server/tests/s11_oauth_mcp.rs`, in-cluster smoke |
-| §11.4–11.5 Sysadmin timer, test budget → cadence | ✅ | `kodehub-server/tests/s11_sysadmin_budget.rs` |
+| §11.4–11.5 Cluster care (rules of the orchestration agent since build spec S9, D-125), test budget → cadence | ✅ | `kodehub-server/tests/s11_sysadmin_budget.rs` |
 
 ## Not done / known limits
 
 - Live agents in the cluster need a stored credential (an API key, or a personal subscription
   token on a user-owned project). CI-style runs use the recorded backend.
-- The sysadmin check reads this machine's CPUs and load (`/proc/loadavg`), not per-node
-  Kubernetes metrics, and cannot yet move work between machines.
+- The orchestration agent reads the health of the namespace's own containers and the hub's
+  queue, locks, budgets and backups. It reads no per-node CPU or memory metrics, adds no
+  cluster nodes, and cannot move work between machines (D-128).
 - Opaque (non-Rust/Python) imported code stays staged, not decomposed.
 - Hash-only referencing inside code bodies, multi-cluster deployment and IDE-grade editing remain
   out of scope.

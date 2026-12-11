@@ -137,13 +137,6 @@ pub async fn apply(ctx: &ApplyCtx<'_>, actions: &[Value]) -> Result<Value> {
                     );
                 }
             }
-            "set_caps" => {
-                let caps = a["agent_caps"].clone();
-                ctx.store
-                    .set_setting_system("app", "agent_caps", caps.clone(), &by)
-                    .await?;
-                push(&mut report, "applied", json!({"agent_caps": caps}));
-            }
             "external_blocker" => {
                 let msg = a["message"]
                     .as_str()
@@ -195,7 +188,6 @@ pub fn permission_for(action: &str) -> Option<&'static str> {
         "set_philosophy" => "set_philosophy",
         "write_tests" => "write_tests",
         "schedule" => "schedule_tests",
-        "set_caps" => "set_caps",
         "external_blocker" => "report_blockers",
         "use_case_verdict" => "check_use_cases",
         "import_mapping" => "map_imports",

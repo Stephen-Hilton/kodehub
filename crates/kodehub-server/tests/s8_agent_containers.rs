@@ -1,6 +1,7 @@
 //! S8 acceptance (agent containers): with `KODEHUB_AGENT_CONTAINERS=always` every agent task runs
-//! in its own container (here the local runtime: the same `kodehub-worker agent` entrypoint as a
-//! subprocess) and returns through storage; nothing of the task survives it.
+//! in its own container (here the local runtime: the same `hosted-agent` entrypoint as a
+//! subprocess). Since build step S9 the agent takes its task and hands its answer back through
+//! the hub's API (build spec F-2), not through storage; nothing of the task survives it.
 mod common;
 
 use common::*;
@@ -10,12 +11,13 @@ use serde_json::json;
 
 #[tokio::test]
 async fn agent_tasks_run_in_their_own_container() {
-    let t = TestServer::start_with("s8ctr", |st, _| {
+    let t = TestServer::start_with("s8ctr", |st, url| {
         st.dispatch = false;
-        kodehub_server::install_agents(st, "http://127.0.0.1:1", EngineOptions::default());
+        // the agent reaches the hub where every client does
+        kodehub_server::install_agents(st, url, EngineOptions::default());
     })
     .await;
-    // the container finds storage and the recording through its environment
+    // the hub finds the recording through its environment; the agent is handed its answer
     std::env::set_var("KODEHUB_AGENT_CONTAINERS", "always");
     std::env::set_var("KODEHUB_HOME", &t.state.runner.home);
     std::env::set_var(
@@ -23,8 +25,8 @@ async fn agent_tasks_run_in_their_own_container() {
         repo().join("crates/kodehub-agents/recordings/demo-locked-account.json"),
     );
     std::env::set_var(
-        "KODEHUB_WORKER_BIN",
-        repo().join("target/debug/kodehub-worker"),
+        "KODEHUB_AGENT_BIN",
+        repo().join("target/debug/hosted-agent"),
     );
     let pid = t.store.project_id().unwrap();
     t.uok(
@@ -65,14 +67,19 @@ async fn agent_tasks_run_in_their_own_container() {
         Some(8),
         "two container tasks took the recording's first two orchestrator answers"
     );
-    // the task input (which carried a token) is gone from storage
+    // nothing of a task is left once it is over: neither in the hub's task records (which
+    // held the prompt) nor in storage (which an agent no longer touches at all)
+    let left = t
+        .store
+        .db
+        .aql_raw("RETURN LENGTH(agent_tasks)", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(left[0], 0, "task records are removed");
     let objs = kodehub_storage::StorageClient::from_env_or_local(&t.state.runner.home)
         .list(kodehub_storage::BUCKET, &format!("projects/{pid}/jobs/"))
         .await
         .unwrap();
-    assert!(
-        objs.iter().all(|o| !o.key.ends_with("input.json")),
-        "{objs:?}"
-    );
+    assert!(objs.is_empty(), "{objs:?}");
     t.stop().await;
 }

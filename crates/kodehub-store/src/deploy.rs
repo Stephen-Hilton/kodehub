@@ -220,6 +220,67 @@ impl Store {
         Ok(out)
     }
 
+    /// Point a deployer at the cluster's own namespace (`k8s_namespace`, the default) or at
+    /// a target the customer names (`customer_target`, build spec F-7: an address the
+    /// release is delivered to). The credential for that target is stored apart, encrypted.
+    pub async fn set_deployer(
+        &self,
+        key: &str,
+        kind: &str,
+        address: Option<&str>,
+    ) -> Result<Value> {
+        let k = if key.contains('.') {
+            key.to_string()
+        } else {
+            self.db.pkey(key)?
+        };
+        let d = self.db.get("deployers", &k, None).await?;
+        let patch = match kind {
+            "k8s_namespace" => json!({"kind": kind, "address": null}),
+            "customer_target" => {
+                let a = address.unwrap_or("").trim();
+                let ok = a
+                    .strip_prefix("https://")
+                    .or_else(|| a.strip_prefix("http://"))
+                    .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+                    && !a.contains(char::is_whitespace)
+                    && !a.contains('@');
+                if !ok {
+                    return Err(StoreError::Invalid(
+                        "a customer target has an address: an http(s) URL the release is delivered to, with no credential in it".into(),
+                    ));
+                }
+                json!({"kind": kind, "address": a})
+            }
+            other => {
+                return Err(StoreError::Invalid(format!(
+                    "deployer kind `{other}` is not one of k8s_namespace, customer_target"
+                )))
+            }
+        };
+        self.db
+            .aql_raw(
+                "UPDATE @k WITH @p IN deployers OPTIONS {keepNull: false}",
+                json!({"k": d["_key"], "p": patch}),
+            )
+            .await?;
+        self.db.get("deployers", &k, None).await
+    }
+
+    /// The builds made from the versions of a release: its artifacts.
+    pub async fn release_builds(&self, release: &str) -> Result<Vec<Value>> {
+        let tree = self.tree(Some(release)).await?;
+        let versions: Vec<&String> = tree.version_of.values().collect();
+        self.aql(
+            "FOR e IN @@build_of FILTER e._to IN @versions
+               COLLECT b = e._from
+               LET d = DOCUMENT(b) FILTER d != null
+               SORT d.target, d.closure_hash RETURN d",
+            json!({"versions": versions}),
+        )
+        .await
+    }
+
     // ------------------------------------------------------------------ deployments
 
     /// Deploy targets a release needs: `default`, plus every target one of its

@@ -43,13 +43,14 @@ named after its image family and its role, and carries `kodehub/layer` and `kode
 
 | Image | Role (`kodehub/role`) | Built from |
 | --- | --- | --- |
-| `kodehub/core-worker:dev` | The base of every worker: Python and the `kodehub-worker` program, which is told its role when it starts (`build`, `test`, `import`, `export`, `transcribe`, `agent`, or `serve` for the `core-worker` service). | `core.Dockerfile`, target `core-worker` |
+| `kodehub/core-worker:dev` | The base of every worker: Python and the `kodehub-worker` program, which is told its role when it starts (`build`, `test`, `deploy`, `transcribe`, or `serve` for the `core-worker` service). | `core.Dockerfile`, target `core-worker` |
 | `kodehub/core-worker-build:dev` | `build`, `import`, `export`: the base plus the Rust and Python toolchains. | `core.Dockerfile`, target `core-worker-build` |
 | `kodehub/core-worker-rust:dev` | `test`, for the `rust` test type. | `core-worker-rust.Dockerfile` |
 | `kodehub/core-worker-python:dev` | `test`, for the `python` test type. | `core-worker-python.Dockerfile` |
 | `kodehub/core-worker-browser:dev` | `test`, for the `browser` test type (Playwright). Built on request: `scripts/k8s.sh images-browser`. | `core-worker-browser.Dockerfile` |
 | `kodehub/core-worker-transcribe:dev` | `transcribe`: speech to text. | `core-worker-transcribe.Dockerfile` |
-| `kodehub/hosted-agent:dev` | `agent`: one coding agent in its own container, when Kodehub runs the agents. | `hosted-agent.Dockerfile` |
+| `kodehub/hosted-agent:dev` | One agent in its own container, when Kodehub runs the agents: the `hosted-agent` program, started with its role (`hosted-agent --role <role> --task <id>`; label `kodehub/agent-role`). It is a client of the hub's API and is given no database or storage address. The only image that calls a model. | `hosted-agent.Dockerfile` (binaries from `core.Dockerfile`, target `hosted-bins`) |
+| `kodehub/hosted-ops:dev` | Not a job: the hosted layer's own service. It switches the modules a customer chose, sets the budget cap, and reports usage per module, through the hub's API. | `hosted-ops.Dockerfile` (binaries from `core.Dockerfile`, target `hosted-bins`) |
 
 Jobs are named `core-worker-<role>-…` and `hosted-agent-…`. A project can add its own test
 container images; those keep the names the project gives them.
@@ -68,17 +69,39 @@ deploy/
   images/
     core.Dockerfile                  one build, one target per core image
     core-worker-*.Dockerfile         the worker base plus what one role needs
-    hosted-agent.Dockerfile
+    hosted-agent.Dockerfile          the one image of Kodehub's agents
+    hosted-ops.Dockerfile            modules, metering, budgets
   k8s/
     core/                            the core layer: what Local applies
     hosted/                          the hosted layer, applied on top of core by Hosted only
   kind/cluster.yaml                  the local Kind cluster and its host ports
 ```
 
-`deploy/k8s/hosted/` holds one ConfigMap today, which lists the hosted modules that are on
-(none). The hosted workloads arrive with the Hosted offering (plan step S9). The cluster smoke
-test applies the directory with `--dry-run=server` to prove it is valid on top of the core,
-and checks that Local has deployed none of it.
+`deploy/k8s/hosted/` holds the hosted layer: the `hosted-modules` ConfigMap (which modules
+Kodehub runs for this customer: `modules` or `bundle`, and optionally `scope` and
+`budget_usd`) and the `hosted-ops` Deployment that keeps the hub in step with it. Local
+applies none of it. The cluster smoke test applies the directory with `--dry-run=server` to
+prove it is valid on top of the core, and checks that Local has deployed none of it.
+
+## The hosted service layer
+
+Hosted is the same software with other settings (build spec A5, A6).
+
+- **A customer's own cluster in front of a hosted core.** Start its gateway with
+  `core-gateway --forward https://<the core's gateway>` (or `KODEHUB_FORWARD_URL`) in place
+  of `--orchestrator`. It needs no database and no secret: the core's gateway authenticates
+  every call. When the core cannot be reached the caller gets 502 `core_unreachable`.
+- **The orchestration agent** runs inside `core-orchestrator`. It signs in with
+  `KODEHUB_ORCHESTRATION_TOKEN` (Secret key `orchestration-token`, given to the orchestrator
+  and the gateway), looks every `KODEHUB_OPS_SECS` seconds, and may list the namespace's
+  pods and delete one to restart it. Its token opens `/api/ops/` only.
+- **Modules.** Edit the `hosted-modules` ConfigMap, or run
+  `hosted-ops apply --scope <scope> --bundle <bundle>`. `hosted-ops` signs in as the
+  operator's account (Secret `hosted-ops`, keys `username` and `password`), an
+  administrator of the customer's core.
+- **Agents.** The hub starts one `hosted-agent` Job per agent step, for the roles the
+  customer handed over. The model credential is the customer's, stored encrypted and given
+  to that Job for its run.
 
 ## Where objects are kept
 

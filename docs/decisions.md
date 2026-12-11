@@ -4,6 +4,199 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-129 ArangoDB is told its memory limit; a heartbeat reads the clock once
+- **Context:** Two faults showed while the suite ran a third time (through a forwarding
+  gateway). (1) The cluster's ArangoDB has a 2 Gi container limit, but it sized its caches
+  from the machine's memory (12 GB detected, a 3 GB block cache). After some hours of test
+  databases it sat at the limit, the kernel spent its time reclaiming, every call slowed to
+  seconds, and tests with one-second heartbeats failed or stood still; earlier the same day
+  it had been killed for memory. (2) `session_heartbeat` read the clock twice, once for the
+  beat and once for the lease, so a lease was sometimes three intervals and one millisecond
+  (the existing assertion "a lease is three heartbeat intervals" failed once on it).
+- **Decision:** `deploy/k8s/core/10-arangodb.yaml` sets
+  `ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY` to the limit. `session_heartbeat` takes one
+  reading and derives both times from it. No test was changed.
+- **Consequence:** The database stays inside its limit (a 256 MB block cache). Test
+  databases left behind by a killed test run (`lt_*`) still take memory until they are
+  dropped; a passing run drops its own.
+
+---
+
+## D-128 What step S9 does not do
+- **Context:** Step S9 is the hosted service layer (A5, A6). The spec leaves some of it open
+  or for later, and some choices here are the smallest thing that meets the criteria.
+- **Decision:**
+  - **O-10 (the outage reservoir) is not built.** The spec says "to be built after version
+    one". A forwarding gateway that cannot reach the core answers every call with an error
+    (`core_unreachable`); it grants nothing and buffers nothing. Agents keep what they
+    already hold until their leases run out, which is the lease behaviour that was there.
+  - **Pricing (F-4) is not built.** Usage is metered per module (tokens, model calls,
+    compute seconds, runs). Compute has no price, so a budget counts the estimated token
+    cost only, as it did in v0.1. There is no entry price, no markup and no invoice.
+  - **Licensing limits (A9) are not built.** `hub_runs` is an ordinary layered setting: an
+    administrator of the scope can change it, and nothing checks it against what a customer
+    has bought. `hosted-ops` puts it back on its next pass when it serves that scope.
+  - **The marketplace (F-9) and Kodehub's own backup of a hosted core (H-27) are not
+    built.** Both are "later" in the spec. A hosted core is backed up like any hub (H-30).
+  - **Upgrades of the cluster are not an action.** O-2 names upgrades among what the
+    orchestration agent looks after; O-12's list of six actions does not hold one, and O-12
+    says "nothing else". The six are built.
+  - **Scaling sets limits, not node counts.** `scale_containers` sets how many of the
+    installation's own build, test and agent containers may run at one time. Adding or
+    removing cluster nodes (F-5: "probably on a public cloud") is outside a Kind cluster.
+  - **Deploy-to-target delivers the release archive** to an address with the customer's
+    credential as a bearer token. Other ways to deploy (SSH, a cloud's own tooling) are new
+    deployer kinds, not built.
+  - **A release's download holds the artifacts that are in object storage.** A build that
+    exists only in a build container's cache is listed in the manifest as not included.
+  - **The forward mode has one test of the whole server suite** (`make test-forward`), on one
+    machine: the two gateways and the hub are processes, not two clusters.
+- **Consequence:** The criteria of step S9 are met by code and tests; what is above is
+  stated in the README, the status page and the plan (section 5).
+
+---
+
+## D-127 Delivery: a release is one archive; a customer's target needs their credential
+- **Context:** F-6 and F-7: everything is handed back to download by default; deploying to
+  a target the customer names happens only with credentials the customer provides, under
+  the credential rules of `CLAUDE.md`.
+- **Decision:** `GET /api/releases/{key}/download` answers a tar archive: `release.json`,
+  `manifest.json`, the project as files under `source/` (the layout the Git sync writes),
+  and each built artifact of the release under `artifacts/`, named by target and
+  `closure_hash`. `/contents` gives the manifest without the bytes; the release node in the
+  web application has a Download button. A deployer has a kind: `k8s_namespace` (as before)
+  or `customer_target` with an `address` (an http or https URL with no credential in it),
+  set with `PUT /api/deployers/{key}` by a person who administers the project. A new
+  credential kind, `deploy_key`, is stored on the project for one deployer (provider
+  `deploy:<environment>-<target>`), encrypted like every credential. A deployment through a
+  `customer_target` deployer fails with a plain reason when there is no such credential.
+  With one, the hub writes the archive and a job input (archive, address, label; no
+  credential) to storage, starts one `deploy` job of the worker with the credential in its
+  environment (`KODEHUB_DEPLOY_CREDENTIAL`, a Kubernetes Secret for the length of the job),
+  and removes the job's files afterwards. The job sends the archive to the address with the
+  credential as a bearer token, and writes neither the credential nor the address's reply
+  body anywhere.
+- **Consequence:** The credential exists in plain text only in the hub's memory while it
+  starts the job and in the deploy container while it runs. A test reads every collection
+  and the job's output for it and finds only the ciphertext.
+
+---
+
+## D-126 Modules are one setting of the hub; `hosted-ops` switches it through the API
+- **Context:** F-1 (a fixed menu of modules and bundles), F-2 (a module moves work, not
+  rules), F-5 (metering and a budget cap), A7 (module switching is hosted code).
+- **Decision:** The hub has one neutral layered setting, `hub_runs`: `{testing,
+  build_release, agent_roles}`, default everything, so Local is unchanged. The hub's own
+  claim paths read it: its dispatcher takes agent work only for the roles listed, its
+  worker takes test runs only when `testing` is on, builds only when `build_release` is on.
+  Work the installation does not run stays in the same queue for the customer's own agents
+  and workers. The hub refuses a value that is not made of those parts. The menu itself is
+  hosted code: the crate `kodehub-hosted-ops` (binary and image `hosted-ops`) knows the five
+  modules, the eight roles and the four bundles (`core`, `core_and_testing`,
+  `core_testing_and_build`, `everything`), refuses anything else before it calls the hub,
+  and writes `hub_runs` and `budget_usd` through the public settings API, signed in as the
+  operator's account. The Testing module brings the test agents with it (`test_author`,
+  `security`). `hosted-ops serve` keeps the hub in step with the `hosted-modules` ConfigMap.
+  The security role is a new built-in agent type (`security`) that sweeps and queues
+  fixes; it changes no code. Metering: every `usage` record carries its `module`
+  (`testing`, `build_release`, `agents`, `core`); work claimed by the installation itself is
+  marked `hub_run` and its time from claim to end is recorded as compute seconds.
+  `GET /api/usage` reports by module and by role. The cap is `budget_usd` as in v0.1: at the
+  cap every claim path stops for the project and claimed work finishes.
+- **Consequence:** A new module or bundle is a change to one list in `kodehub-hosted-ops`
+  and a decision here. The model for a role is the `model` of its agent type
+  (`hosted-ops model`), else the `agent_model` setting when someone set it.
+
+---
+
+## D-125 The orchestration agent: six actions, rules, its own token; the sysadmin agent is gone
+- **Context:** O-2 and O-12: the orchestration agent is deterministic rules with exactly six
+  actions, sees operational metadata only, and this is enforced by access control. v0.1 had
+  a `sysadmin` agent type: a timer queued a model-driven agent that set the agent caps.
+- **Decision:** The orchestration agent is `kodehub_server::ops::OrchestrationAgent`, a loop
+  in `core-orchestrator` (every `KODEHUB_OPS_SECS` seconds, default 15, 0 turns it off). It
+  is a client of the hub's API with its own token (`KODEHUB_ORCHESTRATION_TOKEN`, shared by
+  the hub and its gateway; a hub without a gateway makes one up at start). `auth::check`
+  lets that token reach `/api/ops/` and refuses it with 403 on every other route and on MCP.
+  It reads `GET /api/ops/metrics` (container health, queue depth by state and type, lock and
+  lease counts, the error rate, budgets as numbers, backup ages, what the settings ask for,
+  what is in effect, its own recent actions), decides with the pure function `decide`, and
+  acts with `POST /api/ops/actions`, which accepts `scale_containers`, `adjust_caps`,
+  `restart_container`, `set_claiming`, `trigger_backup` and `raise_alert` and nothing else.
+  Each action, done or failed, is a document in `ops_actions` and a line in the audit log.
+  People never call the actions; they change a setting. `pause_all_work` (app, owner or
+  project) pauses and resumes claiming; `ephemeral_containers` (app) limits containers by
+  type. The other rules: at 80% of a budget the project's agent caps go to one of each (a
+  system row, never above the human hard limit), and back when there is room; an unhealthy
+  service container is restarted at most every ten minutes, and after three restarts in a
+  day people are told instead; a backup twice overdue is queued; a budget reached, or a
+  fifth of the hub's calls failing, raises an alert once. The `sysadmin` agent type, its
+  prompt and the agent action `set_caps` are removed; `KODEHUB_SYSADMIN_SECS` is no longer
+  read. What is in effect is `meta/ops`, read by every claim path.
+- **Consequence:** Cluster care calls no model. A cap a person set stays as set: nothing
+  second-guesses it. The spec's section 11.4 behaviour ("form a hypothesis, apply it") is
+  replaced by the rules above; a decision model can be put behind `decide` later (O-2).
+
+---
+
+## D-124 The hub calls no model: every model call is made by `hosted-agent`, a client of the API
+- **Context:** A2 and O-3: the hub itself runs no generative LLM. F-2: Kodehub's agents are
+  first-party clients with no private access. Until this step the orchestrator process
+  held the Messages API client and started the `claude` CLI itself, and an agent container
+  was the worker program reading its task from object storage.
+- **Decision:** The two model backends moved out of `kodehub-agents` into a new hosted
+  crate, `kodehub-hosted-agent` (binary and image `hosted-agent`), marked `llm = true` in
+  its manifest. `scripts/check-no-llm.sh` (in `make check`) fails when a core crate depends
+  on a crate marked `llm`, directly or through others, when such a crate is put in the core
+  layer, or when the source of a core crate names a model provider's endpoint. The engine
+  stays in the orchestrator as the deterministic driver of the workflow. For each step it
+  writes the task to `agent_tasks`, issues the short-lived read-only token it always
+  issued, and starts `hosted-agent --role <role> --task <id>` (a subprocess with a cleared
+  environment on a laptop, a Job in the cluster). The agent takes the task with
+  `GET /api/agent-tasks/{id}`, calls the model with the credential it was handed for that
+  run, and answers with `POST /api/agent-tasks/{id}/result`. Only the task's own token
+  opens a task; everyone else gets "not found". The agent has no database or storage
+  address and refuses to start when it finds one in its environment. The role is the agent
+  type, so one image serves every role. The `recorded` backend calls no model; outside a
+  cluster it still replays in the hub's process, and in a container the hub hands the agent
+  its recorded answer. The worker's `agent` role is removed.
+- **Consequence:** The model credential and the model traffic are in the agent's process,
+  never in the hub's. The kickoff chain, cadence and escalation are unchanged (the existing
+  agent tests pass unedited except for where the agent program is found). The transcript
+  is still kept on the work item's proposal by the engine.
+
+---
+
+## D-123 One core for several people and agents is the hub as built
+- **Context:** O-1 and O-9: one core per customer, several people and agents under roles,
+  every action audited.
+- **Decision:** Nothing new is built for this; a test proves it through a forwarding
+  gateway (`one_core_serves_several_people_and_agents_under_their_roles_and_audits_each_action`):
+  two people with different roles and their agents work on one project in one core, each is
+  held to their role, and each write is in the audit log under its own identity.
+- **Consequence:** A hosted core is a hub with more than one person in it.
+
+---
+
+## D-122 The gateway's forward mode: a proxy with no state of its own
+- **Context:** O-5: in a hosted customer's own cluster the gateway forwards to the hosted
+  core, returns the same results, and reports a write only after the core confirms it. The
+  core is the single owner of locks, claims, the queue and the graph.
+- **Decision:** `core-gateway --forward <core>` (or `KODEHUB_FORWARD_URL`) opens no
+  database and holds no secret. It sends every API and MCP call, with the caller's own
+  credential and Host header, to the core's gateway, which authenticates and authorizes it;
+  the web application is still served locally. It never answers for the core: when the
+  core cannot be reached, or the connection ends before the core's answer arrives, the
+  caller gets 502 `core_unreachable` with `confirmed: false`. A read is tried once more; a
+  write never is, because the gateway cannot know whether the core applied it, and the
+  error tells the caller to read before trying again. It buffers nothing ("may buffer" in
+  the spec is not used). Exactly one of `--orchestrator` (Local) and `--forward` is given.
+- **Consequence:** Locks and claims exist only in the core. The whole server suite runs a
+  third time through a forwarding gateway (`make test-forward`). A write whose confirmation
+  was lost on the way back may have been applied; the caller is told it is unconfirmed.
+
+---
+
 ## D-121 One rule for taking the credential out of a repository address
 - **Context:** The hub's `redact_url` cut a repository address at its first `@`. A password
   that itself contains an `@` (`https://user:p@ss@host/repo.git`) left its tail in the stored

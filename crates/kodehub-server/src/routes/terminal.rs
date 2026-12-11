@@ -16,11 +16,7 @@ use crate::AppState;
 
 /// The command that registers Kodehub's MCP server with Claude Code.
 pub async fn mcp_command(State(s): State<AppState>) -> ApiResult<Value> {
-    let bin = s
-        .engine
-        .as_ref()
-        .map(|e| e.kodehub_bin.clone())
-        .unwrap_or_else(|| "kodehub".into());
+    let bin = crate::kodehub_cli_bin();
     let url = s
         .engine
         .as_ref()

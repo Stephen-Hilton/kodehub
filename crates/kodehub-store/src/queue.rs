@@ -31,7 +31,7 @@ pub const AGENT_TYPES: &[&str] = &[
     "architect",
     "import",
     "design",
-    "sysadmin",
+    "security",
     "documentation",
 ];
 /// Work done by deterministic containers, not agents (no cap, no LLM).
@@ -301,16 +301,56 @@ impl Store {
     ) -> Result<Option<Value>> {
         let mut claims = self.active_claims().await?;
         let mut cap_cache: BTreeMap<String, Value> = BTreeMap::new();
+        // what the orchestration agent has in effect (pause, container limits), and what
+        // this installation runs for each project (build spec O-12, F-1)
+        let ops = self.ops_state().await?;
         let mut stopped: BTreeMap<String, bool> = BTreeMap::new();
+        let mut runs: BTreeMap<String, crate::ops::HubRuns> = BTreeMap::new();
         for w in self.claimable(agent_types, 50).await? {
             let project = w["project"].as_str().unwrap_or_default().to_string();
             let t = w["agent_type"].as_str().unwrap_or_default().to_string();
+            // an expired lease of the same type is being re-claimed: it does not add a slot
+            let reclaim = w["state"] == "claimed";
             if !stopped.contains_key(&project) {
-                let at_budget = self.project_at_budget(&project).await.unwrap_or(false);
-                stopped.insert(project.clone(), at_budget);
+                let stop = self
+                    .claims_stopped(&project)
+                    .await
+                    .unwrap_or(None)
+                    .is_some();
+                stopped.insert(project.clone(), stop);
             }
             if stopped[&project] {
                 continue;
+            }
+            if !runs.contains_key(&project) {
+                let r = self
+                    .hub_runs(&project)
+                    .await
+                    .unwrap_or_else(|_| crate::ops::HubRuns::everything());
+                runs.insert(project.clone(), r);
+            }
+            let r = &runs[&project];
+            let ours = match t.as_str() {
+                "test_run" => r.testing,
+                "build" => r.build_release,
+                "backup" => true,
+                agent => r.runs_agent(agent),
+            };
+            if !ours {
+                // left for the project's own workers and agents, through the API
+                continue;
+            }
+            if let Some(kind) = crate::ops::container_kind_of(&t) {
+                if let Some(limit) = Self::container_limit(&ops, kind) {
+                    let running: u64 = claims
+                        .iter()
+                        .filter(|((_, ty), _)| crate::ops::container_kind_of(ty) == Some(kind))
+                        .map(|(_, n)| *n)
+                        .sum();
+                    if !reclaim && running >= limit {
+                        continue;
+                    }
+                }
             }
             if AGENT_TYPES.contains(&t.as_str()) || t.starts_with("custom:") {
                 if !cap_cache.contains_key(&project) {
@@ -330,8 +370,6 @@ impl Store {
                     .get(&(project.clone(), t.clone()))
                     .copied()
                     .unwrap_or(0);
-                // an expired lease of the same type is being re-claimed: it does not add a slot
-                let reclaim = w["state"] == "claimed";
                 if !reclaim && used >= cap {
                     continue;
                 }
@@ -348,6 +386,12 @@ impl Store {
             }
             if let Some(claimed) = self.try_claim(&w, owner, lease_secs).await? {
                 *claims.entry((project, t)).or_default() += 1;
+                // run by this installation itself: its compute is metered (F-5)
+                let mut claimed = claimed;
+                let key = claimed["_key"].as_str().unwrap_or_default().to_string();
+                self.g_patch(WORK_ITEMS, &key, &json!({"hub_run": true}))
+                    .await?;
+                claimed["hub_run"] = json!(true);
                 return Ok(Some(claimed));
             }
         }
@@ -385,6 +429,7 @@ impl Store {
         result: Value,
     ) -> Result<Value> {
         let w = self.owned(key, owner).await?;
+        self.meter_compute(&w).await?;
         let mut hist = w["history"].as_array().cloned().unwrap_or_default();
         hist.push(
             json!({"at": now_iso(), "attempt": w["attempts"], "outcome": "done",
@@ -427,6 +472,7 @@ impl Store {
         change_log: Value,
     ) -> Result<Value> {
         let w = self.owned(key, owner).await?;
+        self.meter_compute(&w).await?;
         let project = w["project"].as_str().unwrap_or_default().to_string();
         let mut hist = w["history"].as_array().cloned().unwrap_or_default();
         hist.push(

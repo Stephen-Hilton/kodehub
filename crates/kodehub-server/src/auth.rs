@@ -58,6 +58,10 @@ const UNSCOPED: &[&str] = &[
     "/api/worker/",
     // backup and restore are about the whole hub (H-30)
     "/api/hub/",
+    // an agent's task is opened by the task's own token, whatever its project (F-2)
+    "/api/agent-tasks/",
+    // cluster care is about the installation (O-2, O-12)
+    "/api/ops/",
 ];
 
 /// Calls only a worker identity may make (build spec O-4, O-8): taking build and test work,
@@ -74,6 +78,34 @@ fn core_worker_token() -> Option<String> {
     std::env::var("KODEHUB_WORKER_TOKEN")
         .ok()
         .filter(|t| t.len() >= 32)
+}
+
+/// The token of the orchestration agent (build spec O-2). It opens the `/api/ops/` routes
+/// (operational metadata and the six cluster actions) and nothing else. Set by the
+/// deployment as `KODEHUB_ORCHESTRATION_TOKEN` (the hub and its gateway share it); a hub
+/// without a gateway makes one up for itself each time it starts.
+pub fn orchestration_token() -> Option<String> {
+    static OWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    match std::env::var("KODEHUB_ORCHESTRATION_TOKEN") {
+        Ok(t) if t.len() >= 32 => Some(t),
+        // behind a gateway the two must share it: without the variable there is no agent
+        _ if std::env::var("KODEHUB_GATEWAY_SECRET").is_ok_and(|s| !s.is_empty()) => None,
+        _ => Some(
+            OWN.get_or_init(|| {
+                format!(
+                    "kho_{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                )
+            })
+            .clone(),
+        ),
+    }
+}
+
+/// The routes of the orchestration agent: what it may see and do, and all it may.
+pub fn ops_route(path: &str) -> bool {
+    path.starts_with("/api/ops/")
 }
 
 /// True when the call counts as a write for an agent's quota and for a suspension: anything
@@ -189,6 +221,11 @@ pub async fn authenticate(store: &Store, token: &str) -> Option<Principal> {
             return Some(kodehub_store::workers::core_worker_principal());
         }
     }
+    if let Some(o) = orchestration_token() {
+        if crate::constant_eq(token.as_bytes(), o.as_bytes()) {
+            return Some(kodehub_store::ops::orchestration_principal());
+        }
+    }
     if token.starts_with("kh") {
         return store.authenticate(token).await.ok();
     }
@@ -197,6 +234,21 @@ pub async fn authenticate(store: &Store, token: &str) -> Option<Principal> {
         return store.principal_for_service_account(&account).await.ok();
     }
     None
+}
+
+/// Who may open the MCP endpoint with this token. The orchestration agent and the
+/// installation's worker may not: every MCP tool reads or writes the graph.
+pub async fn authenticate_mcp(store: &Store, token: &str) -> Result<Principal, StatusCode> {
+    match authenticate(store, token).await {
+        None => Err(StatusCode::UNAUTHORIZED),
+        Some(p) if kodehub_store::ops::is_orchestration_agent(&p) => Err(StatusCode::FORBIDDEN),
+        Some(p) => Ok(p),
+    }
+}
+
+/// The answer to an identity that may not use MCP at all.
+pub fn mcp_forbidden() -> Response {
+    forbidden("this identity has no access to the MCP service")
 }
 
 /// True when a remote agent may make this (non-GET) call.
@@ -345,6 +397,21 @@ pub async fn check(
         Some(p) => p,
         None => return refuse(unauthorized("invalid or expired token")),
     };
+    // the orchestration agent sees operational metadata and acts through its six actions;
+    // code, diffs, prompts, documents and test output are behind every other route, and it
+    // is refused on all of them (build spec O-2: access control, not a promise)
+    if kodehub_store::ops::is_orchestration_agent(&principal) {
+        if ops_route(path) {
+            return Gate::Allowed(Box::new(Verdict {
+                principal,
+                project: None,
+            }));
+        }
+        return refuse(forbidden(
+            "the orchestration agent reads operational metadata and takes cluster actions \
+             (/api/ops/); it has no access to anything else",
+        ));
+    }
     // C-28: claim and lock only from a session the Kodehub CLI wraps, and the refusal says
     // what to do instead
     if wrapped_only(method, path) && principal.session.is_none() {

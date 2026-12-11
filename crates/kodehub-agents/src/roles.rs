@@ -24,7 +24,7 @@ pub fn prompt_text(file: &str) -> &'static str {
         "architect" => include_str!("../prompts/architect.md"),
         "import" => include_str!("../prompts/import.md"),
         "design" => include_str!("../prompts/design.md"),
-        "sysadmin" => include_str!("../prompts/sysadmin.md"),
+        "security" => include_str!("../prompts/security.md"),
         "documentation" => include_str!("../prompts/documentation.md"),
         _ => include_str!("../prompts/custom.md"),
     }
@@ -81,7 +81,7 @@ pub fn actions_schema() -> Value {
                     "properties": {
                         "type": {"type": "string", "enum": [
                             "create_nodes", "enqueue", "propose_requirement_change", "set_philosophy",
-                            "write_tests", "schedule", "set_caps", "external_blocker",
+                            "write_tests", "schedule", "external_blocker",
                             "use_case_verdict", "import_mapping", "note"
                         ]}
                     },

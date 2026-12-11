@@ -53,6 +53,10 @@ ensure_cluster() {
     ( umask 077; echo "gateway-secret=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')" >> "$SECRETS" )
   fi
   # added with core-worker: the token the installation's own worker signs in with (O-4)
+  # the orchestration agent's own token (build spec O-2): the hub and its gateway share it
+  if ! grep -q '^orchestration-token=' "$SECRETS"; then
+    ( umask 077; echo "orchestration-token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$SECRETS" )
+  fi
   if ! grep -q '^worker-token=' "$SECRETS"; then
     ( umask 077; echo "worker-token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$SECRETS" )
   fi
@@ -103,10 +107,15 @@ images() {
   for t in $WORKER_TYPES; do
     DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/$t.Dockerfile" -t "kodehub/$t:dev" "$ROOT/deploy/images" >/dev/null
   done
-  # the one small base image of the agents Kodehub runs (spec §4.1, build spec A7)
-  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/hosted-agent.Dockerfile" -t kodehub/hosted-agent:dev "$ROOT/deploy/images" >/dev/null
+  # the hosted layer's programs come out of the same Rust build, as their own stage; the
+  # images are built from it: the one small base image of the agents Kodehub runs (spec
+  # §4.1, build spec A7) and hosted-ops (modules, metering, budgets)
+  DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/core.Dockerfile" --target hosted-bins -t kodehub/hosted-bins:dev "$ROOT" >/dev/null
+  for t in hosted-agent hosted-ops; do
+    DOCKER_BUILDKIT=1 docker build -q -f "$ROOT/deploy/images/$t.Dockerfile" -t "kodehub/$t:dev" "$ROOT/deploy/images" >/dev/null
+  done
   docker image inspect "$SEAWEED_IMAGE" >/dev/null 2>&1 || docker pull -q "$SEAWEED_IMAGE" >/dev/null
-  for t in $CORE_TARGETS $WORKER_TYPES hosted-agent; do
+  for t in $CORE_TARGETS $WORKER_TYPES hosted-agent hosted-ops; do
     # the worker base is built upon by the role images, and runs as the core-worker service
     load_image "kodehub/$t:dev"
   done
@@ -278,6 +287,43 @@ print(code('http://core-orchestrator:7878/api/me'), code('http://core-orchestrat
   return $fail
 }
 
+# Build spec O-2 and O-12 on the running cluster: the orchestration agent's token reads
+# operational metadata (the health of the cluster's own containers among it) and nothing
+# else, and the agent is at work in core-orchestrator.
+ops() {
+  local fail=0 api=http://127.0.0.1:17878 tok="$1" proj="$2" ot out
+  ot=$(secret_val orchestration-token)
+  out=$(curl -sf -H "Authorization: Bearer $ot" $api/api/ops/metrics | python3 -c '
+import sys,json
+m=json.load(sys.stdin)
+names=sorted({c.get("workload") or "" for c in m["containers"]})
+assert "core-orchestrator" in names and "core-gateway" in names, names
+assert all(set(c)<={"name","workload","layer","ephemeral","phase","ready","restarts","waiting","not_ready_secs","healthy"} for c in m["containers"]), m["containers"][0]
+print("%d containers" % len(m["containers"]))') || { echo "the orchestration agent cannot read the cluster's health" >&2; fail=1; }
+  for path in /api/map /api/symbols /api/work-items /api/tests/results /api/audit "/api/projects/$proj/document"; do
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ot" -H "x-kodehub-project: $proj" "$api$path")" = "403" ] \
+      || { echo "the orchestration agent's token was not refused on $path" >&2; fail=1; }
+  done
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $ot" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' $api/mcp)" = "403" ] \
+    || { echo "the orchestration agent's token opened MCP" >&2; fail=1; }
+  # a person pauses the project in its settings; the agent acts on it, and resumes when cleared
+  local H=(-H "Authorization: Bearer $tok" -H "x-kodehub-project: $proj" -H 'content-type: application/json') paused=""
+  curl -sf -X PUT "${H[@]}" -d '{"value":true}' "$api/api/scopes/project:$proj/settings/pause_all_work" >/dev/null
+  for _ in $(seq 1 60); do
+    paused=$(curl -sf "${H[@]}" "$api/api/ops/status?project=$proj" | python3 -c 'import sys,json;print(json.load(sys.stdin)["project"]["paused"])')
+    [ "$paused" = True ] && break; sleep 1
+  done
+  [ "$paused" = True ] || { echo "the orchestration agent did not pause claiming" >&2; fail=1; }
+  curl -sf -X DELETE "${H[@]}" "$api/api/scopes/project:$proj/settings/pause_all_work" >/dev/null
+  for _ in $(seq 1 60); do
+    paused=$(curl -sf "${H[@]}" "$api/api/ops/status?project=$proj" | python3 -c 'import sys,json;print(json.load(sys.stdin)["project"]["paused"])')
+    [ "$paused" = False ] && break; sleep 1
+  done
+  [ "$paused" = False ] || { echo "the orchestration agent did not resume claiming" >&2; fail=1; }
+  [ $fail = 0 ] && echo "orchestration agent: reads the health of $out, is refused everything else, and paused and resumed claiming from the setting"
+  return $fail
+}
+
 # Build spec A7 on the running cluster: the object store is changed while core-storage runs.
 # With the setting still on the service's own disk, switch to the SeaweedFS in the cluster,
 # write an object, find it in SeaweedFS itself, switch back (the object stays readable), and
@@ -357,6 +403,7 @@ e2e() {
   SMOKE_TOK="$tok"; SMOKE_PROJECT="$proj"
   trap smoke_cleanup EXIT
   gateway "$tok"
+  ops "$tok" "$proj"
   curl -sf -X POST "${H[@]}" -d '{"path":"/app/examples/auth-poc"}' $api/api/seed >/dev/null
   # the project is new: it has no work yet (a deleted project's work goes with it, so an
   # earlier smoke project with the same id has left nothing behind)

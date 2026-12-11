@@ -40,7 +40,12 @@ fn holder_of(scope: &str) -> Option<String> {
     Some(format!("{coll}/{id}"))
 }
 
-pub const KINDS: &[&str] = &["api_key", "subscription_token", "git_token"];
+pub const KINDS: &[&str] = &["api_key", "subscription_token", "git_token", "deploy_key"];
+/// The provider name of the credential for one deployer (build spec F-7): the deployer's
+/// environment and deploy target.
+pub fn deploy_provider(environment: &str, target: &str) -> String {
+    format!("deploy:{environment}-{target}")
+}
 
 /// A decrypted secret. `Debug` and `Serialize` never show the value.
 #[derive(Clone)]
@@ -164,6 +169,11 @@ impl Store {
         if s_kind == "app" {
             return Err(StoreError::Invalid(
                 "credentials are set at user, org or project scope".into(),
+            ));
+        }
+        if kind == "deploy_key" && !(s_kind == "project" && provider.starts_with("deploy:")) {
+            return Err(StoreError::Invalid(
+                "a deploy key is set on a project, for one of its deployers (provider `deploy:<environment>-<target>`)".into(),
             ));
         }
         if kind == "subscription_token" && !(s_kind == "user" && s_id == by.user) {
@@ -332,6 +342,23 @@ impl Store {
                 "backend `{other}` takes no model credential"
             ))),
         }
+    }
+
+    /// The credential the customer stored for deploying to their own target (build spec
+    /// F-7): set on the project, for one deployer. Decrypted only to hand it to the deploy
+    /// container for its run.
+    pub async fn resolve_deploy_credential(
+        &self,
+        project: &str,
+        environment: &str,
+        target: &str,
+    ) -> Result<Option<Secret>> {
+        self.credential_at(
+            &format!("project:{project}"),
+            &deploy_provider(environment, target),
+            "deploy_key",
+        )
+        .await
     }
 
     /// Git credential for a project (acting user, project, owner).

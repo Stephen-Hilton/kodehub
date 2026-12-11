@@ -16,7 +16,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use backend::{api::ApiBackend, claude_code::ClaudeCodeBackend, recorded::RecordedBackend};
+pub use backend::recorded::RecordedBackend;
 pub use engine::{Engine, EngineOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
@@ -125,6 +125,36 @@ tokio::task_local! {
 
 pub fn current_work_item() -> Option<String> {
     CURRENT_WORK_ITEM.try_with(|w| w.clone()).ok()
+}
+
+/// The agent type a task belongs to: the role Kodehub's agent runs as, the row its model is
+/// chosen on, and the name its use is metered under. The engine's own steps name the role of
+/// their tools (`coder`, `reviewer`, …); those map onto the agent types.
+pub fn agent_type_of(named: &str, role: Role) -> String {
+    match named {
+        "coder" => "coding",
+        "reviewer" => "review",
+        "tester" => "test_author",
+        "orchestrator" | "environment" => "planning",
+        "" => match role {
+            Role::Coder => "coding",
+            Role::Reviewer => "review",
+            Role::Tester => "test_author",
+            Role::Documentation => "documentation",
+            Role::Orchestrator | Role::Environment => "planning",
+        },
+        other => other,
+    }
+    .to_string()
+}
+
+tokio::task_local! {
+    /// The agent type of the task being run (the role its agent process is started with).
+    pub static CURRENT_AGENT_TYPE: String;
+}
+
+pub fn current_agent_type() -> Option<String> {
+    CURRENT_AGENT_TYPE.try_with(|t| t.clone()).ok()
 }
 
 #[derive(Debug, thiserror::Error)]

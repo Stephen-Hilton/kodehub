@@ -71,11 +71,11 @@ pub fn registry() -> Vec<SettingDef> {
             key: "agent_caps",
             default: || {
                 json!({"coding": 3, "test_author": 2, "review": 2, "planning": 2,
-                       "architect": 1, "import": 1, "design": 1, "sysadmin": 1,
+                       "architect": 1, "import": 1, "design": 1, "security": 1,
                        "documentation": 1})
             },
             per_actor: false,
-            description: "Concurrency cap per agent type (the sysadmin agent tunes these).",
+            description: "Concurrency cap per agent type (the orchestration agent lowers these when a budget is nearly spent).",
         },
         SettingDef {
             key: "agent_caps_hard_limit",
@@ -224,6 +224,24 @@ pub fn registry() -> Vec<SettingDef> {
             default: || json!("claude-haiku-5-5"),
             per_actor: false,
             description: "Model for the documentation agent: a lightweight, cheap one (it reads one node at a time).",
+        },
+        SettingDef {
+            key: "pause_all_work",
+            default: || json!(false),
+            per_actor: false,
+            description: "Pause all work: no new work is claimed, by any agent or worker, until this is cleared. Work already claimed finishes. The orchestration agent sees the change and acts on it.",
+        },
+        SettingDef {
+            key: "ephemeral_containers",
+            default: || json!({}),
+            per_actor: false,
+            description: "How many of the installation's own ephemeral containers may run at one time, by type: {build, test, agent} (a missing or null type has no limit). Set for the whole installation; the orchestration agent applies it.",
+        },
+        SettingDef {
+            key: "hub_runs",
+            default: || json!({"testing": true, "build_release": true, "agent_roles": null}),
+            per_actor: false,
+            description: "What this installation itself runs for a project: its own test runs (testing), its own compile and deploy (build_release), and which agent roles (agent_roles: a list, or null for all). Whatever it does not run is done by the project's own workers and agents through the API.",
         },
         SettingDef {
             key: "db_backup_hours",
@@ -467,7 +485,7 @@ impl Store {
         Ok(())
     }
 
-    /// A setting written by the system itself (the sysadmin agent's caps), not by a person.
+    /// A setting written by the system itself (the orchestration agent's caps), not by a person.
     /// Human hard limits (`agent_caps_hard_limit`) are never written this way.
     pub async fn set_setting_system(
         &self,
@@ -585,6 +603,17 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
                 bad("branch must be a plain branch name")
             } else {
                 Ok(())
+            }
+        }
+        "hub_runs" => crate::ops::check_hub_runs(v)
+            .map_err(|e| StoreError::Invalid(format!("{key}: {e}"))),
+        "ephemeral_containers" => crate::ops::check_container_limits(v)
+            .map_err(|e| StoreError::Invalid(format!("{key}: {e}"))),
+        "pause_all_work" => {
+            if v.is_boolean() {
+                Ok(())
+            } else {
+                bad("must be true or false")
             }
         }
         "documentation_depth" => match v.as_str() {

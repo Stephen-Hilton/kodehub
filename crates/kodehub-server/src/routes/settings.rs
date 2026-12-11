@@ -13,11 +13,18 @@ use crate::AppState;
 /// the agent wrapper, which sources KODEHUB_ENV_FILE in its own process (decisions.md D-021).
 pub fn available_token_vars(s: &AppState, pattern: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    if let Some(e) = &s.engine {
-        if let Ok(out) = std::process::Command::new(&e.wrapper)
-            .args(["--list-names", pattern])
-            .output()
-        {
+    if s.engine.is_some() {
+        // the agent program on this machine lists them (a laptop; the hub's own image has no
+        // agent program, and a cluster has no developer tokens). It gets the short
+        // environment every local agent gets, never the hub's.
+        let mut cmd = std::process::Command::new(kodehub_runner::jobs::local_agent_bin());
+        cmd.args(["token-names", pattern]).env_clear();
+        for k in kodehub_runner::jobs::AGENT_INHERITS {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        if let Ok(out) = cmd.output() {
             names.extend(
                 String::from_utf8_lossy(&out.stdout)
                     .lines()

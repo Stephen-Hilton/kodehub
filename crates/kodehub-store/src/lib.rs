@@ -1,5 +1,6 @@
 //! ArangoDB-backed graph store. The only crate that talks to the database.
 
+pub mod agent_tasks;
 pub mod agents;
 pub mod arango;
 pub mod audit;
@@ -7,6 +8,7 @@ pub mod backups;
 pub mod c4;
 pub mod credentials;
 pub mod decisions;
+pub mod delivery;
 pub mod deploy;
 pub mod docs;
 pub mod gitsync;
@@ -22,6 +24,7 @@ pub mod migrate;
 pub mod negotiation;
 pub mod oauth;
 pub mod objects;
+pub mod ops;
 pub mod projects;
 pub mod proposals;
 pub mod queries;

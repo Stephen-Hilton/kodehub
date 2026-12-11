@@ -194,7 +194,8 @@ Recorded as D-074 and D-075 (N-22) in `docs/decisions.md`. Summary:
   it is delivered earlier, the earlier step says so, and the owning step closes it.
 - **Processes.** The Rust workspace stays. The five-container core is reached by naming and by
   adding one binary (`core-gateway`), not by splitting crates for tidiness (P-2). The
-  orchestrator keeps the in-process engine until S9 moves model calls out of the hub.
+  orchestrator kept the in-process model clients until S9 moved every model call out of the
+  hub, into `hosted-agent` (D-124).
 - **One tool catalogue.** The workflow tools (C-2) are added to the single catalogue in
   `kodehub-core/src/tools.rs`, so the CLI's MCP and the gateway's MCP are generated from the
   same definitions, and the contract test proves it.
@@ -674,6 +675,30 @@ hub).
    runs only with a stored customer credential, which is encrypted, never logged and given
    to the deploy container only for its run.
 
+**Status: built** (decisions D-122 to D-129). Tests, by criterion:
+1. `kodehub-server/tests/s9_forward.rs` (the same answers as the core's own gateway; locks
+   and claims by the core alone; a write the core did not confirm is an error and nothing is
+   stored), and the whole server suite through a forwarding gateway (`make test-forward`).
+2. `s9_forward.rs`, `one_core_serves_several_people_and_agents_under_their_roles_and_audits_each_action`.
+3. `kodehub-server/tests/s9_orchestration_agent.rs` (every route of the router refused to
+   the agent's token, by each method; pause and resume from the setting; each of the six
+   actions carried out and logged), the rules' unit tests in `kodehub-server/src/ops.rs`,
+   `kodehub-store/src/ops.rs`, `app/e2e/s9_hosted.spec.ts` (the setting in the web
+   application), and the cluster check `scripts/k8s.sh` `ops`.
+4. `scripts/check-no-llm.sh` with planted dependencies in
+   `kodehub-core/tests/packaging_check.rs`; the coordination suites run with the recorded
+   backend and no model credential.
+5. `kodehub-hosted-ops/tests/s9_modules.rs` and the crate's unit tests.
+6. `kodehub-hosted-agent/tests/s9_hosted_agent.rs`, `kodehub-runner` (the agent job is given
+   a role and no private access), and unchanged `kodehub-server/tests/s8_agents.rs`,
+   `m5_*`, `s8_agent_containers.rs` (moved to the API hand-off).
+7. `kodehub-hosted-ops/tests/s9_modules.rs`,
+   `usage_is_metered_per_module_and_the_budget_cap_stops_new_claims`.
+8. `kodehub-server/tests/s9_delivery.rs`, and the Download button in
+   `app/e2e/s9_hosted.spec.ts`.
+
+What it does not do is in D-128.
+
 ### S10 — System test hardening
 
 No new features. **Accept:**
@@ -747,9 +772,9 @@ profile (DOC-8) is signed in S6; documents are exported (DOC-10) in S8.
 | --- | --- |
 | H-26 | A measurement of an external decision model (Jev). Only the rules backend is built; there is nothing to measure. |
 | H-27 | The spec: "after the first working release". |
-| O-10 | The spec: "to be built after version one" (D-073). |
+| O-10 | The spec: "to be built after version one" (D-073, D-128). |
 | O-11 | A stated limit, nothing to build; kept in the docs. |
-| F-4 | Pricing is open (A12 question 2). Metering is built in S9; prices are not. |
+| F-4 | Pricing is open (A12 question 2). Metering is built in S9; prices are not (D-128). |
 | F-9 | The spec: "future, not now". |
 | A9 licensing limit, A12 questions 2 – 5 | Open in the spec. |
 | B3 second head | The spec: "do not build it now". |

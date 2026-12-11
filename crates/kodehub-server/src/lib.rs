@@ -4,6 +4,7 @@ pub mod auth;
 pub mod error;
 pub mod events;
 pub mod gateway;
+pub mod ops;
 pub mod orchestrator;
 pub mod routes;
 
@@ -42,6 +43,12 @@ pub struct AppState {
     /// The gateway authenticates and authorizes; this server then refuses every call that
     /// does not carry the secret. `None` = no gateway (`make dev`, tests): the server checks.
     pub gateway_secret: Option<Arc<String>>,
+    /// The containers of this installation, as its cluster reports them, and the one thing
+    /// the orchestration agent does to one: restart it (build spec O-12). `None` = no
+    /// cluster (a hub on a laptop): there is nothing to report or restart.
+    pub cluster: Option<Arc<dyn ops::Cluster>>,
+    /// Run the orchestration agent every this many seconds (`None`: tests drive it by hand).
+    pub ops_secs: Option<u64>,
 }
 
 impl AppState {
@@ -66,6 +73,8 @@ impl AppState {
             approvals: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             dispatch: true,
             gateway_secret: None,
+            cluster: None,
+            ops_secs: None,
         }
     }
 }
@@ -275,17 +284,26 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::i
         }
     }
     routes::settings::spawn_object_store_sync(&state);
+    // the orchestration agent (build spec O-2, O-12): rules, on a timer, through the API
+    if let Some(every) = state.ops_secs {
+        let hub = std::env::var("KODEHUB_INTERNAL_URL")
+            .ok()
+            .filter(|u| !u.is_empty())
+            .or_else(|| listener.local_addr().ok().map(|a| format!("http://{a}")));
+        match (hub, auth::orchestration_token()) {
+            (Some(hub), Some(token)) => ops::OrchestrationAgent::new(&hub, &token).spawn(every),
+            _ => tracing::warn!(
+                "the orchestration agent is not running: set KODEHUB_ORCHESTRATION_TOKEN \
+                 (32 characters or more) on the hub and its gateway"
+            ),
+        }
+    }
     axum::serve(listener, router(state)).await
 }
 
-/// Build the agent engine and attach it to the state.
-pub fn install_agents(state: &mut AppState, server_url: &str, opts: kodehub_agents::EngineOptions) {
-    let events = state.events.clone();
-    let emit: kodehub_agents::Emitter =
-        Arc::new(move |kind: &str, data: serde_json::Value| events.emit(kind, data));
-    let wrapper = kodehub_agents::backend::claude_code::install_wrapper(&state.runner.home)
-        .unwrap_or_else(|_| std::path::PathBuf::from("scripts/claude-as.sh"));
-    let kodehub_bin = std::env::var_os("KODEHUB_BIN")
+/// The `kodehub` CLI on this machine: `KODEHUB_BIN`, else the one next to this program.
+pub fn kodehub_cli_bin() -> std::path::PathBuf {
+    std::env::var_os("KODEHUB_BIN")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             let exe = std::env::current_exe().ok()?;
@@ -294,14 +312,21 @@ pub fn install_agents(state: &mut AppState, server_url: &str, opts: kodehub_agen
                 .into_iter()
                 .find(|p| p.exists())
         })
-        .unwrap_or_else(|| std::path::PathBuf::from("kodehub"));
+        .unwrap_or_else(|| std::path::PathBuf::from("kodehub"))
+}
+
+/// Build the agent engine and attach it to the state.
+pub fn install_agents(state: &mut AppState, server_url: &str, opts: kodehub_agents::EngineOptions) {
+    let events = state.events.clone();
+    let emit: kodehub_agents::Emitter =
+        Arc::new(move |kind: &str, data: serde_json::Value| events.emit(kind, data));
+    // the hub calls no model: agent tasks go to `hosted-agent` processes, which reach the hub
+    // at `server_url` (the gateway when there is one)
     let engine = kodehub_agents::Engine::new(
         state.store.clone(),
         state.runner.clone(),
         state.config.clone(),
         server_url.to_string(),
-        kodehub_bin,
-        wrapper,
         emit,
         opts,
     );

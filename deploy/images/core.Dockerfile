@@ -20,8 +20,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/cargo-target \
     CARGO_TARGET_DIR=/cargo-target cargo build --release --bins --locked \
  && mkdir -p /out \
- && for b in kodehub-server core-gateway core-web kodehub kodehub-storage kodehub-scheduler kodehub-worker; do \
+ && for b in kodehub-server core-gateway core-web kodehub kodehub-storage kodehub-scheduler kodehub-worker hosted-agent hosted-ops; do \
       cp /cargo-target/release/$b /out/; done
+
+# ---- what the hosted images take from this build (deploy/images/hosted-*.Dockerfile). No
+# core image copies from here: the hub's images hold no program that calls a model.
+FROM scratch AS hosted-bins
+COPY --from=build /out/hosted-agent /out/hosted-ops /out/kodehub /
 
 FROM rust:1-bullseye AS toolchain
 

@@ -1,7 +1,14 @@
 # The hosted layer (build spec A7, P-3). Hosting adds these files on top of deploy/k8s/core/;
 # Local applies only core/. Which modules a hosted customer has chosen is a setting, kept
-# here; the workloads that act on it (`hosted-ops`, and the `hosted-agent` Jobs it starts) are
-# build step S9 and add their manifests to this directory.
+# here; `hosted-ops` (10-hosted-ops.yaml) reads it and switches the hub through its API.
+#
+#   modules     comma-separated: core, testing, build_release, agents:<role>+<role>, everything
+#   bundle      instead of modules, a standard bundle: core, core_and_testing,
+#               core_testing_and_build, everything
+#   scope       optional: app (default), org:<id>, user:<id> or project:<id>
+#   budget_usd  optional: the budget cap (build spec F-5)
+#
+# Anything that is not on the menu is refused and changes nothing (build spec F-1).
 apiVersion: v1
 kind: ConfigMap
 metadata:

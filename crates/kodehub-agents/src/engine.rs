@@ -15,11 +15,10 @@ use kodehub_store::{key_of, Store};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
-use crate::backend::claude_code::ClaudeCodeBackend;
 use crate::context::*;
 use crate::{
-    prompts, schemas, AgentBackend, AgentError, AgentOutput, AgentTask, ApiBackend, Emitter,
-    RecordedBackend, Result, Role,
+    prompts, schemas, AgentBackend, AgentError, AgentOutput, AgentTask, Emitter, RecordedBackend,
+    Result, Role,
 };
 
 #[derive(Debug, Clone)]
@@ -50,8 +49,6 @@ pub struct Engine {
     pub runner: Runner,
     pub config: Arc<RwLock<Config>>,
     pub server_url: String,
-    pub kodehub_bin: PathBuf,
-    pub wrapper: PathBuf,
     pub emit: Emitter,
     pub opts: EngineOptions,
     backend_override: Option<Arc<dyn AgentBackend>>,
@@ -79,14 +76,11 @@ pub fn default_recording() -> PathBuf {
 }
 
 impl Engine {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Store,
         runner: Runner,
         config: Arc<RwLock<Config>>,
         server_url: String,
-        kodehub_bin: PathBuf,
-        wrapper: PathBuf,
         emit: Emitter,
         opts: EngineOptions,
     ) -> Self {
@@ -95,8 +89,6 @@ impl Engine {
             runner,
             config,
             server_url,
-            kodehub_bin,
-            wrapper,
             emit,
             opts,
             backend_override: None,
@@ -112,15 +104,13 @@ impl Engine {
         self
     }
 
+    /// What runs an agent task. The hub calls no model itself (build spec A2, O-3): a task
+    /// is handed to a `hosted-agent` process, which takes it through the API, calls the model
+    /// and hands the answer back. The one exception calls no model either: the `recorded`
+    /// backend outside a cluster replays stored answers in this process (tests, the demo).
     pub async fn backend(&self) -> Result<Arc<dyn AgentBackend>> {
         if let Some(b) = &self.backend_override {
             return Ok(b.clone());
-        }
-        // inside the cluster every agent task runs in its own container (spec §4.1)
-        let containers = std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes")
-            || std::env::var("KODEHUB_AGENT_CONTAINERS").as_deref() == Ok("always");
-        if containers {
-            return self.container_backend().await;
         }
         let cfg = self.config.read().await.clone();
         // the project's `agent_backend` setting wins when someone set it (spec §12.1)
@@ -135,63 +125,15 @@ impl Engine {
                 }
             }
         }
-        match choice.as_str() {
-            "api" => {
-                // only an API key ever reaches the Messages API (never a subscription token)
-                let stored = match &project {
-                    Some(p) => self.store.resolve_model_credential(p, None, "api").await?,
-                    None => None,
-                };
-                match stored {
-                    Some(k) => Ok(Arc::new(ApiBackend::new(
-                        k.expose(),
-                        &self.server_url,
-                        "https://api.anthropic.com",
-                    )?)),
-                    None => ApiBackend::from_env(&self.server_url)
-                        .map(|b| Arc::new(b) as Arc<dyn AgentBackend>)
-                        .map_err(|_| {
-                            AgentError::Blocked(
-                                "no Anthropic API key is configured for this project (set one in Configuration → Credentials)"
-                                    .into(),
-                            )
-                        }),
-                }
-            }
-            "recorded" => Ok(self.shared_recording(&cfg)?),
-            _ => {
-                // a stored subscription token (personal, user-owned projects only), else the
-                // developer's own CLI login on a laptop
-                let oauth = match &project {
-                    Some(p) => self
-                        .store
-                        .resolve_model_credential(p, None, "claude_code")
-                        .await?
-                        .map(|s| s.expose().to_string()),
-                    None => None,
-                };
-                if oauth.is_none()
-                    && std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes")
-                {
-                    return Err(AgentError::Blocked(
-                        "no Claude subscription token is configured for this project's owner, and a cluster has no CLI login (set one in Configuration → Credentials, or use an API key)".into(),
-                    ));
-                }
-                Ok(Arc::new(ClaudeCodeBackend {
-                    wrapper: self.wrapper.clone(),
-                    token_env: if oauth.is_some() {
-                        String::new()
-                    } else {
-                        cfg.agents.token_env.clone()
-                    },
-                    kodehub_bin: self.kodehub_bin.clone(),
-                    server_url: self.server_url.clone(),
-                    workdir: self.runner.home.join("agents"),
-                    timeout: Duration::from_secs(cfg.agents.timeout_secs),
-                    oauth_token: oauth,
-                }))
-            }
+        // inside the cluster every agent task runs in its own container (spec §4.1)
+        let in_cluster = std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes");
+        let containers =
+            in_cluster || std::env::var("KODEHUB_AGENT_CONTAINERS").as_deref() == Ok("always");
+        if choice == "recorded" && !containers {
+            return Ok(self.shared_recording(&cfg)?);
         }
+        self.agent_process(&cfg, &choice, project.as_deref(), in_cluster)
+            .await
     }
 
     /// Forget the loaded recordings (the next task reloads its project's from the start).
@@ -433,56 +375,78 @@ impl Engine {
         Ok(b)
     }
 
-    /// The backend inside agent containers: the same choice and credential rules, the
-    /// credential handed to the container for one task only.
-    async fn container_backend(&self) -> Result<Arc<dyn AgentBackend>> {
-        let cfg = self.config.read().await.clone();
-        let project = kodehub_store::request_project();
-        let mut choice = cfg.agents.backend.clone();
-        if let Some(p) = &project {
-            if let Ok(r) = self.store.resolve_settings(p, None).await {
-                if let Some(v) = r.get("agent_backend").filter(|v| v["source"] != "default") {
-                    if let Some(b) = v["value"].as_str() {
-                        choice = b.to_string();
-                    }
-                }
+    /// The hand-off to one `hosted-agent` process per task (a Kubernetes Job in the cluster,
+    /// a subprocess on a laptop). The model credential is resolved here by the credential
+    /// rules and handed to that one process for that one task: an API key for the `api`
+    /// backend, a subscription token for `claude_code`, never the other way round.
+    async fn agent_process(
+        &self,
+        cfg: &Config,
+        choice: &str,
+        project: Option<&str>,
+        in_cluster: bool,
+    ) -> Result<Arc<dyn AgentBackend>> {
+        let mut env: Vec<(String, String)> = Vec::new();
+        let stored = |kind: &'static str| async move {
+            match project {
+                Some(p) => self.store.resolve_model_credential(p, None, kind).await,
+                None => Ok(None),
             }
-        }
-        let credential = match (choice.as_str(), &project) {
-            ("api", Some(p)) => match self.store.resolve_model_credential(p, None, "api").await? {
+        };
+        let credential = match choice {
+            "api" => match stored("api").await? {
                 Some(k) => Some(("KODEHUB_ANTHROPIC_API_KEY".to_string(), k.expose().to_string())),
-                None => {
-                    return Err(AgentError::Blocked(
-                        "no Anthropic API key is configured for this project (set one in Configuration → Credentials)".into(),
-                    ))
-                }
-            },
-            ("claude_code", Some(p)) => {
-                match self.store.resolve_model_credential(p, None, "claude_code").await? {
-                    Some(t) => Some(("CLAUDE_CODE_OAUTH_TOKEN".to_string(), t.expose().to_string())),
-                    None => {
+                // a laptop may keep Kodehub's own key variable in the developer's environment
+                None => match std::env::var("KODEHUB_ANTHROPIC_API_KEY") {
+                    Ok(k) if !in_cluster && !k.is_empty() => {
+                        Some(("KODEHUB_ANTHROPIC_API_KEY".to_string(), k))
+                    }
+                    _ => {
                         return Err(AgentError::Blocked(
-                            "no Claude subscription token is configured for this project's owner (subscription tokens are personal; organizations use API keys)".into(),
+                            "no Anthropic API key is configured for this project (set one in Configuration → Credentials)".into(),
                         ))
                     }
+                },
+            },
+            "claude_code" => match stored("claude_code").await? {
+                Some(t) => Some(("CLAUDE_CODE_OAUTH_TOKEN".to_string(), t.expose().to_string())),
+                None if in_cluster => {
+                    return Err(AgentError::Blocked(
+                        "no Claude subscription token is configured for this project's owner, and a cluster has no CLI login (subscription tokens are personal; organizations use API keys: set one in Configuration → Credentials)".into(),
+                    ))
                 }
-            }
+                // a laptop: the developer's own CLI login, or a token chosen by the NAME of
+                // the variable that holds it (the agent's wrapper reads it, never the hub)
+                None => {
+                    if !cfg.agents.token_env.is_empty() {
+                        env.push(("KODEHUB_CLAUDE_TOKEN_ENV".into(), cfg.agents.token_env.clone()));
+                    }
+                    None
+                }
+            },
             _ => None,
         };
-        let storage = kodehub_storage::StorageClient::from_env_or_local(&self.runner.home);
         let recorded = if choice == "recorded" {
-            Some(self.shared_recording(&cfg)?)
+            Some(self.shared_recording(cfg)?)
         } else {
             None
         };
+        env.push((
+            "KODEHUB_AGENT_TIMEOUT_SECS".into(),
+            cfg.agents.timeout_secs.to_string(),
+        ));
         Ok(Arc::new(crate::backend::container::ContainerBackend {
-            inner: choice,
+            inner: choice.to_string(),
             jobs: kodehub_runner::jobs::JobRuntime::from_env(),
-            storage,
+            store: self.store.clone(),
             credential,
+            env,
             server_url: std::env::var("KODEHUB_INTERNAL_URL")
-                .unwrap_or_else(|_| self.server_url.clone()),
-            timeout: Duration::from_secs(cfg.agents.timeout_secs.max(120)),
+                .ok()
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| self.server_url.clone()),
+            // the agent's own time limit, and room to start and report
+            timeout: Duration::from_secs(cfg.agents.timeout_secs.max(120) + 60),
             recorded,
         }))
     }
@@ -510,10 +474,22 @@ impl Engine {
             );
             task.project = Some(p.clone());
         }
+        // the role this task runs as (build spec A6): the name of the agent process, and the
+        // row the customer chooses its model on (F-3)
+        let role_name = crate::agent_type_of(agent_type, task.role);
+        if let Some(p) = &project {
+            if let Some(m) = self.model_chosen_for(p, &role_name).await {
+                task.model = m;
+            }
+        }
         let cs = task.work_item.clone();
         self.set_status(task.role, "working", &task.label, cs.as_deref());
         let res = match self.backend().await {
-            Ok(b) => b.run(&task).await,
+            Ok(b) => {
+                crate::CURRENT_AGENT_TYPE
+                    .scope(role_name.clone(), b.run(&task))
+                    .await
+            }
             Err(e) => Err(e),
         };
         self.set_status(task.role, "idle", &task.label, cs.as_deref());
@@ -533,7 +509,28 @@ impl Engine {
         res
     }
 
-    /// A non-coding role (planning, architect, test author, design, sysadmin, import, custom)
+    /// The model the customer chose for a role (F-3): the model set on that agent type, else
+    /// the project's `agent_model` setting when someone set it. `None` = nobody chose: the
+    /// task keeps the model it was built with.
+    async fn model_chosen_for(&self, project: &str, role: &str) -> Option<String> {
+        // the documentation agent has its own, cheaper choice (`documentation_model`, DOC-7)
+        if role == kodehub_store::docs::DOC_AGENT {
+            return None;
+        }
+        if let Ok(doc) = self.store.agent(role).await {
+            if let Some(m) = doc["model"].as_str().filter(|m| !m.trim().is_empty()) {
+                return Some(m.to_string());
+            }
+        }
+        let r = self.store.resolve_settings(project, None).await.ok()?;
+        let v = r.get("agent_model").filter(|v| v["source"] != "default")?;
+        v["value"]
+            .as_str()
+            .filter(|m| !m.trim().is_empty())
+            .map(str::to_string)
+    }
+
+    /// A non-coding role (planning, architect, test author, design, security, import, custom)
     /// for one work item: build its input from the graph, run it, return the change log and
     /// actions.
     pub async fn run_role(&self, agent_type: &str, w: &Value) -> Result<AgentOutput> {

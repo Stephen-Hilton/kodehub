@@ -72,57 +72,6 @@ pub async fn test(s: &StorageClient, runner: &Runner, input: &TestInput) -> Resu
     Ok(json!({"ok": true, "results": results}))
 }
 
-/// Agent container: run one agent task on the chosen backend and exit (spec §4.2). The model
-/// credential arrives in this container's environment only; the task's Kodehub token only
-/// reaches the read-only graph tools.
-pub async fn agent(runner: &Runner, input: &Value) -> Result<Value> {
-    use kodehub_agents::AgentBackend;
-    let task: kodehub_agents::AgentTask = serde_json::from_value(input["task"].clone())?;
-    let server = input["server_url"]
-        .as_str()
-        .unwrap_or("http://core-gateway:7878");
-    let out = match input["backend"].as_str().unwrap_or("claude_code") {
-        "recorded" if !input["recorded_output"].is_null() => {
-            // the server keeps the recording's position and hands this task its answer
-            kodehub_agents::RecordedBackend::single(
-                &task,
-                input["recording"].as_str().unwrap_or("recorded"),
-                input["recorded_output"].clone(),
-            )
-            .run(&task)
-            .await?
-        }
-        "recorded" => {
-            let path = std::env::var("KODEHUB_RECORDING")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|_| "/app/recordings/demo-locked-account.json".into());
-            kodehub_agents::RecordedBackend::from_file(&path)?
-                .run(&task)
-                .await?
-        }
-        "api" => {
-            kodehub_agents::ApiBackend::from_env(server)?
-                .run(&task)
-                .await?
-        }
-        _ => {
-            let wrapper = kodehub_agents::backend::claude_code::install_wrapper(&runner.home)?;
-            kodehub_agents::ClaudeCodeBackend {
-                wrapper,
-                token_env: String::new(),
-                kodehub_bin: "kodehub".into(),
-                server_url: server.to_string(),
-                workdir: runner.home.join("agent"),
-                timeout: std::time::Duration::from_secs(1800),
-                oauth_token: std::env::var("CLAUDE_CODE_OAUTH_TOKEN").ok(),
-            }
-            .run(&task)
-            .await?
-        }
-    };
-    Ok(json!({"ok": true, "output": out}))
-}
-
 /// Transcription container: run the local Whisper model over one audio file (spec §14.1).
 /// `KODEHUB_TRANSCRIBE_CMD` is the command (the image sets `python3 /app/transcribe.py`); it gets
 /// the audio file path as its last argument and prints the text.
@@ -157,4 +106,49 @@ pub async fn transcribe(s: &StorageClient, input: &Value) -> Result<Value> {
     // the audio is not kept once transcribed
     let _ = s.delete(BUCKET, key).await;
     Ok(json!({"ok": true, "text": String::from_utf8_lossy(&out.stdout).trim()}))
+}
+
+/// Deploy container (build spec F-7): deliver a release archive to the address the customer
+/// named, with the credential the customer stored for it. The credential arrives in this
+/// container's environment for this one run; it is sent to the target and nowhere else:
+/// not to storage, not to the output, not to the log.
+pub async fn deploy(s: &StorageClient, input: &Value) -> Result<Value> {
+    let address = input["address"].as_str().context("address is required")?;
+    let key = input["archive_key"]
+        .as_str()
+        .context("archive_key is required")?;
+    let credential = std::env::var("KODEHUB_DEPLOY_CREDENTIAL")
+        .ok()
+        .filter(|c| !c.is_empty())
+        .context("no credential for the target was handed to this container")?;
+    let archive = s
+        .get(BUCKET, key)
+        .await?
+        .with_context(|| format!("release archive {key} not found"))?;
+    let bytes = archive.len();
+    let resp = reqwest::Client::new()
+        .put(address)
+        .bearer_auth(&credential)
+        .header("content-type", "application/x-tar")
+        .header(
+            "x-kodehub-release",
+            input["release"]["label"].as_str().unwrap_or(""),
+        )
+        .header(
+            "x-kodehub-file-name",
+            input["file_name"].as_str().unwrap_or("release.tar"),
+        )
+        .timeout(std::time::Duration::from_secs(300))
+        .body(archive)
+        .send()
+        .await
+        // the error names the address, never the credential
+        .map_err(|e| {
+            anyhow::anyhow!("the target {address} is not reachable: {}", e.without_url())
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        anyhow::bail!("the target {address} answered {status}");
+    }
+    Ok(json!({"ok": true, "status": status.as_u16(), "bytes": bytes}))
 }

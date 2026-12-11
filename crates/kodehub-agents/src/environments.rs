@@ -241,7 +241,28 @@ impl EnvironmentAgent<'_> {
             return Ok(json!({"deployed": false, "gate": gate, "deployment": out}));
         }
         for dep in d["deployers"].as_array().cloned().unwrap_or_default() {
-            let detail = self.run_deployer(&dep, &env, &pv)?;
+            // a deployer that cannot do its part fails the deployment; the reason is logged
+            let detail = match self.run_deployer(&dep, &env, &pv).await {
+                Ok(d) => d,
+                Err(e) => {
+                    let why = json!({"error": e.to_string()});
+                    self.store
+                        .deploy_log(
+                            key,
+                            &format!("deployer {}", dep["name"].as_str().unwrap_or("")),
+                            "failed",
+                            why.clone(),
+                        )
+                        .await?;
+                    let out = self
+                        .store
+                        .finish_deployment(key, false, gate.clone(), by)
+                        .await?;
+                    return Ok(
+                        json!({"deployed": false, "gate": gate, "deployer": why, "deployment": out}),
+                    );
+                }
+            };
             self.store
                 .deploy_log(
                     key,
@@ -260,8 +281,11 @@ impl EnvironmentAgent<'_> {
 
     /// Perform one deployer's part. `k8s_namespace` (v0.1): the environment's simulated
     /// namespace — a directory and config file per environment and target on this machine.
-    fn run_deployer(&self, dep: &Value, env: &str, pv: &str) -> Result<Value> {
+    async fn run_deployer(&self, dep: &Value, env: &str, pv: &str) -> Result<Value> {
         let kind = dep["kind"].as_str().unwrap_or("k8s_namespace");
+        if kind == "customer_target" {
+            return self.deliver_to_customer_target(dep, env, pv).await;
+        }
         if kind != "k8s_namespace" {
             return Err(AgentError::Workflow(format!(
                 "deployer kind `{kind}` is not available in this build"
@@ -282,6 +306,107 @@ impl EnvironmentAgent<'_> {
             json!({"kind": kind, "namespace": dep["namespace"], "target": target,
                   "config": dir.join("config.toml").to_string_lossy()}),
         )
+    }
+
+    /// Deploy to a target the customer names (build spec F-7). It happens only with a
+    /// credential the customer stored for that target. The credential is decrypted here,
+    /// handed to one deploy container in its environment for the length of its run, and
+    /// appears in no job input, log, deploy log or graph document.
+    async fn deliver_to_customer_target(&self, dep: &Value, env: &str, pv: &str) -> Result<Value> {
+        let project = kodehub_store::request_project()
+            .or_else(|| self.store.project_id())
+            .ok_or_else(|| AgentError::Workflow("no project selected".into()))?;
+        let target = dep["target"].as_str().unwrap_or("default");
+        let address = dep["address"].as_str().unwrap_or("").to_string();
+        if address.is_empty() {
+            return Err(AgentError::Workflow(format!(
+                "the deployer for `{target}` in {env} has no address"
+            )));
+        }
+        let Some(credential) = self
+            .store
+            .resolve_deploy_credential(&project, env, target)
+            .await?
+        else {
+            return Err(AgentError::Workflow(format!(
+                "deploying to your own target happens only with a credential for it: store a deploy key for `{}` on the project (settings, credentials)",
+                kodehub_store::credentials::deploy_provider(env, target)
+            )));
+        };
+        let archive = self.store.release_archive(pv).await?;
+        let storage = self.store.object_storage();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let base = format!("projects/{project}/jobs/deploy-{}", &id[..12]);
+        let (archive_key, input_key, output_key) = (
+            format!("{base}/{}", archive.file_name),
+            format!("{base}/input.json"),
+            format!("{base}/output.json"),
+        );
+        fn io<E: std::fmt::Display>(e: E) -> AgentError {
+            AgentError::Workflow(format!("deploy: {e}"))
+        }
+        storage
+            .put(kodehub_storage::BUCKET, &archive_key, archive.bytes.clone())
+            .await
+            .map_err(io)?;
+        // the job's input names the archive and the address. Never the credential.
+        let input = json!({"archive_key": archive_key, "file_name": archive.file_name,
+                           "address": address, "release": archive.manifest["release"]});
+        storage
+            .put(
+                kodehub_storage::BUCKET,
+                &input_key,
+                serde_json::to_vec(&input).unwrap_or_default(),
+            )
+            .await
+            .map_err(io)?;
+        let jobs = kodehub_runner::jobs::JobRuntime::from_env();
+        let mut job_env = Vec::new();
+        if jobs.name() == "local" {
+            // a job on this machine shares the hub's local object store
+            job_env.push((
+                "KODEHUB_HOME".to_string(),
+                self.runner.home.to_string_lossy().to_string(),
+            ));
+        }
+        let outcome = jobs
+            .run(&kodehub_runner::jobs::JobSpec {
+                kind: "deploy".into(),
+                container_type: None,
+                input_key: input_key.clone(),
+                output_key: output_key.clone(),
+                timeout: std::time::Duration::from_secs(600),
+                env: job_env,
+                secret_env: vec![(
+                    "KODEHUB_DEPLOY_CREDENTIAL".to_string(),
+                    credential.expose().to_string(),
+                )],
+                name: format!("deploy-{env}-{}", &id[..8]),
+            })
+            .await;
+        let result: Option<Value> = match storage.get(kodehub_storage::BUCKET, &output_key).await {
+            Ok(Some(b)) => serde_json::from_slice(&b).ok(),
+            _ => None,
+        };
+        // nothing of the job stays behind
+        for k in [&archive_key, &input_key, &output_key] {
+            let _ = storage.delete(kodehub_storage::BUCKET, k).await;
+        }
+        outcome.map_err(|e| AgentError::Workflow(format!("deploy container: {e}")))?;
+        match result {
+            Some(r) if r["ok"] == true => Ok(json!({
+                "kind": "customer_target", "target": target, "address": address,
+                "delivered": archive.file_name, "bytes": archive.bytes.len(),
+                "status": r["status"], "credential": credential.source,
+            })),
+            Some(r) => Err(AgentError::Workflow(format!(
+                "the target did not accept the release: {}",
+                r["error"].as_str().unwrap_or("no reason given")
+            ))),
+            None => Err(AgentError::Workflow(
+                "the deploy container handed back no result".into(),
+            )),
+        }
     }
 
     /// Promote a release one environment up (gated).

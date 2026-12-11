@@ -5,6 +5,11 @@
 //! storage service, starts `kodehub-worker <kind> --input <key> --output <key>` in a container,
 //! waits, and reads the output back. Containers never write the graph.
 //!
+//! An `agent` job is different (build spec F-2): it is `hosted-agent --role <role> --task
+//! <id>`, a client of the hub's API. It is given the hub's address and its task's token and
+//! nothing else: no storage address, no storage token, and (as a local subprocess) none of
+//! this process's environment beyond what a program needs to run.
+//!
 //! Runtimes:
 //! - `kubernetes`: a `batch/v1` Job created through the Kubernetes API with the pod's service
 //!   account (no kubectl in the image), image per job kind;
@@ -20,12 +25,16 @@ use crate::{Result, RunnerError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
-    /// `build` | `test` | `agent` | `transcribe`
+    /// `build` | `test` | `agent` | `transcribe` | `deploy`
     pub kind: String,
-    /// Test container type (`rust`, `python`, `browser`) for test jobs.
+    /// Test container type (`rust`, `python`, `browser`) for test jobs. For an `agent` job:
+    /// the role the agent runs as.
     #[serde(default)]
     pub container_type: Option<String>,
+    /// Where the job reads its input in storage. For an `agent` job: the id of its task.
     pub input_key: String,
+    /// Where the job writes its output in storage (unused by an `agent` job, which answers
+    /// through the API).
     pub output_key: String,
     pub timeout: Duration,
     /// Extra environment for this job.
@@ -89,48 +98,113 @@ impl JobRuntime {
     }
 }
 
-/// The `kodehub-worker` binary next to the current executable (or on PATH).
-pub fn local_worker_bin() -> PathBuf {
-    if let Ok(p) = std::env::var("KODEHUB_WORKER_BIN") {
+fn sibling_bin(name: &str, env: &str) -> PathBuf {
+    if let Ok(p) = std::env::var(env) {
         return p.into();
     }
     if let Ok(exe) = std::env::current_exe() {
         let mut dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         for _ in 0..2 {
-            let c = dir.join("kodehub-worker");
+            let c = dir.join(name);
             if c.exists() {
                 return c;
             }
             dir = dir.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         }
     }
-    "kodehub-worker".into()
+    name.into()
+}
+
+/// The `kodehub-worker` binary next to the current executable (or on PATH).
+pub fn local_worker_bin() -> PathBuf {
+    sibling_bin("kodehub-worker", "KODEHUB_WORKER_BIN")
+}
+
+/// The `hosted-agent` binary next to the current executable (or on PATH).
+pub fn local_agent_bin() -> PathBuf {
+    sibling_bin("hosted-agent", "KODEHUB_AGENT_BIN")
+}
+
+/// What a local agent process inherits from this one: what any program needs to run, and
+/// what the `claude` CLI needs to find the developer's own login. Nothing of the hub's:
+/// no database, storage or gateway variable reaches an agent (build spec F-2).
+pub const AGENT_INHERITS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "TERM",
+    // the file the agent's own wrapper reads a developer token from, by name (D-021)
+    "KODEHUB_ENV_FILE",
+    "KODEHUB_CLAUDE_BIN",
+    "KODEHUB_BIN",
+    "RUST_LOG",
+];
+
+/// The command line of an agent job: the role and the task, the same in every runtime.
+pub fn agent_command(spec: &JobSpec) -> Vec<String> {
+    vec![
+        "hosted-agent".into(),
+        "--role".into(),
+        spec.container_type.clone().unwrap_or_default(),
+        "--task".into(),
+        spec.input_key.clone(),
+    ]
+}
+
+/// The environment of a local agent process, in full.
+pub fn local_agent_env(spec: &JobSpec) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = AGENT_INHERITS
+        .iter()
+        .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
+        .collect();
+    env.extend(spec.env.iter().cloned());
+    env.extend(spec.secret_env.iter().cloned());
+    env
 }
 
 async fn run_local(
-    worker: &PathBuf,
+    worker: &std::path::Path,
     env: &[(String, String)],
     spec: &JobSpec,
 ) -> Result<JobOutcome> {
     let start = Instant::now();
-    let mut c = tokio::process::Command::new(worker);
-    c.arg(&spec.kind)
-        .arg("--input")
-        .arg(&spec.input_key)
-        .arg("--output")
-        .arg(&spec.output_key)
-        .kill_on_drop(true);
-    for (k, v) in env
-        .iter()
-        .chain(spec.env.iter())
-        .chain(spec.secret_env.iter())
-    {
-        c.env(k, v);
+    let agent = spec.kind == "agent";
+    let program = if agent {
+        local_agent_bin()
+    } else {
+        worker.to_path_buf()
+    };
+    let mut c = tokio::process::Command::new(&program);
+    c.kill_on_drop(true);
+    if agent {
+        // a client of the API: its own short environment, never this process's
+        c.args(&agent_command(spec)[1..]).env_clear();
+        for (k, v) in local_agent_env(spec) {
+            c.env(k, v);
+        }
+    } else {
+        c.arg(&spec.kind)
+            .arg("--input")
+            .arg(&spec.input_key)
+            .arg("--output")
+            .arg(&spec.output_key);
+        for (k, v) in env
+            .iter()
+            .chain(spec.env.iter())
+            .chain(spec.secret_env.iter())
+        {
+            c.env(k, v);
+        }
     }
     let out = tokio::time::timeout(spec.timeout, c.output())
         .await
         .map_err(|_| RunnerError::Build(format!("{} job timed out", spec.kind)))?
-        .map_err(|e| RunnerError::Invalid(format!("cannot start {}: {e}", worker.display())))?;
+        .map_err(|e| RunnerError::Invalid(format!("cannot start {}: {e}", program.display())))?;
     let logs = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -208,6 +282,40 @@ impl Kubernetes {
         }
     }
 
+    /// The pods of the namespace that belong to Kodehub (they carry `kodehub/layer`), as the
+    /// cluster reports them: for the orchestration agent's health check (build spec O-2).
+    pub async fn list_pods(&self) -> Result<Vec<Value>> {
+        let v = self
+            .call(
+                reqwest::Method::GET,
+                &format!(
+                    "/api/v1/namespaces/{}/pods?labelSelector=kodehub%2Flayer",
+                    self.namespace
+                ),
+                None,
+            )
+            .await?;
+        Ok(v["items"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Delete one pod; its Deployment or StatefulSet starts a fresh one (a restart).
+    pub async fn delete_pod(&self, name: &str) -> Result<()> {
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+        {
+            return Err(RunnerError::Invalid(format!("`{name}` is not a pod name")));
+        }
+        self.call(
+            reqwest::Method::DELETE,
+            &format!("/api/v1/namespaces/{}/pods/{name}", self.namespace),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// The name of a job: `core-worker-<role>-<hint>-<id>` or `hosted-agent-<hint>-<id>`.
     pub fn job_name(spec: &JobSpec, id: &str) -> String {
         let hint: String = spec
@@ -276,8 +384,10 @@ impl Kubernetes {
                 .chain(spec.secret_env.iter())
                 .any(|(name, _)| name == k)
         };
+        let agent = spec.kind == "agent";
         let mut env = Vec::new();
-        if !given("KODEHUB_STORAGE_URL") {
+        // an agent is a client of the API: it is never given the hub's storage (F-2)
+        if !agent && !given("KODEHUB_STORAGE_URL") {
             env.push(json!({"name": "KODEHUB_STORAGE_URL", "value": std::env::var("KODEHUB_STORAGE_URL").unwrap_or_else(|_| "http://core-storage:9000".into())}));
             if !given("KODEHUB_STORAGE_TOKEN") {
                 env.push(json!({"name": "KODEHUB_STORAGE_TOKEN", "valueFrom": {"secretKeyRef": {"name": "kodehub-secrets", "key": "storage-token"}}}));
@@ -299,7 +409,26 @@ impl Kubernetes {
             }
         }
         let (layer, workload) = Self::workload_of(&spec.kind);
-        let labels = json!({"app": workload, "kodehub/layer": layer, "kodehub/role": spec.kind});
+        let mut labels =
+            json!({"app": workload, "kodehub/layer": layer, "kodehub/role": spec.kind});
+        let command = if agent {
+            // which of Kodehub's agents this one is (a label value has no colon)
+            labels["agent-role"] = json!(spec
+                .container_type
+                .clone()
+                .unwrap_or_default()
+                .replace(':', "."));
+            agent_command(spec)
+        } else {
+            vec![
+                "kodehub-worker".to_string(),
+                spec.kind.clone(),
+                "--input".into(),
+                spec.input_key.clone(),
+                "--output".into(),
+                spec.output_key.clone(),
+            ]
+        };
         json!({
             "apiVersion": "batch/v1", "kind": "Job",
             "metadata": {"name": name, "labels": labels},
@@ -316,7 +445,7 @@ impl Kubernetes {
                             "name": spec.kind,
                             "image": self.image_for(spec),
                             "imagePullPolicy": "Never",
-                            "command": ["kodehub-worker", spec.kind, "--input", spec.input_key, "--output", spec.output_key],
+                            "command": command,
                             "env": env,
                             "workingDir": "/work",
                             "volumeMounts": [{"name": "work", "mountPath": "/work"}],
@@ -547,8 +676,15 @@ mod tests {
             let image_name = image.rsplit('/').next().unwrap();
             assert!(image_name.starts_with("core-") || image_name.starts_with("hosted-"));
             // one entrypoint, the role is its argument
-            assert_eq!(c["command"][0], "kodehub-worker");
-            assert_eq!(c["command"][1], kind);
+            if kind == "agent" {
+                assert_eq!(
+                    c["command"],
+                    json!(["hosted-agent", "--role", "", "--task", "in"])
+                );
+            } else {
+                assert_eq!(c["command"][0], "kodehub-worker");
+                assert_eq!(c["command"][1], kind);
+            }
         }
         // an empty name hint still gives a valid name
         let name = Kubernetes::job_name(&spec("build", None, ""), "abc123");
@@ -616,5 +752,94 @@ mod tests {
                 "{name}: a build or test job gets its storage and nothing else, never a model credential"
             );
         }
+    }
+
+    /// Build spec F-2, F-3: Kodehub's own agent is the one image started with a role. It is
+    /// given the hub's address, its task and its task's token; never the hub's storage, its
+    /// database or anything else of the hub's.
+    #[test]
+    fn an_agent_job_is_given_a_role_and_no_private_access() {
+        let k = k8s();
+        let mut s = spec("agent", Some("review"), "review-at-1");
+        s.input_key = "at-1".into();
+        s.env = vec![("KODEHUB_HUB_URL".into(), "http://core-gateway:7878".into())];
+        s.secret_env = vec![
+            ("KODEHUB_AGENT_TOKEN".into(), "khi_secret-value".into()),
+            (
+                "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                "model-secret-value".into(),
+            ),
+        ];
+        let m = k.job_manifest_with_secret("hosted-agent-x", &s, Some("hosted-agent-x-cred"));
+        let c = &m["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["image"], "kodehub/hosted-agent:dev");
+        assert_eq!(
+            c["command"],
+            json!(["hosted-agent", "--role", "review", "--task", "at-1"])
+        );
+        assert_eq!(m["metadata"]["labels"]["kodehub/layer"], "hosted");
+        assert_eq!(m["metadata"]["labels"]["agent-role"], "review");
+        let names: Vec<&str> = c["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "KODEHUB_HOME",
+                "CARGO_HOME",
+                "KODEHUB_HUB_URL",
+                "KODEHUB_AGENT_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN"
+            ]
+        );
+        let text = m.to_string();
+        assert!(!text.contains("KODEHUB_STORAGE"), "{text}");
+        assert!(!text.contains("ARANGO"), "{text}");
+        assert!(
+            !text.contains("kodehub-secrets"),
+            "nothing from the hub's own Secret: {text}"
+        );
+        assert!(
+            !text.contains("secret-value"),
+            "credentials are by reference"
+        );
+        assert_eq!(
+            m["spec"]["template"]["spec"]["automountServiceAccountToken"],
+            false
+        );
+        // a custom type keeps its name in the command; the label has no colon
+        let mut s = spec("agent", Some("custom:policy"), "p");
+        s.input_key = "at-1".into();
+        let m = k.job_manifest("hosted-agent-y", &s);
+        assert_eq!(m["metadata"]["labels"]["agent-role"], "custom.policy");
+        assert_eq!(
+            m["spec"]["template"]["spec"]["containers"][0]["command"][2],
+            "custom:policy"
+        );
+
+        // on a laptop the agent is a subprocess with its own short environment
+        std::env::set_var("KODEHUB_ARANGO_PASSWORD", "not-for-agents");
+        std::env::set_var("KODEHUB_STORAGE_TOKEN", "not-for-agents");
+        let mut s = spec("agent", Some("coding"), "c");
+        s.env = vec![("KODEHUB_HUB_URL".into(), "http://127.0.0.1:7878".into())];
+        s.secret_env = vec![("KODEHUB_AGENT_TOKEN".into(), "khi_x".into())];
+        let env = local_agent_env(&s);
+        for (k, v) in &env {
+            assert!(
+                AGENT_INHERITS.contains(&k.as_str())
+                    || k == "KODEHUB_HUB_URL"
+                    || k == "KODEHUB_AGENT_TOKEN",
+                "{k} must not reach an agent"
+            );
+            assert_ne!(v, "not-for-agents");
+        }
+        assert!(env.iter().any(|(k, _)| k == "KODEHUB_AGENT_TOKEN"));
+        assert!(!AGENT_INHERITS.iter().any(|k| k.contains("ARANGO")
+            || k.contains("STORAGE")
+            || k.contains("SECRET")
+            || k.contains("ANTHROPIC")));
     }
 }

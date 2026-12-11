@@ -426,16 +426,29 @@ collection is undescribed, but does not validate them: `ontology_node_types` and
 `settings` (layered settings), `sessions`, `tokens` (personal, internal and agent-session
 access tokens, hashed), `agent_sessions` (one agent process wrapped by the Kodehub CLI: its
 heartbeat and lease, H-10), `locks` (a lease on an identity node held by an agent session,
-H-8; one document per node, carrying its project, D-097), `oauth_clients`, `oauth_codes`, `usage` (token metering), `notifications`,
+H-8; one document per node, carrying its project, D-097), `oauth_clients`, `oauth_codes`, `usage` (metering: tokens and compute time, by module), `notifications`,
 `schedule_triggers` (event-driven schedule firings), `import_staging` (a Git import's parsed
 units while the import agent maps them; project-scoped like graph data, but no edges touch it),
 `git_sync` (one document per project: what the hub remembers of the Git repository the CLI
 syncs it with, that is the commits the CLI pushed with the release or unit each one carried,
 the remote commits already turned into work items, and when the timer last ran; the hub
 never reads the repository itself, C-19),
+`agent_tasks` (one step handed to one of Kodehub's own agents: the `hosted-agent` process
+takes it and answers it through the API with the task's own short-lived token, and the
+record is removed when the step is over, F-2),
+`ops_actions` (the log of the orchestration agent: one document per action, one of the six
+of O-12, with its parameters and whether it was done),
 `agent_guard` (the guardrail counters of one agent: calls and writes per minute, failed test
 rounds, and a suspension, H-23), and `rollbacks` (one record per rollback of an agent's work:
 what was put back, what was flagged for retest, what was reverted with it, H-19 and H-20).
+
+Step S9 of the build spec (the hosted service layer) added to existing types: `hub_run` on a
+work item (set when this installation's own dispatcher or worker claimed it, so its compute
+time is metered under its module), `module`, `kind` and `compute_secs` on a `usage` record
+(metering by module: `testing`, `build_release`, `agents`, `core`), `address` on a deployer
+and the deployer kind `customer_target` (a place the customer names, F-7), and the secret
+kind `deploy_key`. What the orchestration agent has in effect (claiming paused for a scope,
+limits on ephemeral containers by type) is the document `meta/ops`.
 
 Step S7 of the build spec also added properties to existing types: `worker`, `worker_name`,
 `external` and an always-set `platform` on `test_logs`, and `worker` on `builds` (who ran or
@@ -572,10 +585,12 @@ the spec's tables do not list (D-083).
 | `rollback` | `rollbacks` | system | — | One rollback of an agent's work: what was put back, what was flagged for retest, what was reverted with it (H-19, H-20). |
 | `oauth_client` | `oauth_clients` | system | — | A registered OAuth client of the remote MCP endpoint. |
 | `oauth_code` | `oauth_codes` | system | — | A one-time OAuth authorization code. |
-| `usage_record` | `usage` | system | — | Token metering for one model call. |
+| `usage_record` | `usage` | system | — | Metering, by module (A6, F-5): the tokens of one model call, or the compute time of one piece of work this installation ran itself. |
 | `notification` | `notifications` | system | — | A notice for the people of a project. |
 | `schedule_trigger` | `schedule_triggers` | system | — | An event-driven schedule firing. |
 | `import_unit` | `import_staging` | system | — | A Git import's parsed unit while the import agent maps it. |
+| `agent_task` | `agent_tasks` | system | — | One step handed to one of Kodehub's own agents: taken and answered through the API with the task's own token, then removed (F-2). |
+| `ops_action` | `ops_actions` | system | — | One action of the orchestration agent, one of the six of O-12, with its parameters and outcome. Every action is logged. |
 | `git_sync_state` | `git_sync` | system | — | What the hub remembers of a project's Git repository: the commits the CLI pushed, how far it has read, when the timer last ran (C-19). |
 | `ontology_node_type` | `ontology_node_types` | system | — | A node type of this ontology (N-1). |
 | `ontology_edge_type` | `ontology_edge_types` | system | — | An edge type of this ontology (N-1). |
@@ -725,6 +740,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `submitted_by` | text | `sys` |  | added. The agent session that handed the work in. |
 | `agent_test_reports` | list | `sys` |  | added. Test results the agent reported. Not formal: the hub's own runs decide acceptance. |
 | `worker_plan` | any | `sys` |  | added. What a worker was handed when it claimed a test run: the bundles (by closure hash) and their tests (O-4). |
+| `hub_run` | boolean | `sys` |  | added. Set when this installation's own dispatcher or worker claimed the work: its compute time is then metered under its module (F-5). |
 | `rolled_back` | any | `sys` |  | added. Set when the accepted work was rolled back: by whom, when, and the rollback record (H-19). |
 | `based_on_release` | text | `sys` |  | added. For a change found in Git: the label of the exact release it was made against (C-20). |
 | `git` | any | `sys` |  | added. For a change found in Git: the commit, its author and message, the repository and branch. |
@@ -1274,7 +1290,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `name` | text | `opt` |  | added |
 | `environment` | text | `opt` |  | added. Its environment (also the has_deployer edge). |
 | `target` | text | `opt` |  | added. Its deploy target (also the has_deployer edge). |
-| `kind` | text | `opt` |  | added. k8s_namespace in the pilot. |
+| `kind` | text | `opt` |  | added. k8s_namespace (the environment's namespace in this cluster) or customer_target (a place the customer names, F-7). |
+| `address` | text | `opt` |  | added. For customer_target: where the release is delivered. The credential for it is a secret (kind deploy_key), never stored here. |
 
 #### `deployment` (collection `deployments`)
 

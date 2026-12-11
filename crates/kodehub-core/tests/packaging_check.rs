@@ -2,7 +2,9 @@
 //! criteria 1 and 7):
 //!
 //! - `scripts/check-packaging.sh` (P-1, P-3): names, layer labels and layer directories;
-//! - `scripts/check-layers.sh` (P-4): core code never depends on hosted code.
+//! - `scripts/check-layers.sh` (P-4): core code never depends on hosted code;
+//! - `scripts/check-no-llm.sh` (A2, O-3; plan step S9, criterion 4): the hub never links a
+//!   client of a generative model.
 //!
 //! Each rule is broken on purpose in a scratch copy and the check must fail, naming what is
 //! wrong; the clean copy and the repository itself must pass.
@@ -427,4 +429,146 @@ fn every_worker_image_is_built_on_the_one_worker_base() {
         .next_back()
         .unwrap();
     assert_eq!(last, "kodehub/core-worker:dev");
+}
+
+// ---- A2, O-3: the hub itself calls no generative model ----
+
+const LLM: &str = "[package.metadata.kodehub]\nlayer = \"hosted\"\nllm = true\n";
+
+/// Three crates: `hub` (core), `glue` (hosted), `modelclient` (hosted, calls a model).
+fn llm_workspace(name: &str, hub_table: &str, glue_table: &str, hub_src: &str) -> PathBuf {
+    let d = scratch(name);
+    write(
+        &d,
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+    );
+    let pkg = |n: &str, meta: &str, table: &str| {
+        format!(
+            "[package]\nname = \"{n}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{meta}\n{table}\n"
+        )
+    };
+    write(&d, "crates/hub/Cargo.toml", &pkg("hub", CORE, hub_table));
+    write(&d, "crates/hub/src/lib.rs", hub_src);
+    write(&d, "crates/glue/Cargo.toml", &pkg("glue", CORE, glue_table));
+    write(&d, "crates/glue/src/lib.rs", "");
+    write(
+        &d,
+        "crates/modelclient/Cargo.toml",
+        &pkg("modelclient", LLM, ""),
+    );
+    write(
+        &d,
+        "crates/modelclient/src/lib.rs",
+        "pub const URL: &str = \"https://api.anthropic.com/v1/messages\";\n",
+    );
+    d
+}
+
+#[test]
+fn a_hub_crate_that_links_a_model_client_fails_the_check() {
+    const DEP: &str = "modelclient = { path = \"../modelclient\" }";
+    for (name, hub_table, glue_table, path) in [
+        (
+            "llm-direct",
+            format!("[dependencies]\n{DEP}"),
+            String::new(),
+            "hub -> modelclient",
+        ),
+        (
+            "llm-dev",
+            format!("[dev-dependencies]\n{DEP}"),
+            String::new(),
+            "hub -> modelclient",
+        ),
+        // through another crate: the path is printed
+        (
+            "llm-transitive",
+            "[dependencies]\nglue = { path = \"../glue\" }".to_string(),
+            format!("[dependencies]\n{DEP}"),
+            "hub -> glue -> modelclient",
+        ),
+    ] {
+        let d = llm_workspace(name, &hub_table, &glue_table, "");
+        let (ok, out) = run("check-no-llm.sh", Some(&d));
+        assert!(
+            !ok,
+            "{name}: the check passed a planted model client\n{out}"
+        );
+        assert!(
+            out.contains("hub crate hub depends on modelclient, which calls a generative model"),
+            "{name}: {out}"
+        );
+        assert!(out.contains(path), "{name}: {out}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[test]
+fn a_model_endpoint_in_hub_source_and_a_core_crate_marked_llm_fail_the_check() {
+    // no dependency at all, but the hub's own source talks to a model
+    let d = llm_workspace(
+        "llm-endpoint",
+        "",
+        "",
+        "pub fn ask() -> &'static str {\n    \"https://api.openai.com/v1/chat/completions\"\n}\n",
+    );
+    let (ok, out) = run("check-no-llm.sh", Some(&d));
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("crates/hub/src/lib.rs:2 names a model endpoint"),
+        "{out}"
+    );
+    std::fs::remove_dir_all(&d).unwrap();
+
+    // a crate that calls a model cannot be declared part of the core
+    let d = llm_workspace("llm-in-core", "", "", "");
+    write(
+        &d,
+        "crates/modelclient/Cargo.toml",
+        "[package]\nname = \"modelclient\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[package.metadata.kodehub]\nlayer = \"core\"\nllm = true\n",
+    );
+    let (ok, out) = run("check-no-llm.sh", Some(&d));
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("modelclient calls a model (llm = true) and must be in the hosted layer"),
+        "{out}"
+    );
+    std::fs::remove_dir_all(&d).unwrap();
+
+    // the clean tree passes: a model client exists, and nothing of the hub reaches it
+    let d = llm_workspace(
+        "llm-clean",
+        "[dependencies]\nglue = { path = \"../glue\" }",
+        "",
+        "",
+    );
+    let (ok, out) = run("check-no-llm.sh", Some(&d));
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("crates that call a model: modelclient"),
+        "{out}"
+    );
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn this_repositorys_hub_links_no_model_client() {
+    let (ok, out) = run("check-no-llm.sh", None);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("crates that call a model: kodehub-hosted-agent"),
+        "{out}"
+    );
+    // the two hub binaries of the plan's criterion are binaries of a core crate
+    let manifest =
+        std::fs::read_to_string(repo().join("crates/kodehub-server/Cargo.toml")).unwrap();
+    for needle in [
+        "name = \"core-gateway\"",
+        "name = \"kodehub-server\"",
+        "layer = \"core\"",
+    ] {
+        assert!(manifest.contains(needle), "{needle}");
+    }
+    assert!(!manifest.contains("kodehub-hosted-agent"));
 }

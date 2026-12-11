@@ -1,5 +1,26 @@
-import { localKey, type Json } from "../lib/api";
+import { useEffect, useState } from "react";
+import { api, localKey, type Json } from "../lib/api";
 import { Bot, Rocket, TerminalIcon } from "./icons";
+
+/** Shown while no new work is claimed: paused by the setting, or stopped at the budget. */
+function ClaimingBadge() {
+  const [st, setSt] = useState<Json>(null);
+  useEffect(() => {
+    let live = true;
+    const look = () => api.opsStatus().then((v) => { if (live) setSt(v); }).catch(() => {});
+    // the first look waits for a tick: opening a page asks for nothing it does not show (C6.4)
+    const t = setInterval(look, 2000);
+    return () => { live = false; clearInterval(t); };
+  }, []);
+  const paused = st?.paused?.app || st?.project?.paused;
+  const stopped = st?.project?.claiming === "stopped";
+  if (!paused && !stopped) return null;
+  return (
+    <span className="badge risk" data-testid="work-paused" title={st?.project?.why ?? "No new work is claimed until the setting Pause all work is cleared"}>
+      {paused ? "Work paused" : "No new work: budget reached"}
+    </span>
+  );
+}
 
 export function StatusBar({ environment, setEnvironment, environments, settings, onSetToken, onSetBackend, onReleases, onTerminal, terminalOpen, health }: {
   environment: string; setEnvironment: (e: string) => void; environments: Json[]; settings: Json;
@@ -37,6 +58,7 @@ export function StatusBar({ environment, setEnvironment, environments, settings,
         </div>
       )}
       <span className="faint mono" style={{ fontSize: 11 }}>{ag.model}</span>
+      <ClaimingBadge />
       <span className="spacer" />
       <span className="faint" style={{ fontSize: 11.5 }}>ArangoDB {health?.db?.version ?? "…"} · {health?.db?.database}</span>
       <button className="btn sm" onClick={onReleases} data-testid="open-releases"><Rocket size={12} /> Releases</button>

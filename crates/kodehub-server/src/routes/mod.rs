@@ -1,6 +1,7 @@
 //! HTTP routes. Every operation in doc 04's graph API has a route here; MCP tools map onto
 //! these 1:1 via `kodehub_core::tools`.
 
+pub mod agent_tasks;
 pub mod agents;
 pub mod c4;
 pub mod deploy;
@@ -10,6 +11,7 @@ pub mod hub;
 pub mod identity;
 pub mod oauth;
 pub mod ontology;
+pub mod ops;
 pub mod project_init;
 pub mod proposals;
 pub mod queue;
@@ -52,6 +54,9 @@ pub fn api() -> Router<AppState> {
             get(oauth::authorize_page).post(oauth::authorize_submit),
         )
         .route("/oauth/token", post(oauth::token))
+        .route("/api/ops/metrics", get(ops::metrics))
+        .route("/api/ops/actions", get(ops::actions).post(ops::act))
+        .route("/api/ops/status", get(ops::status))
         .route("/mcp", post(oauth::mcp))
         .route("/api/health", get(graph::health))
         // accounts, orgs, projects, agent users, tokens, settings, credentials, audit
@@ -173,6 +178,7 @@ pub fn api() -> Router<AppState> {
         .route("/api/test-now", post(queue::test_now))
         .route("/api/intents", get(queue::intents))
         .route("/api/spend", get(queue::spend))
+        .route("/api/usage", get(queue::metering))
         .route("/api/work-items/unblock", post(queue::unblock))
         .route("/api/approvals", get(queue::approvals))
         .route("/api/approvals/{key}/decide", post(queue::decide))
@@ -380,6 +386,15 @@ pub fn api() -> Router<AppState> {
             get(deploy::get_release).patch(deploy::patch_release),
         )
         .route("/api/releases/{key}/verify", get(deploy::verify_release))
+        .route(
+            "/api/releases/{key}/download",
+            get(deploy::download_release),
+        )
+        .route(
+            "/api/releases/{key}/contents",
+            get(deploy::release_contents),
+        )
+        .route("/api/deployers/{key}", put(deploy::put_deployer))
         .route("/api/releases/{key}/freeze", post(deploy::freeze_release))
         .route("/api/releases/{key}/current", post(deploy::make_current))
         .route("/api/releases/{key}/hotfix", post(deploy::hotfix))
@@ -438,6 +453,12 @@ pub fn api() -> Router<AppState> {
         .route("/api/worker/complete", post(worker::complete))
         .route("/api/worker/fail", post(worker::fail))
         .route("/api/test-results", post(worker::external_results))
+        // Kodehub's own agents take their task and answer it through the API (F-2)
+        .route("/api/agent-tasks/{id}", get(agent_tasks::take))
+        .route(
+            "/api/agent-tasks/{id}/result",
+            post(agent_tasks::answer.layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))),
+        )
         // embedded terminal
         .route("/api/terminal", get(terminal::ws))
         .route("/api/terminal/mcp-command", get(terminal::mcp_command))

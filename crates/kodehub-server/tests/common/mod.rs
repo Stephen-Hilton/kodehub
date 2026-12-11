@@ -32,6 +32,9 @@ pub struct TestServer {
     pub url: String,
     /// The server behind the gateway (the same as `url` when there is no gateway).
     pub orchestrator_url: String,
+    /// The hub's own gateway. The same as `url` unless callers come through a second gateway
+    /// in forward mode.
+    pub gateway_url: String,
     pub store: Store,
     pub state: AppState,
     http: reqwest::Client,
@@ -57,21 +60,41 @@ impl TestServer {
     }
 
     /// `KODEHUB_TEST_VIA_GATEWAY=1` puts `core-gateway` in front of every test server, so a
-    /// whole suite can be run through it (`make test-gateway`).
+    /// whole suite can be run through it (`make test-gateway`). `KODEHUB_TEST_VIA_FORWARD=1`
+    /// adds a second gateway in forward mode in front of that one (`make test-forward`, build
+    /// spec O-5): callers then reach the hub as a customer's cluster reaches a hosted core.
     pub async fn start_with(prefix: &str, f: impl FnOnce(&mut AppState, &str)) -> TestServer {
-        let via = std::env::var("KODEHUB_TEST_VIA_GATEWAY").as_deref() == Ok("1");
-        Self::start_inner(prefix, f, via).await
+        let forward = std::env::var("KODEHUB_TEST_VIA_FORWARD").as_deref() == Ok("1");
+        let via = forward || std::env::var("KODEHUB_TEST_VIA_GATEWAY").as_deref() == Ok("1");
+        Self::start_inner(prefix, f, via, forward).await
     }
 
     /// A hub as deployed: `core-orchestrator` reachable only through `core-gateway`.
     pub async fn start_behind_gateway(prefix: &str) -> TestServer {
-        Self::start_inner(prefix, |_, _| {}, true).await
+        Self::start_inner(prefix, |_, _| {}, true, false).await
+    }
+
+    /// A hosted core (orchestrator behind its gateway) reached through a second gateway in
+    /// forward mode, as from a customer's own cluster. `url` is the forwarding gateway.
+    pub async fn start_behind_forward(prefix: &str) -> TestServer {
+        Self::start_inner(prefix, |_, _| {}, true, true).await
+    }
+
+    /// One more gateway in forward mode in front of the hub at `core` (another customer
+    /// cluster, another machine). Returns its address.
+    pub async fn forwarding_gateway(core: &str) -> String {
+        let fl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", fl.local_addr().unwrap());
+        let g = kodehub_server::gateway::Gateway::forwarding(core, None);
+        tokio::spawn(async move { kodehub_server::gateway::serve(fl, g).await.unwrap() });
+        url
     }
 
     async fn start_inner(
         prefix: &str,
         f: impl FnOnce(&mut AppState, &str),
         gateway: bool,
+        forward: bool,
     ) -> TestServer {
         let store = temp_store(prefix).await.expect("arangodb reachable");
         let mut cfg = Config::default();
@@ -79,6 +102,7 @@ impl TestServer {
         let mut state = AppState::new(store.clone(), runner(), cfg);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let orchestrator_url = format!("http://{}", listener.local_addr().unwrap());
+        let mut gateway_url = orchestrator_url.clone();
         let url = if gateway {
             let gl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", gl.local_addr().unwrap());
@@ -90,7 +114,12 @@ impl TestServer {
                 GATEWAY_SECRET,
             );
             tokio::spawn(async move { kodehub_server::gateway::serve(gl, g).await.unwrap() });
-            url
+            gateway_url = url.clone();
+            if forward {
+                Self::forwarding_gateway(&url).await
+            } else {
+                url
+            }
         } else {
             orchestrator_url.clone()
         };
@@ -134,6 +163,7 @@ impl TestServer {
         TestServer {
             url,
             orchestrator_url,
+            gateway_url,
             store,
             state,
             http,

@@ -9,7 +9,9 @@ metadata:
   namespace: kodehub
   labels: { kodehub/layer: core }
 ---
-# The orchestrator starts the ephemeral containers (build, test, Git, agent Jobs).
+# The orchestrator starts the ephemeral containers (build, test, Git, agent Jobs). The
+# orchestration agent in it reads the health of the namespace's pods and restarts an
+# unhealthy one by deleting it (build spec O-12).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -23,6 +25,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/log"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "delete", "get"]
@@ -86,6 +91,10 @@ spec:
             # only calls that came through core-gateway are served
             - name: KODEHUB_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: gateway-secret } }
+            # the orchestration agent signs in with this; it opens /api/ops/ and nothing else
+            - name: KODEHUB_ORCHESTRATION_TOKEN
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: orchestration-token } }
+            - { name: KODEHUB_OPS_SECS, value: "5" }
             - { name: KODEHUB_STORAGE_URL, value: "http://core-storage:9000" }
             - name: KODEHUB_STORAGE_TOKEN
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: storage-token } }

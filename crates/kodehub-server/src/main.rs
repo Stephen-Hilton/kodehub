@@ -65,6 +65,21 @@ async fn main() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600))?;
     }
+    // the orchestration agent: on by default, `KODEHUB_OPS_SECS=0` turns it off
+    let jobs = kodehub_runner::jobs::JobRuntime::from_env();
+    state.ops_secs = match std::env::var("KODEHUB_OPS_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        Some(0) => None,
+        Some(n) => Some(n),
+        None => Some(15),
+    };
+    if let kodehub_runner::jobs::JobRuntime::Kubernetes(k) = &jobs {
+        state.cluster = Some(std::sync::Arc::new(kodehub_server::ops::KubernetesCluster(
+            k.clone(),
+        )));
+    }
     // the orchestrator's container work (test runs in build/test containers)
     if std::env::var("KODEHUB_WORKER").as_deref() != Ok("off") {
         let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "orchestrator".into());
@@ -72,7 +87,7 @@ async fn main() -> anyhow::Result<()> {
             store: state.store.clone(),
             runner: state.runner.clone(),
             storage: kodehub_storage::StorageClient::from_env_or_local(&state.runner.home),
-            jobs: kodehub_runner::jobs::JobRuntime::from_env(),
+            jobs,
             owner: format!("{host}-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]),
             events: state.events.clone(),
         }

@@ -1,9 +1,11 @@
 # hosted-agent: the one small base image of the agents Kodehub runs (spec §4.1, build spec
-# A7), built on the worker base. It holds the kodehub-worker entrypoint (`agent`), the
-# kodehub CLI as the agent's MCP server (read-only graph tools), and the official `claude` CLI
-# (a standalone native binary; Node is only used to fetch it, in the builder stage). A role,
-# instructions, tools and context are supplied per task; nothing is baked in.
-FROM kodehub/core-orchestrator:dev AS kodehub
+# A7, F-2), built on the worker base. It holds the `hosted-agent` program (started with a
+# role and a task: `hosted-agent --role <role> --task <id>`), the kodehub CLI as the agent's
+# MCP server (read-only graph tools), and the official `claude` CLI (a standalone native
+# binary; Node is only used to fetch it, in the builder stage). The agent takes its task from
+# the hub through the API and answers the same way; a role, instructions, tools and context
+# are supplied per task, and nothing is baked in. It is the only image that calls a model.
+FROM kodehub/hosted-bins:dev AS bins
 
 FROM kodehub/core-worker:dev AS claude
 USER root
@@ -20,7 +22,6 @@ RUN set -eux; \
 
 FROM kodehub/core-worker:dev
 COPY --from=claude /claude /usr/local/bin/claude
-COPY --from=kodehub /usr/local/bin/kodehub /usr/local/bin/kodehub
-COPY --from=kodehub /app/recordings /app/recordings
+COPY --from=bins /hosted-agent /kodehub /usr/local/bin/
 ENV KODEHUB_HOME=/work/kode
 WORKDIR /work

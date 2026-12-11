@@ -1,0 +1,32 @@
+[package]
+name = "kodehub-hosted-ops"
+version.workspace = true
+edition.workspace = true
+description = "hosted-ops: the hosted service layer's own program. Which modules a customer has chosen (Core, Testing, Build and release, Agents by role, Everything, and the standard bundles), metering per module, and the budget. A client of the hub's API"
+
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh)
+[package.metadata.kodehub]
+layer = "hosted"
+
+[[bin]]
+name = "hosted-ops"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+kodehub-core.workspace = true
+kodehub-store.workspace = true
+kodehub-runner.workspace = true
+kodehub-server = { path = "../kodehub-server" }
+kodehub-storage.workspace = true
+uuid.workspace = true

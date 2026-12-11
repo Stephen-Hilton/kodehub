@@ -77,10 +77,24 @@ impl Store {
             if self.project_permission(by, project).await? < Some(Permission::Write) {
                 continue;
             }
-            if self.project_at_budget(project).await.unwrap_or(false) {
+            if self.claims_stopped(project).await.unwrap_or(None).is_some() {
+                continue;
+            }
+            // the installation's own worker runs the tests of projects whose testing the
+            // installation runs (F-1); a customer's worker is not held back by that
+            if is_core_worker(by) && !self.hub_runs(project).await?.testing {
                 continue;
             }
             if let Some(claimed) = self.try_claim(&w, owner, lease_secs).await? {
+                if is_core_worker(by) {
+                    // run by this installation itself: its compute is metered (F-5)
+                    let mut claimed = claimed;
+                    let key = claimed["_key"].as_str().unwrap_or_default().to_string();
+                    self.g_patch(crate::queue::WORK_ITEMS, &key, &json!({"hub_run": true}))
+                        .await?;
+                    claimed["hub_run"] = json!(true);
+                    return Ok(Some(claimed));
+                }
                 return Ok(Some(claimed));
             }
         }

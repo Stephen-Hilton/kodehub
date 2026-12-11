@@ -25,6 +25,8 @@ const STORAGE_PORT = 7990;
 const CLUSTER_STORE_PORT = 7991;
 const UI_PORT = 1431;
 const GATEWAY_SECRET = "e2e-gateway-secret-0123456789";
+// the orchestration agent's own token, shared by the hub and its gateway (build spec O-2)
+const ORCHESTRATION_TOKEN = "e2e-orchestration-agent-token-0123456789";
 const objects = path.join(home, `objects-${db}`);
 process.env.KODEHUB_E2E_OBJECTS = objects;
 const bin = (name: string) => path.join(repo, "target/debug", name);
@@ -87,6 +89,9 @@ export default defineConfig({
         ...arango,
         KODEHUB_BIND: `127.0.0.1:${ORCHESTRATOR_PORT}`,
         KODEHUB_GATEWAY_SECRET: GATEWAY_SECRET,
+        KODEHUB_ORCHESTRATION_TOKEN: ORCHESTRATION_TOKEN,
+        // the orchestration agent looks every second, so a changed setting takes effect at once
+        KODEHUB_OPS_SECS: "1",
         KODEHUB_INTERNAL_URL: `http://127.0.0.1:${SERVER_PORT}`,
         KODEHUB_STORAGE_URL: `http://127.0.0.1:${STORAGE_PORT}`,
         KODEHUB_STORAGE_TOKEN: "e2e-storage",
@@ -107,6 +112,7 @@ export default defineConfig({
         ...arango,
         KODEHUB_GATEWAY_BIND: `127.0.0.1:${SERVER_PORT}`,
         KODEHUB_GATEWAY_SECRET: GATEWAY_SECRET,
+        KODEHUB_ORCHESTRATION_TOKEN: ORCHESTRATION_TOKEN,
         KODEHUB_ORCHESTRATOR_URL: `http://127.0.0.1:${ORCHESTRATOR_PORT}`,
         KODEHUB_HOME: home,
       },

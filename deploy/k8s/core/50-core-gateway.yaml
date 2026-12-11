@@ -37,6 +37,9 @@ spec:
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: arango-password } }
             - name: KODEHUB_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: gateway-secret } }
+            # the orchestration agent's token: it opens /api/ops/ and nothing else (O-2)
+            - name: KODEHUB_ORCHESTRATION_TOKEN
+              valueFrom: { secretKeyRef: { name: kodehub-secrets, key: orchestration-token } }
             # the installation's own worker signs in with this; it opens the worker routes only
             - name: KODEHUB_WORKER_TOKEN
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: worker-token } }

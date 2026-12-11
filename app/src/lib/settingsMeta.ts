@@ -37,6 +37,16 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
     ],
   },
   {
+    key: "pause_all_work",
+    label: "Pause all work",
+    kind: "bool",
+    help: [
+      "Stops new work from being claimed on this project: no agent and no worker, Kodehub's or your own, starts anything new. Default: off.",
+      "On: work already under way finishes and is accepted as usual; everything else waits in the queue, and nothing is lost. The orchestration agent sees the change within seconds and pauses claiming; the status bar then shows Work paused.",
+      "Off: claiming resumes where it stopped. Use it to stop spending while you rethink the design, or before maintenance.",
+    ],
+  },
+  {
     key: "retry_limit",
     label: "Rework cycles before escalating to an architect agent",
     kind: "number",
@@ -141,7 +151,7 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
     advanced: true,
     help: [
       "A ceiling on how many agents of the built-in types work on this project at the same moment, whatever the cap on each agent type says. Work beyond it waits in the queue. Default: empty, no ceiling (only the caps on the agent types apply).",
-      "The sysadmin agent may tune the caps of the agent types; it can never raise this number. Set it to bound spending and load at once; clear the field to remove the ceiling. 0 stops all agents.",
+      "The orchestration agent lowers the caps of the agent types when a budget is nearly spent; it can never raise this number. Set it to bound spending and load at once; clear the field to remove the ceiling. 0 stops all agents.",
     ],
   },
   {
@@ -273,7 +283,9 @@ export const NOT_SHOWN: Record<string, string> = {
   open_registration: "applies to the whole installation (app scope only)",
   lease_secs: "registered, but no code reads it yet (workers pass their own lease length)",
   test_levels_up: "registered, but no code reads it yet",
-  agent_model: "registered, but no code reads it yet (the backend's own configuration picks the model)",
+  agent_model: "the model for every agent role without one of its own; the model of a role is set on its agent type",
+  ephemeral_containers: "applies to the whole installation (app scope only): how many build, test and agent containers run at once",
+  hub_runs: "set by the hosted service (hosted-ops), not in a project: which modules Kodehub itself runs",
 };
 
 export const CADENCE_LEVELS = ["code", "component", "container", "context", "project"] as const;

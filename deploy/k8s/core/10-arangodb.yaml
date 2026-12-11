@@ -33,6 +33,9 @@ spec:
           env:
             - name: ARANGO_ROOT_PASSWORD
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: arango-password } }
+            # ArangoDB sizes its caches from the machine's memory, not from this container's
+            # limit: tell it the limit, or it grows into it and stalls (D-129)
+            - { name: ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY, value: "2G" }
           ports: [{ containerPort: 8529 }]
           readinessProbe:
             httpGet: { path: /_admin/server/availability, port: 8529 }

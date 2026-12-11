@@ -1,0 +1,35 @@
+# hosted-ops: the hosted service layer's own program (build spec A6, A7). It keeps the hub in
+# step with the `hosted-modules` settings: which modules Kodehub runs for this customer, and
+# the budget cap. It is a client of the hub through the gateway, signed in as the operator's
+# account; it has no database or object-store address. The agents Kodehub runs for the
+# chosen roles are `hosted-agent` Jobs, started by the hub from the one `hosted-agent` image.
+#
+# The operator's account is an administrator of the customer's core, kept in the Secret
+# `hosted-ops` (keys `username`, `password`), which is created when the customer is set up.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hosted-ops
+  namespace: kodehub
+  labels: { kodehub/layer: hosted }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: hosted-ops } }
+  template:
+    metadata:
+      labels: { app: hosted-ops, kodehub/layer: hosted }
+    spec:
+      containers:
+        - name: hosted-ops
+          image: kodehub/hosted-ops:dev
+          imagePullPolicy: IfNotPresent
+          args: ["hosted-ops", "serve", "--dir", "/etc/kodehub/hosted-modules"]
+          env:
+            - { name: KODEHUB_HUB_URL, value: "http://core-gateway.kodehub.svc:7878" }
+            - name: KODEHUB_OPS_USER
+              valueFrom: { secretKeyRef: { name: hosted-ops, key: username } }
+            - name: KODEHUB_OPS_PASSWORD
+              valueFrom: { secretKeyRef: { name: hosted-ops, key: password } }
+          volumeMounts: [{ name: modules, mountPath: /etc/kodehub/hosted-modules, readOnly: true }]
+          resources: { requests: { cpu: 10m, memory: 32Mi } }
+      volumes: [{ name: modules, configMap: { name: hosted-modules } }]

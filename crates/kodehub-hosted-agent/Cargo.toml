@@ -1,0 +1,41 @@
+[package]
+name = "kodehub-hosted-agent"
+version.workspace = true
+edition.workspace = true
+description = "hosted-agent: the one base image of the agents Kodehub runs. Started with a role, it takes one task from the hub through the API, calls the model, and hands the answer back"
+
+# build spec A7: the layer this crate belongs to (scripts/check-layers.sh). `llm = true`: this
+# crate calls a generative model, so no hub crate may depend on it (scripts/check-no-llm.sh,
+# build spec A2 and O-3)
+[package.metadata.kodehub]
+layer = "hosted"
+llm = true
+
+[[bin]]
+name = "hosted-agent"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+kodehub-core.workspace = true
+kodehub-agents.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+clap.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
+kodehub-store.workspace = true
+kodehub-runner.workspace = true
+kodehub-storage.workspace = true
+kodehub-server = { path = "../kodehub-server" }
+uuid.workspace = true

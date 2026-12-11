@@ -12,7 +12,7 @@ export KODEHUB_DB ?= kodehub
 -include local.mk
 export KODEHUB_ENV_FILE ?=
 
-.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms packaging layers mcp-drift test test-unit test-integration test-gateway app-check ui-test live-test live-agent-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
+.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms packaging layers no-llm mcp-drift test test-unit test-integration test-gateway test-forward app-check ui-test live-test live-agent-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
 
 help:
 	@echo "make up       the core in Kind (API, MCP and the web application through core-gateway on http://127.0.0.1:17878)"
@@ -22,8 +22,9 @@ help:
 	@echo "make desktop  Tauri desktop app (with make dev running)"
 	@echo "make live-test  live agent tests on the Claude Code backend (DEV#_TOKEN by name)"
 	@echo "make live-agent-test  one real agent wrapped by the CLI (KODEHUB_LIVE_AGENT_COMMAND, default: clauded 2)"
-	@echo "make check    fmt, clippy -D warnings, retired-terms, packaging, layer and MCP drift checks, unit + integration tests"
-	@echo "              (the server's again through the gateway), UI typecheck/unit + Playwright e2e, the cluster check"
+	@echo "make check    fmt, clippy -D warnings, retired-terms, packaging, layer, no-LLM and MCP drift checks, unit + integration"
+	@echo "              tests (the server's again through the gateway, and through a forwarding gateway), UI typecheck/unit"
+	@echo "              + Playwright e2e, the cluster check"
 	@echo "make ui-test  Playwright end-to-end tests of the desktop UI (web build)"
 
 # ArangoDB in the Kind cluster (creates the cluster on first use)
@@ -94,7 +95,13 @@ test-integration: db build
 test-gateway: db build
 	KODEHUB_TEST_VIA_GATEWAY=1 cargo test -p kodehub-server --test '*'
 
-test: test-unit test-integration test-gateway
+# The server's API suites a third time, through a second gateway in forward mode in front of
+# the hub's own gateway: a customer's cluster in front of a hosted core (build spec O-5:
+# "it accepts the same calls and returns the same results either way")
+test-forward: db build
+	KODEHUB_TEST_VIA_FORWARD=1 cargo test -p kodehub-server --test '*'
+
+test: test-unit test-integration test-gateway test-forward
 
 app-check:
 	@if [ -d app/node_modules ]; then cd app && npm run --silent typecheck && npm run --silent test:unit; else echo "app/node_modules missing: run 'cd app && npm install'"; exit 1; fi
@@ -111,12 +118,17 @@ packaging:
 layers:
 	scripts/check-layers.sh
 
+# The hub itself never calls a generative model (build spec A2, O-3): no core crate depends
+# on a crate that does, and no hub source names a model endpoint
+no-llm:
+	scripts/check-no-llm.sh
+
 # The CLI's local MCP endpoint and the gateway's MCP service offer the same tools, with the
 # same parameters and results, as recorded in docs/mcp-contract.json (build spec C-29)
 mcp-drift: build
 	scripts/check-mcp-drift.sh
 
-check: fmt lint terms packaging layers mcp-drift test app-check ui-test k8s-check
+check: fmt lint terms packaging layers no-llm mcp-drift test app-check ui-test k8s-check
 	@echo "make check: all green"
 
 # Live tests with real Claude Code agents (subscription token chosen by env var NAME).

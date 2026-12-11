@@ -360,3 +360,68 @@ pub async fn rollback(
     );
     Ok(Json(v))
 }
+
+// ---------------------------------------------------------------------- delivery (F-6, F-7)
+
+/// Download a release: the release record, the project as files, and its built artifacts,
+/// as one tar archive. Everything is handed back to the customer by default.
+pub async fn download_release(
+    State(s): State<AppState>,
+    Path(k): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let a = s.store.release_archive(&k).await?;
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/x-tar".to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", a.file_name),
+            ),
+        ],
+        a.bytes,
+    )
+        .into_response())
+}
+
+/// What the download of a release holds (the archive's manifest), without the bytes.
+pub async fn release_contents(
+    State(s): State<AppState>,
+    Path(k): Path<String>,
+) -> ApiResult<Value> {
+    let a = s.store.release_archive(&k).await?;
+    Ok(Json(
+        json!({"file_name": a.file_name, "bytes": a.bytes.len(), "manifest": a.manifest}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DeployerBody {
+    pub kind: String,
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+/// Point a deployer at this cluster's namespace or at a target the customer names (F-7).
+/// A person who administers the project decides where its releases go.
+pub async fn put_deployer(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Extension(p): Extension<crate::auth::ProjectCtx>,
+    Path(k): Path<String>,
+    Json(b): Json<DeployerBody>,
+) -> ApiResult<Value> {
+    if !who.is_human() || p.permission < kodehub_store::Permission::Admin {
+        return Err(ApiError::forbidden(
+            "where a project's releases are deployed is set by a person who administers the project",
+        ));
+    }
+    Ok(Json(
+        s.store
+            .set_deployer(&k, &b.kind, b.address.as_deref())
+            .await?,
+    ))
+}

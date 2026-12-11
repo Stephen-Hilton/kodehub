@@ -5,7 +5,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use kodehub_agents::{schemas, AgentBackend, AgentTask, ApiBackend, Role};
+use kodehub_agents::{schemas, AgentBackend, AgentTask, Role};
+use kodehub_hosted_agent::ApiBackend;
 use serde_json::{json, Value};
 
 #[derive(Clone, Default)]
@@ -102,7 +103,7 @@ fn subscription_tokens_are_never_sent_to_the_messages_api() {
 
 #[test]
 fn claude_code_args_disable_builtin_tools_and_restrict_mcp() {
-    let b = kodehub_agents::ClaudeCodeBackend {
+    let b = kodehub_hosted_agent::ClaudeCodeBackend {
         wrapper: "w".into(),
         token_env: "DEV1_TOKEN".into(),
         kodehub_bin: "/bin/kodehub".into(),

@@ -34,7 +34,6 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
     ("create_work_items", "Queue work items"),
     ("close_work_items", "Complete or cancel work items"),
     ("schedule_tests", "Change test schedules"),
-    ("set_caps", "Change agent concurrency caps"),
     ("report_blockers", "Notify humans of external blockers"),
     ("check_use_cases", "Decide use-case contradiction checks"),
     (
@@ -150,11 +149,11 @@ pub const BUILTIN: &[Builtin] = &[
         permissions: &["write_documents"],
     },
     Builtin {
-        name: "sysadmin",
-        prompt: "sysadmin",
+        name: "security",
+        prompt: "security",
         tool_role: "orchestrator",
-        description: "Sets agent caps to fit the cluster.",
-        permissions: &["set_caps", "report_blockers"],
+        description: "Sweeps a part of the project for security problems and queues the fixes. Never changes code.",
+        permissions: &["create_work_items", "report_blockers"],
     },
 ];
 

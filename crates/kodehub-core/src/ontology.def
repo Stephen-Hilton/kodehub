@@ -142,6 +142,7 @@ node work_items work_item global hub:work_queue | One unit of queued work. Globa
   submitted_by text sys + | The agent session that handed the work in.
   agent_test_reports list sys + | Test results the agent reported. Not formal: the hub's own runs decide acceptance.
   worker_plan any sys + | What a worker was handed when it claimed a test run: the bundles (by closure hash) and their tests (O-4).
+  hub_run boolean sys + | Set when this installation's own dispatcher or worker claimed the work: its compute time is then metered under its module (F-5).
   rolled_back any sys + | Set when the accepted work was rolled back: by whom, when, and the rollback record (H-19).
   based_on_release text sys + | For a change found in Git: the label of the exact release it was made against (C-20).
   git any sys + | For a change found in Git: the commit, its author and message, the repository and branch.
@@ -537,7 +538,8 @@ node deployers deployer project | The setup for one deploy target in one environ
   name text opt +
   environment text opt + | Its environment (also the has_deployer edge).
   target text opt + | Its deploy target (also the has_deployer edge).
-  kind text opt + | k8s_namespace in the pilot.
+  kind text opt + | k8s_namespace (the environment's namespace in this cluster) or customer_target (a place the customer names, F-7).
+  address text opt + | For customer_target: where the release is delivered. The credential for it is a secret (kind deploy_key), never stored here.
 
 node deployments deployment project | One deployment of a release into an environment. Retryable.
   state text fill ="pending" | pending, awaiting_approval, running, succeeded or failed.
@@ -580,10 +582,12 @@ node agent_guard agent_guard system | The guardrail counters of one agent: calls
 node rollbacks rollback system | One rollback of an agent's work: what was put back, what was flagged for retest, what was reverted with it (H-19, H-20).
 node oauth_clients oauth_client system | A registered OAuth client of the remote MCP endpoint.
 node oauth_codes oauth_code system | A one-time OAuth authorization code.
-node usage usage_record system | Token metering for one model call.
+node usage usage_record system | Metering, by module (A6, F-5): the tokens of one model call, or the compute time of one piece of work this installation ran itself.
 node notifications notification system | A notice for the people of a project.
 node schedule_triggers schedule_trigger system | An event-driven schedule firing.
 node import_staging import_unit system | A Git import's parsed unit while the import agent maps it.
+node agent_tasks agent_task system | One step handed to one of Kodehub's own agents: taken and answered through the API with the task's own token, then removed (F-2).
+node ops_actions ops_action system | One action of the orchestration agent, one of the six of O-12, with its parameters and outcome. Every action is logged.
 node git_sync git_sync_state system | What the hub remembers of a project's Git repository: the commits the CLI pushed, how far it has read, when the timer last ran (C-19).
 node ontology_node_types ontology_node_type system | A node type of this ontology (N-1).
 node ontology_edge_types ontology_edge_type system | An edge type of this ontology (N-1).

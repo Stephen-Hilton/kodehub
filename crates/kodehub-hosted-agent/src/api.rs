@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use crate::{extract_json, AgentBackend, AgentError, AgentOutput, AgentTask, Result};
+use kodehub_agents::{extract_json, AgentBackend, AgentError, AgentOutput, AgentTask, Result};
 
 pub const API_KEY_ENV: &str = "KODEHUB_ANTHROPIC_API_KEY";
 pub const API_VERSION: &str = "2026-10-21";
