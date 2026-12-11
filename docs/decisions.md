@@ -51,6 +51,13 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-069 What the orchestration agent may see (spec update, 2026-12-10)
+- **Decision:** The orchestration agent sees operational metadata only (health, resource use, queue depth,
+  lock and lease counts, error rates), never code, diffs, prompts, documents or test output, and acts only
+  through a short logged list of cluster actions. It may be a decision model rather than an LLM; to be
+  settled later.
+- **Consequence:** Build spec O-2 and open question 8 updated.
+
 ## D-068 One gateway container; the CLI keeps its name (spec update, 2026-12-10)
 - **Context:** The local gateway idea (D-067) generalised: every cluster needs one entry point, and the CLI
   now looked too small a name.
