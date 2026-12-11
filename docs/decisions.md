@@ -51,6 +51,15 @@ Record build-time decisions here: context, decision, consequence. Newest first.
   `docs/Kodehub v0.1 Requirements Layered Spec` sections named above no longer describe the
   product exactly; this entry is the record of the difference.
 
+## D-067 Local gateway for a local ephemeral side with a hosted core (spec update, 2026-12-10)
+- **Context:** A hosted customer who runs their own ephemeral cluster needs the CLI to work unchanged.
+- **Decision:** A lightweight local gateway (name is my proposal) beside the local cluster accepts the
+  hub's calls, wraps them transactionally and passes them to the hosted core, which alone owns locks,
+  claims, the queue and the graph. For outages, a reservoir of three to five low-dependency work items
+  and a 30 to 60 second timeout are proposed, not for version one. Model calls fail when the customer's
+  own network is down, which Kodehub cannot change.
+- **Consequence:** Build spec A5 (O-5, O-10, O-11), C-23 and the container table updated.
+
 ## D-066 Local and Hosted with modules replace the three tiers (spec update, 2026-12-10)
 - **Context:** The three-tier model forced a hard middle tier. Customers want different splits: testing
   local, build central, or all compute local. Tier one and tier three were easy; tier two was not.
