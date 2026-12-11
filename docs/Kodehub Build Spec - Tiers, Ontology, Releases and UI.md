@@ -9,7 +9,7 @@ Status: draft for the build, 2026-12-10. This is the single document to build fr
 3. Record every choice you make in `docs/decisions.md` (context, decision, consequence). Do not stop to ask unless a choice is irreversible.
 4. Build in this order:
    1. **Part B, releases and versions.** Rename `project_versions` to `releases`, add semantic-versioning labels, root hash and platform build targets, and remove the leftover "changeset" wording from agent prompts, UI strings and engine names. Add a check that fails the build if old terms (validity intervals, release membership by `supports` edges, "changeset") reappear.
-   2. **Part A, section A10, the ontology.** Make the stored ontology and write-time enforcement real, including the two kinds of defaults. Reconcile with `docs/ontology.md` and update that file to match.
+   2. **Part A, section A10, the ontology.** Make the stored ontology and write-time enforcement real, including the two kinds of defaults and the hub nodes (A10.4). Reconcile with `docs/ontology.md` and update that file to match.
    3. **Part C, UI changes,** in the order given there.
    4. **Part A, section A11, documentation, with Part C, C6.** The `docs` and `doc_versions` nodes, the `documents` and `summarizes` edges, the documentation agent, and the project page, release documents and node documents in the UI.
    5. **Part A, the tier split and the customer-side CLI,** last, because it is the biggest change. Start with packaging and naming (A7), then the CLI (A4), then the GitHub sync rule (A4.2) and the repository layout (A4.3). Do not build the sync before Part B is done.
@@ -242,7 +242,7 @@ Kodehub stores everything in one labeled property graph in ArangoDB: nodes and e
 - **N-2** Enforcement is at the write boundary. The API and ArangoDB schema validation reject unknown node types, unknown properties, wrong types, and edges whose endpoints are not an allowed pair. Nothing is stored that the ontology does not describe.
 - **N-3** Every property has one rule: `req` must be given, `fill` is filled in and saved at creation by a deterministic rule if left out, `inh` is inherited, `opt` may be left out and is then not stored, `sys` is set by Kodehub and cannot be written by clients. Optional properties are never stored as nulls just to have them.
 - **N-4** A `fill` default is computed once and saved, so the value always exists and does not change afterwards. Example: a new release with no patch number gets the previous release's patch plus one, and that number is saved.
-- **N-5** An `inh` property is not saved unless someone sets it explicitly. Its value is found by following the graph upward at read time: the parent through `contains`, then the project, then the organization, then the global setting. The nearest explicit value wins. If a container is blue and a component says nothing, the component is blue. Change the container to red and every child that never set its own color turns red, with no write to the children. Setting a value on the child overrides it, and clearing it restores inheritance.
+- **N-5** An `inh` property is not saved unless someone sets it explicitly. Its value is found by following the graph upward at read time, and the nearest explicit value wins. The order is: the node itself; then its parent through `contains` (for contexts, containers, components and code); then the project; then the hubs it belongs to, nearest hub first and then that hub's parent hubs (A10.4); then the owning organization; then the cluster. If a container is blue and a component says nothing, the component is blue. Change the container to red and every child that never set its own color turns red, with no write to the children. Setting a value on the child overrides it, and clearing it restores inheritance. A value is inherited, never copied.
 - **N-6** Wherever the graph structure can express something, use an edge, not a property. A property holds a reference only where it makes a default or an index simpler.
 - **N-7** Versions are immutable. A node's presentation properties (name, color, state) live on the unversioned node, and its content lives in its versions.
 - **N-8** Every project-scoped document has `_key` (starting with the project id and a dot), `project`, `created_at` and `created_by`. These are not repeated in the tables below.
@@ -253,6 +253,23 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 
 #### Global nodes (cluster-wide)
 
+`cluster` — The singleton root of the graph (`meta/cluster`). One per Kodehub installation.
+
+| Property   | Type     | Rule  | Default or source                                  |
+|------------|----------|-------|----------------------------------------------------|
+| `name`     | text     | `req` |                                                    |
+| `defaults` | document | `opt` | Installation-wide defaults for `inh` properties.   |
+
+`hubs` — A plural node. It groups many singular nodes of one kind and holds their shared defaults (A10.4).
+
+| Property      | Type                                                          | Rule  | Default or source                                                   |
+|---------------|---------------------------------------------------------------|-------|---------------------------------------------------------------------|
+| `kind`        | enum orgs\|users\|remote_agents\|projects\|work_queue\|audit_logs | `req` | The kind of singular node it holds. Fixed at creation.              |
+| `name`        | text                                                          | `req` | The top hub of a kind is named after the kind. Others are free text, such as sales. |
+| `description` | text                                                          | `opt` |                                                                     |
+| `defaults`    | document                                                      | `opt` | Values for the members' `inh` properties. Validated against the member kind's ontology; no other keys are allowed. |
+| `member_count`| integer                                                       | `sys` | Computed. Not an edge count to scan.                                |
+
 `projects` — A project.
 
 | Property          | Type          | Rule                           | Default or source                            |
@@ -261,7 +278,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `description`     | text          | `opt`  |                                              |
 | `owner`           | ref org\|user | `req`  | Whose credentials and settings layers apply. |
 | `default_release` | ref release   | `fill` | The newest open release.                     |
-| `color`           | color         | `inh`  | Global setting.                              |
+| `color`           | color         | `inh`  | Its hub chain, then the owner, then the cluster. |
 
 `orgs` — An organization.
 
@@ -269,7 +286,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 |----------|-------|--------------------------------|--------------------|
 | `name`   | text  | `req`  |                    |
 | `slug`   | text  | `fill` | Derived from name. |
-| `color`  | color | `inh`  | Global setting.    |
+| `color`  | color | `inh`  | Its hub chain, then the cluster. |
 
 `users` — A human user.
 
@@ -279,6 +296,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `display_name` | text                  | `fill` | Copied from name.  |
 | `email`        | text                  | `opt`  |                    |
 | `status`       | enum active\|disabled | `fill` | active             |
+| `time_zone`    | text                  | `inh`  | Its hub chain, then the cluster. |
 
 `remote_agents` — An external AI client that signs in like a user. Never changes code, builds or deploys.
 
@@ -288,6 +306,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `profile`      | ref                   | `opt`  | Signed, versioned public agent profile. |
 | `status`       | enum active\|disabled | `fill` | active                                  |
 | `last_seen_at` | time                  | `sys`  |                                         |
+| `rate_limit`   | integer               | `inh`  | Its hub chain, then the cluster. Requests per minute. |
 
 `secrets` — A credential. Holds ciphertext only.
 
@@ -581,6 +600,13 @@ A document is stale when the documented node's current version is not the one it
 
 Edges are labeled and carry properties. Every edge also has `project`, `created_at` and `created_by`.
 
+**Hubs**
+
+| Edge         | From → to                                                              | Card. | Properties | Meaning                                                                                      |
+|--------------|------------------------------------------------------------------------|-------|------------|----------------------------------------------------------------------------------------------|
+| `has_hub`    | cluster → hubs; hubs → hubs of the same kind                           | 1:M   | —          | The top hub of each kind hangs from the cluster. A hub may have child hubs of the same kind, for organization. |
+| `has_member` | hubs → orgs \| users \| remote_agents \| projects \| work_items \| audit_log | 1:M   | —          | The singular node belongs to this hub. A singular node belongs to exactly one hub of its kind. |
+
 **Identity and access**
 
 | Edge         | From → to                                                         | Card. | Properties                         | Meaning                                              |
@@ -651,6 +677,18 @@ Edges are labeled and carry properties. Every edge also has `project`, `created_
 | `has_deployer`   | environments \| deploy_targets → deployers                                          | 1:M   | —          | A deployer is exactly one environment and target pair.             |
 | `runs`           | deployers → container_images                                                        | M:1   | —          | The image that performs the deploy.                                |
 
+### A10.4 Hubs: plural and singular nodes
+
+The ontology follows one pattern throughout: a plural node (a hub) with many singular nodes under it. Orgs holds many org nodes, users holds many user nodes, and so on. This keeps key nodes, above all the cluster, from being drowned in edges when there are hundreds of users: singular nodes connect to their hub, not to the cluster.
+
+- **N-14** The hubs are `orgs`, `users`, `remote_agents`, `projects`, `work_queue` and `audit_logs`. Each is a document in the `hubs` collection with a `kind`. The singular nodes stay in their own collections (`orgs`, `users`, `remote_agents`, `projects`, `work_items`, `audit_log`) and connect to a hub through `has_member`. The singular node is the thing itself; the hub is the group.
+- **N-15** The top hub of each kind hangs from the cluster (`has_hub`). Every singular node belongs to exactly one hub of its kind. If none is named when it is created, it joins the top hub.
+- **N-16** A hub can have child hubs of the same kind, only for organization. Example: the top `users` hub has child hubs named sales, marketing and support. Each is still of kind `users`, with a different name, and each holds its own user nodes. A child hub inherits from its parent hub.
+- **N-17** A hub carries `defaults`: values for the `inh` properties of its member kind. A missing property on a singular node is looked up in its hub, then the parent hubs, then the cluster (N-5). So a sales user without a time zone gets the sales hub's, and if that has none, the top users hub's, and if that has none, the cluster's. Inherited, not copied: change the hub and every member that never set its own value changes with it.
+- **N-18** Only properties with the `inh` rule can appear in a hub's `defaults`, and the values are checked against the member kind's ontology. A hub has properties that a singular node does not (`defaults`, `member_count`, `kind`).
+- **N-19** The `work_queue` and `audit_logs` hubs hold very many members. They follow the same pattern, but membership is never walked by traversal: reads of work items and audit entries are indexed queries on their collections, and the UI never expands those hubs in full. `member_count` is a maintained counter.
+- **N-20** The other singular nodes (contexts, requirements, agents and so on) belong to a project and hang from the project node, as before. The project node is the hub of its own contents.
+
 ### A10.3 Where this differs from the repo
 
 - **N-9** The repo's `project_versions` is renamed `releases`, with `has_release` in place of `has_version` for projects. This matches the wording decided in 3.6: a version belongs to a node, a release belongs to a project.
@@ -658,6 +696,7 @@ Edges are labeled and carry properties. Every edge also has `project`, `created_
 - **N-11** New: the inheritance rule (N-5) and the properties that use it, such as `color`, `language` and `build_targets`; `platform` on builds; `build_targets` on components for H-28.
 - **N-12** The repo calls an unfrozen release "open". This spec calls an open release whose tests have not all passed a candidate release. They are treated as the same state.
 - **N-13** Property lists and defaults on every node, and the ontology stored in the graph, are new here. The repo lists collections and edges, with properties only in places.
+- **N-21** The repo (D-056) made the collection itself the hub and dropped the hub nodes from the drawing. This spec restores them as real nodes in a `hubs` collection, as in the Nov 25 drawing, so that defaults can live on them and nested groups are possible. Reconcile with D-056 and record the decision.
 
 ## A11. Documentation
 
