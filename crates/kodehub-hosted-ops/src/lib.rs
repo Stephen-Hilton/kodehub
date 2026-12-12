@@ -334,6 +334,59 @@ impl Hub {
         Ok(())
     }
 
+    /// The compute level the customer chose for a role in a project (F-3): a named level
+    /// (small, medium, large, xlarge), exact amounts (`{"cpu": "2", "memory": "4Gi"}`), or
+    /// `None` to go back to the default. `role` may be `default`: every role with no level
+    /// of its own. The other roles' levels are kept.
+    pub async fn set_compute(
+        &self,
+        project: &str,
+        role: &str,
+        level: Option<Value>,
+    ) -> Result<Value> {
+        if role != "default" && !AGENT_ROLES.contains(&role) {
+            bail!(
+                "`{role}` is not an agent role ({}, or default)",
+                AGENT_ROLES.join(", ")
+            );
+        }
+        let scope = format!("project:{project}");
+        let now = self
+            .call(
+                reqwest::Method::GET,
+                &format!("/api/scopes/{scope}/settings"),
+                None,
+                None,
+            )
+            .await?;
+        let mut all = now["stored"]["agent_compute"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        match level {
+            Some(l) => {
+                all.insert(role.to_string(), l);
+            }
+            None => {
+                all.remove(role);
+            }
+        }
+        let path = format!("/api/scopes/{scope}/settings/agent_compute");
+        if all.is_empty() {
+            self.call(reqwest::Method::DELETE, &path, None, None)
+                .await?;
+        } else {
+            self.call(
+                reqwest::Method::PUT,
+                &path,
+                None,
+                Some(json!({"value": all})),
+            )
+            .await?;
+        }
+        Ok(Value::Object(all))
+    }
+
     /// What a project used, by module, with its budget.
     pub async fn usage(&self, project: &str) -> Result<Value> {
         self.call(reqwest::Method::GET, "/api/usage", Some(project), None)

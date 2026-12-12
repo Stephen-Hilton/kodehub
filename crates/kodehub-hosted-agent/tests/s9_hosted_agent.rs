@@ -191,6 +191,7 @@ async fn one_program_run_with_a_role_takes_its_task_and_answers_through_the_api(
         env: vec![],
         secret_env: vec![],
         name: "security-at-1".into(),
+        resources: None,
     };
     assert_eq!(
         kodehub_runner::jobs::agent_command(&spec),

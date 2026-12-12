@@ -189,6 +189,7 @@ impl Service {
                 env: self.job_env.clone(),
                 secret_env: self.job_secret_env.clone(),
                 name: name.into(),
+                resources: None,
             })
             .await?;
         Ok(match self.scratch.get(BUCKET, &out_key).await? {

@@ -2,8 +2,9 @@
 //! ever stores and returns the *name* of an environment variable, never its value.
 
 use axum::extract::State;
-use axum::Json;
+use axum::{Extension, Json};
 use kodehub_core::config::Config;
+use kodehub_store::Principal;
 use serde_json::{json, Value};
 
 use crate::error::{ApiError, ApiResult};
@@ -66,12 +67,27 @@ pub async fn get(State(s): State<AppState>) -> ApiResult<Value> {
     Ok(Json(view(&s, &cfg)))
 }
 
+/// The hub-wide configuration applies to every project of every user, so only the system
+/// admin changes it. A project's own choice is its layered `agent_backend` setting.
+fn hub_admin(who: &Principal) -> Result<(), ApiError> {
+    if who.is_human() && who.is_admin {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "the hub-wide agent configuration is changed by the system admin; a project's \
+             agent backend is its own setting (Configuration, the project node)",
+        ))
+    }
+}
+
 pub async fn put(
     State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
     headers: axum::http::HeaderMap,
     Json(mut cfg): Json<Config>,
 ) -> ApiResult<Value> {
     crate::require_ui(&s, &headers)?;
+    hub_admin(&who)?;
     let mut w = s.config.write().await;
     // the allowed token-name pattern is a local config-file setting, not API-editable
     cfg.agents.token_env_pattern = w.agents.token_env_pattern.clone();
@@ -86,10 +102,12 @@ pub async fn put(
 /// Patch agent settings, e.g. `{"token_env": "DEV2_TOKEN"}` or `{"backend": "recorded"}`.
 pub async fn patch_agents(
     State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
     headers: axum::http::HeaderMap,
     Json(p): Json<Value>,
 ) -> ApiResult<Value> {
     crate::require_ui(&s, &headers)?;
+    hub_admin(&who)?;
     let mut w = s.config.write().await;
     let mut cfg = w.clone();
     if let Some(v) = p.get("backend").and_then(Value::as_str) {

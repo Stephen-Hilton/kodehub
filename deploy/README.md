@@ -81,7 +81,11 @@ deploy/
 Kodehub runs for this customer: `modules` or `bundle`, and optionally `scope` and
 `budget_usd`) and the `hosted-ops` Deployment that keeps the hub in step with it. Local
 applies none of it. The cluster smoke test applies the directory with `--dry-run=server` to
-prove it is valid on top of the core, and checks that Local has deployed none of it.
+prove it is valid on top of the core, runs the `hosted-ops` image as a pod, and checks that
+Local has deployed none of it. `make fresh-up` applies the directory for real in its
+throwaway cluster, with the Secret `hosted-ops` a customer's set-up creates: `hosted-ops`
+comes up, switches the hub to the ConfigMap's modules and follows a change of them, and the
+files are taken away again (D-139).
 
 ## The hosted service layer
 
@@ -99,6 +103,14 @@ Hosted is the same software with other settings (build spec A5, A6).
   `hosted-ops apply --scope <scope> --bundle <bundle>`. `hosted-ops` signs in as the
   operator's account (Secret `hosted-ops`, keys `username` and `password`), an
   administrator of the customer's core.
+  `kubectl -n kodehub create secret generic hosted-ops --from-literal=username=… --from-literal=password=…`
+  creates it; then `kubectl apply -f deploy/k8s/hosted/`.
+- **Compute.** `hosted-ops compute --project <id> --role <role> --level large` (or `--cpu`
+  and `--memory`) sets the Kubernetes resources of that role's `hosted-agent` Jobs.
+- **A CLI inside the cluster** (build spec C-25) reaches the gateway by its service name and
+  signs in with its pod's service-account token; the gateway and the orchestrator verify it
+  with the cluster (ClusterRole `kodehub-token-review`). Bind the account to an agent user
+  first: `PUT /api/agent-users/{key}/service-account`.
 - **Agents.** The hub starts one `hosted-agent` Job per agent step, for the roles the
   customer handed over. The model credential is the customer's, stored encrypted and given
   to that Job for its run.

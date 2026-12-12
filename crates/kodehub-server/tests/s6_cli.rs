@@ -1384,3 +1384,77 @@ async fn a_real_agent_started_by_the_cli_heartbeats_and_claims_one_item() {
     assert!(out(&o).contains(&item), "and reported its key");
     t.stop().await;
 }
+
+/// C-1 / H-10: ending the wrapping CLI ends the agent it started and everything below it.
+/// The command runs through a shell and starts further processes (as a shell function that
+/// starts a harness does); a plain `kill` of the CLI leaves none of them behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ending_the_cli_ends_the_agent_and_its_children() {
+    let t = server("s6term").await;
+    heartbeat_secs(&t, 1).await;
+    let project = t.store.project_id().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    configure(home.path(), &t.url, &t.pat, &project);
+
+    // a "harness" two levels below the shell the CLI starts, writing its pid where the test
+    // can read it; it would run for five minutes
+    let command =
+        r#"sh -c 'sh -c "echo \$\$ > grandchild.pid; exec sleep 300" & echo $! > child.pid; wait'"#;
+    let mut child = kodehub(home.path())
+        .env("SHELL", "/bin/sh")
+        .args(["agent", "start", "--name", "orphan-check", "--dir"])
+        .arg(work.path())
+        .arg("--")
+        .arg(command)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid_of = |name: &str| -> Option<i32> {
+        std::fs::read_to_string(work.path().join(name))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+    };
+    wait_for("the harness is running", 20, || async {
+        pid_of("grandchild.pid").is_some()
+            && pid_of("child.pid").is_some()
+            && sessions(&t)
+                .await
+                .first()
+                .is_some_and(|s| s["heartbeats"].as_i64().unwrap_or(0) >= 1)
+    })
+    .await;
+    let (kid, grandkid) = (
+        pid_of("child.pid").unwrap(),
+        pid_of("grandchild.pid").unwrap(),
+    );
+    assert!(unsafe { libc_kill(kid) } && unsafe { libc_kill(grandkid) });
+
+    // a plain `kill` (SIGTERM) of the CLI, as a process manager or a closed terminal sends
+    let status = Command::new("kill")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let exit = tokio::task::block_in_place(|| child.wait().unwrap());
+    wait_for("every process the agent started is gone", 10, || async {
+        !unsafe { libc_kill(kid) } && !unsafe { libc_kill(grandkid) }
+    })
+    .await;
+    assert!(
+        !exit.success(),
+        "the CLI reports that the agent was stopped"
+    );
+    let mut stderr = String::new();
+    use std::io::Read;
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(stderr.contains("stopping the agent"), "{stderr}");
+    assert!(stderr.contains("heartbeat has stopped"), "{stderr}");
+    t.stop().await;
+}

@@ -99,7 +99,7 @@ spec:
             - name: KODEHUB_STORAGE_TOKEN
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: storage-token } }
             # the gateway keeps the caller's Host header; these are the names callers use
-            - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc,core-orchestrator,core-orchestrator.kodehub,core-orchestrator.kodehub.svc" }
+            - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc,core-gateway.kodehub.svc.cluster.local,core-orchestrator,core-orchestrator.kodehub,core-orchestrator.kodehub.svc,core-orchestrator.kodehub.svc.cluster.local" }
             - { name: KODEHUB_UI_ORIGINS, value: "http://127.0.0.1:17878,http://localhost:17878" }
             - { name: KODEHUB_RUNTIME, value: kubernetes }
             # build and test work is left to core-worker, which takes it through the API (O-4);

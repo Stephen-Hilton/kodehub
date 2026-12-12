@@ -966,6 +966,139 @@ impl Ontology {
         Ok(())
     }
 
+    /// The stored property names of a validated collection and the ones every document must
+    /// have. `None` for a collection that carries no schema (system and shared collections).
+    pub fn stored_names(&self, collection: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+        let (props, validated, _) = self.props_of(collection)?;
+        if !validated || self.node(collection).is_some_and(|t| t.shared_collection) {
+            return None;
+        }
+        let stored: Vec<&Prop> = props.iter().filter(|p| p.stored()).collect();
+        let needed = stored
+            .iter()
+            .filter(|p| match (&p.rule, &p.fill) {
+                (Rule::Req, _) => true,
+                (Rule::Fill, Some(Fill::Late)) => false,
+                (Rule::Fill, _) => true,
+                _ => p.base,
+            })
+            .map(|p| p.name.as_str())
+            .collect();
+        Some((stored.iter().map(|p| p.name.as_str()).collect(), needed))
+    }
+
+    /// Bring a document an earlier build stored into line with the ontology (N-2, N-3, N-8):
+    /// properties under a retired name move to the current one, nulls and properties the
+    /// ontology does not describe are dropped, a missing creation stamp is set (`at` is used
+    /// when the document itself carries no time), and constant, copy and slug defaults are
+    /// filled in. Returns what was done, one short note per change (empty: nothing to do), or
+    /// why the document still cannot pass (a missing `req` value, a value of the wrong type).
+    pub fn repair_document(
+        &self,
+        collection: &str,
+        doc: &mut Map<String, Value>,
+        renames: &[(&str, &str)],
+        at: &str,
+    ) -> Result<Vec<String>, String> {
+        let Some((props, _, label)) = self.props_of(collection) else {
+            return Err(format!(
+                "ontology: `{collection}` is not a node or edge type"
+            ));
+        };
+        let mut notes = Vec::new();
+        let known = |k: &str| props.iter().any(|p| p.name == k && p.stored());
+        for (old, new) in renames {
+            if !known(old) && doc.contains_key(*old) {
+                let v = doc.remove(*old).unwrap_or(Value::Null);
+                if known(new) && !doc.contains_key(*new) && !v.is_null() {
+                    doc.insert((*new).to_string(), v);
+                    notes.push(format!("renamed {old} to {new}"));
+                } else {
+                    notes.push(format!("dropped {old}"));
+                }
+            }
+        }
+        let before = doc.len();
+        doc.retain(|_, v| !v.is_null());
+        if doc.len() != before {
+            notes.push("dropped nulls".into());
+        }
+        let unknown: Vec<String> = doc
+            .keys()
+            .filter(|k| !is_system_attr(k) && !known(k))
+            .cloned()
+            .collect();
+        for k in unknown {
+            doc.remove(&k);
+            notes.push(format!("dropped {k}"));
+        }
+        if known("created_at") && !doc.contains_key("created_at") {
+            // the document's own record of when it happened, when it has one
+            let own = [
+                "at",
+                "started_at",
+                "queued_at",
+                "ran_at",
+                "requested_at",
+                "updated_at",
+                "finished_at",
+            ]
+            .iter()
+            .find_map(|k| doc.get(*k).and_then(Value::as_str).map(str::to_string));
+            doc.insert(
+                "created_at".into(),
+                json!(own.unwrap_or_else(|| at.to_string())),
+            );
+            notes.push("set created_at".into());
+        }
+        if known("created_by") && !doc.contains_key("created_by") {
+            doc.insert("created_by".into(), json!("system"));
+            notes.push("set created_by".into());
+        }
+        if known("project") && !doc.contains_key("project") {
+            // project documents and edges are keyed `<project>.<rest>`
+            let from = doc
+                .get("_from")
+                .and_then(Value::as_str)
+                .and_then(|id| id.split_once('/'))
+                .map(|x| x.1)
+                .or_else(|| doc.get("_key").and_then(Value::as_str));
+            if let Some((project, _)) = from.and_then(|k| k.split_once('.')) {
+                doc.insert("project".into(), json!(project));
+                notes.push("set project".into());
+            }
+        }
+        for p in props.iter().filter(|p| p.stored()) {
+            if let (Some(Fill::Const(v)), false) = (&p.fill, doc.contains_key(&p.name)) {
+                doc.insert(p.name.clone(), v.clone());
+                notes.push(format!("filled {}", p.name));
+            }
+        }
+        for p in props.iter().filter(|p| p.stored()) {
+            if doc.contains_key(&p.name) {
+                continue;
+            }
+            let v = match &p.fill {
+                Some(Fill::Copy(src)) => doc.get(src).cloned(),
+                Some(Fill::Slug(src)) => {
+                    doc.get(src).and_then(Value::as_str).map(|s| json!(slug(s)))
+                }
+                _ => None,
+            };
+            if let Some(v) = v {
+                doc.insert(p.name.clone(), v);
+                notes.push(format!("filled {}", p.name));
+            }
+        }
+        self.check_values(collection, label, props, doc)?;
+        if let Some((_, needed)) = self.stored_names(collection) {
+            if let Some(missing) = needed.iter().find(|n| !doc.contains_key(**n)) {
+                return Err(format!("ontology: a `{label}` needs `{missing}`"));
+            }
+        }
+        Ok(notes)
+    }
+
     /// True when a patch may be applied to a node of an immutable type: it touches lifecycle
     /// properties only (N-7).
     pub fn immutable_allows(&self, collection: &str, patch: &Map<String, Value>) -> bool {
@@ -1406,6 +1539,70 @@ pub fn assemble(mut node_types: Vec<Value>, mut edge_types: Vec<Value>) -> Value
 mod tests {
     /// Properties whose rule differs from build spec A10.2 on purpose (D-083). Filled in from
     /// the definition; a new difference fails `every_a10_2_node_edge_and_property_is_defined`.
+    /// Where a property's type or enumeration is not the one A10.2 lists (D-133). Each is a
+    /// deliberate difference: the system's own vocabulary is wider or older than the table's,
+    /// and the stored name's description says how the two map. A difference that is not in
+    /// this list fails `every_a10_2_node_edge_and_property_is_defined`.
+    const TYPE_DIFFERENCES: &[&str] = &[
+        // stored as a boolean; `status` active|disabled is derived (D-083)
+        "users.disabled: boolean (A10.2: enum active|disabled)",
+        "remote_agents.disabled: boolean (A10.2: enum active|disabled)",
+        // the credential kinds of the layered settings: an LLM key is an API key or a
+        // subscription token (the two are handled differently by rule), and there is no
+        // cloud key yet
+        "secrets.kind: enum api_key|deploy_key|git_token|subscription_token (A10.2: enum cloud_key|deploy_key|git_token|llm_key)",
+        // the queue's states are the v0.1 workflow's (queued, claimed, in_review, negotiating,
+        // waiting_human, blocked, done, failed, absorbed, withdrawn …): open text
+        "work_items.state: text (A10.2: enum accepted|claimed|in_progress|in_review|negotiating|queued|rejected|withdrawn)",
+        // the intent is one structured document, not a list
+        "work_items.intent: document (A10.2: list)",
+        // the owner is an actor id or `hub`, which is not a node
+        "work_items.owner: text (A10.2: ref)",
+        "requirements.state: text (A10.2: enum accepted|proposed|retired)",
+        // a requirement's content is structured (statement, rationale, acceptance)
+        "requirement_versions.content: document (A10.2: text)",
+        "requirement_versions.state: text (A10.2: enum accepted|candidate|discarded)",
+        "use_cases.state: text (A10.2: enum draft|live|retired)",
+        "agent_chats.state: text (A10.2: enum open|resolved)",
+        // lifecycle while being built: planned, in_build, ready_for_test, live
+        "contexts.lifecycle: text (A10.2: enum active|retired)",
+        "containers.lifecycle: text (A10.2: enum active|retired)",
+        // A10.2 names no languages; the decomposed ones are Rust and Python
+        "components.language: enum python|rust (A10.2: enum)",
+        "components.lifecycle: text (A10.2: enum active|retired)",
+        "code.language: enum python|rust (A10.2: enum)",
+        "code.lifecycle: text (A10.2: enum active|retired)",
+        "tests.lifecycle: text (A10.2: enum active|retired)",
+        // pass, fail, error, skipped as the test containers report them
+        "test_logs.status: text (A10.2: enum error|failed|passed)",
+        // fractions of a millisecond are kept
+        "test_logs.duration_ms: number (A10.2: integer)",
+        // test_run and backup; Git sync is run by the CLI and has no hub schedule (D-116)
+        "schedules.action: text (A10.2: enum backup|git_export|sweep|test)",
+        "deployments.state: text (A10.2: enum awaiting_approval|failed|pending|running|succeeded)",
+        // a step's detail is structured
+        "deploy_logs.detail: document (A10.2: text)",
+    ];
+    const ENDPOINT_DIFFERENCES: &[&str] = &[];
+
+    /// The collection an A10.2 edge end names: a collection, a singular type name, or the
+    /// cluster. `None` for prose.
+    fn endpoint_collection(o: &Ontology, word: &str) -> Option<String> {
+        if word == "cluster" {
+            return Some("meta".into());
+        }
+        if word.len() < 3 {
+            return None;
+        }
+        if o.node(word).is_some() {
+            return Some(word.to_string());
+        }
+        o.nodes
+            .iter()
+            .find(|n| n.label == word)
+            .map(|n| n.collection.clone())
+    }
+
     const RULE_DIFFERENCES: &[&str] = &[
         "projects.owner: opt (A10.2: req)",
         "work_items.title: fill (A10.2: req)",
@@ -1713,6 +1910,34 @@ mod tests {
         let mut current: Vec<&NodeType> = vec![];
         let (mut in_edges, mut nodes, mut props, mut edges) = (false, 0, 0, 0);
         let mut differences: Vec<String> = vec![];
+        let mut type_differences: Vec<String> = vec![];
+        let mut endpoint_differences: Vec<String> = vec![];
+        let mut endpoints = 0;
+        // a type as a comparable word: the kind, and for an enumeration its values in order
+        let spec_type = |c: &str| -> String {
+            let c = c.trim();
+            if let Some(v) = c.strip_prefix("enum ") {
+                let mut vals: Vec<&str> = v.split('|').map(str::trim).collect();
+                vals.sort();
+                format!("enum {}", vals.join("|"))
+            } else if c.starts_with("ref") {
+                "ref".into()
+            } else if c.starts_with("list") {
+                "list".into()
+            } else {
+                c.to_string()
+            }
+        };
+        let own_type = |t: &PropType| -> String {
+            match t {
+                PropType::Enum(v) => {
+                    let mut vals: Vec<&str> = v.iter().map(String::as_str).collect();
+                    vals.sort();
+                    format!("enum {}", vals.join("|"))
+                }
+                other => other.name().to_string(),
+            }
+        };
         for line in text[a..b].lines() {
             if line.starts_with("#### Edges") {
                 in_edges = true;
@@ -1746,6 +1971,27 @@ mod tests {
                     .edge(&name)
                     .unwrap_or_else(|| panic!("A10.2 edge `{name}` is not in the ontology"));
                 assert_eq!(e.cardinality, cell(line, 3), "cardinality of `{name}`");
+                // every node kind A10.2 names at an end of the edge is at an end of one of
+                // the pairs the ontology allows for it (prose such as "any project node" or
+                // "hubs of the same kind" names no single kind and is not compared)
+                for word in cell(line, 2).split(|c: char| !(c.is_ascii_lowercase() || c == '_')) {
+                    let Some(coll) = endpoint_collection(o, word) else {
+                        continue;
+                    };
+                    endpoints += 1;
+                    // "context | container | component | code versions" names the version
+                    // collections by the singular words
+                    let versions = format!("{word}_versions");
+                    let known = e.pairs.iter().any(|(f, t)| {
+                        [f.as_str(), t.as_str()]
+                            .iter()
+                            .any(|x| *x == coll || *x == versions || *x == "*")
+                    });
+                    let d = format!("{name}: {word}");
+                    if !known && !endpoint_differences.contains(&d) {
+                        endpoint_differences.push(d);
+                    }
+                }
                 let listed = cell(line, 4);
                 if listed != "—" {
                     for p in listed.split(',') {
@@ -1776,6 +2022,16 @@ mod tests {
                                 t.collection
                             )
                         });
+                    // the type is the spec's too: the same kind of value, and for an
+                    // enumeration the same values
+                    let want = spec_type(&cell(line, 2));
+                    let have = own_type(&p.ty);
+                    if want != have {
+                        type_differences.push(format!(
+                            "{}.{}: {have} (A10.2: {want})",
+                            t.collection, p.name
+                        ));
+                    }
                     // the rule is the spec's, except where D-083 records a deliberate difference
                     let rule = tick(&cell(line, 3));
                     if p.rule.as_str() != rule {
@@ -1789,6 +2045,30 @@ mod tests {
                 }
             }
         }
+        assert_eq!(
+            endpoint_differences,
+            ENDPOINT_DIFFERENCES
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+            "the edge ends that differ from A10.2 are not the ones recorded (D-133):\n{}",
+            endpoint_differences
+                .iter()
+                .map(|d| format!("        \"{d}\","))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(endpoints >= 40, "{endpoints} edge ends were compared");
+        let recorded_types: Vec<String> = TYPE_DIFFERENCES.iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            type_differences, recorded_types,
+            "the types and enumerations that differ from A10.2 are not the ones recorded (D-133):\n{}",
+            type_differences
+                .iter()
+                .map(|d| format!("        \"{d}\","))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
         let recorded: Vec<String> = RULE_DIFFERENCES.iter().map(|s| s.to_string()).collect();
         assert_eq!(
             differences, recorded,

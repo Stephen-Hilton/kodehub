@@ -41,6 +41,14 @@ pub fn source_key(project: &str, hash: &str) -> String {
     format!("projects/{project}/sources/{hash}")
 }
 
+/// The largest image a document may hold.
+pub const MAX_IMAGE_BYTES: usize = 1024 * 1024;
+
+/// The object key of a document image.
+pub fn image_key(project: &str, name: &str) -> String {
+    format!("projects/{project}/doc-images/{name}")
+}
+
 /// A stored choice without its secret, for the API and the web application.
 pub fn public_choice(v: &Value) -> Value {
     json!({
@@ -212,6 +220,68 @@ impl Store {
     }
 
     // ------------------------------------------------------------- large source bodies (H-3)
+
+    /// Keep an image for the project's documents in object storage (DOC-11). The type is
+    /// read from the bytes; the name is the content hash, so the same image is stored once.
+    /// Returns the reference a document uses: `![alt](object:<name>)`.
+    pub async fn put_document_image(&self, bytes: Vec<u8>) -> Result<Value> {
+        use kodehub_core::markdown::{sniff_image, IMAGE_ROUTE, OBJECT_SCHEME};
+        if bytes.is_empty() {
+            return Err(StoreError::Invalid("the image is empty".into()));
+        }
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(StoreError::Invalid(format!(
+                "the image is {} bytes; a document image is at most {MAX_IMAGE_BYTES} bytes",
+                bytes.len()
+            )));
+        }
+        let Some((ext, media)) = sniff_image(&bytes) else {
+            return Err(StoreError::Invalid(
+                "not an image a document can hold: PNG, JPEG, GIF or WebP".into(),
+            ));
+        };
+        let project = self.db.require_project()?;
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        let name = format!("{hash}.{ext}");
+        let key = image_key(&project, &name);
+        let size = bytes.len();
+        self.object_storage()
+            .put(BUCKET, &key, bytes)
+            .await
+            .map_err(storage_err)?;
+        Ok(json!({
+            "name": name, "ref": format!("{OBJECT_SCHEME}{name}"),
+            "markdown": format!("![image]({OBJECT_SCHEME}{name})"),
+            "url": format!("{IMAGE_ROUTE}{name}"),
+            "content_type": media, "size": size, "hash": hash,
+            "location": format!("{BUCKET}/{key}"),
+        }))
+    }
+
+    /// The bytes and media type of a document image of the open project.
+    pub async fn document_image(&self, name: &str) -> Result<(Vec<u8>, &'static str)> {
+        use kodehub_core::markdown::{valid_image_name, IMAGE_TYPES};
+        if !valid_image_name(name) {
+            return Err(StoreError::NotFound(format!("image {name}")));
+        }
+        let project = self.db.require_project()?;
+        let bytes = self
+            .object_storage()
+            .get(BUCKET, &image_key(&project, name))
+            .await
+            .map_err(storage_err)?
+            .ok_or_else(|| StoreError::NotFound(format!("image {name}")))?;
+        let (hash, ext) = name.split_once('.').unwrap_or_default();
+        if blake3::hash(&bytes).to_hex().as_str() != hash {
+            return Err(storage_err(format!("image {name} does not match its hash")));
+        }
+        let media = IMAGE_TYPES
+            .iter()
+            .find(|(e, _)| *e == ext)
+            .map(|(_, m)| *m)
+            .unwrap_or("application/octet-stream");
+        Ok((bytes.to_vec(), media))
+    }
 
     /// Move a version document's body to the object store when it is larger than the
     /// project's `source_inline_max_bytes`: the document keeps `body: ""` and

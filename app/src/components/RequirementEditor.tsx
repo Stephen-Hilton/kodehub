@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type Example, type Json, type Requirement, type TagCoverage } from "../lib/api";
 import { relTime } from "../lib/health";
 import { Clock, Plus, Save, X } from "./icons";
@@ -60,10 +60,53 @@ function ExampleList({ items, onChange, testid }: { items: Ex[]; onChange: (v: E
 }
 
 /** Editable requirement anatomy (doc 05). `focusEdgeCase` opens with a fresh edge-case row. */
-export function RequirementEditor({ reqKey, tags, focusEdgeCase, onClose, onCreated }: {
-  reqKey: string | null; tags: TagCoverage[]; focusEdgeCase: boolean; onClose: () => void; onCreated?: (key: string) => void;
+/** Where the editor opens: just right of the node it was opened from (`x`, `y`), or left of
+ *  it (`nodeLeft`) when there is no room. With no anchor (opened from a list, not a node) it
+ *  is a centred card. It is an overlay, never a side panel (build spec C3.2, C6.9). */
+export type EditorAnchor = { x: number; y: number; nodeLeft?: number };
+
+/** The editor's place: beside the node, inside the viewport, below the top bar. */
+export function placeEditor(anchor: EditorAnchor | undefined, w: number, h: number, vw: number, vh: number): { left: number; top: number } {
+  const TOP = 56; // the top bar stays reachable
+  const maxLeft = Math.max(8, vw - w - 8);
+  const maxTop = Math.max(TOP, vh - h - 8);
+  if (!anchor) return { left: Math.max(8, Math.round((vw - w) / 2)), top: Math.min(Math.max(TOP, 72), maxTop) };
+  const fits = anchor.x + w <= vw - 8;
+  const flipped = anchor.nodeLeft !== undefined ? anchor.nodeLeft - 10 - w : -1;
+  const left = Math.max(8, Math.min(!fits && flipped >= 8 ? flipped : anchor.x, maxLeft));
+  return { left, top: Math.max(TOP, Math.min(anchor.y, maxTop)) };
+}
+
+export function RequirementEditor({ reqKey, tags, focusEdgeCase, onClose, onCreated, anchor }: {
+  reqKey: string | null; tags: TagCoverage[]; focusEdgeCase: boolean; onClose: () => void; onCreated?: (key: string) => void; anchor?: EditorAnchor;
 }) {
   const toast = useToast();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const place = () => {
+      const el = cardRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      setPos(placeEditor(anchor, r.width, r.height, window.innerWidth, window.innerHeight));
+    };
+    place();
+    // the card grows when the requirement has loaded: keep all of it, and its buttons, in the window
+    const grown = new ResizeObserver(place);
+    if (cardRef.current) grown.observe(cardRef.current);
+    window.addEventListener("resize", place);
+    return () => { grown.disconnect(); window.removeEventListener("resize", place); };
+  }, [anchor?.x, anchor?.y, anchor?.nodeLeft]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Escape closes the editor, and only the editor: the overlay it was opened from stays
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
   const creating = reqKey === null;
   const [orig, setOrig] = useState<Requirement | null>(null);
   const [title, setTitle] = useState("");
@@ -96,7 +139,7 @@ export function RequirementEditor({ reqKey, tags, focusEdgeCase, onClose, onCrea
       setEdgeCases(focusEdgeCase ? [...ec, { description: "", input: "", expected: "", isNew: true }] : ec);
       setOutOfScope(r.out_of_scope ?? []);
       if (focusEdgeCase) window.setTimeout(() => {
-        // scroll only the drawer body (scrollIntoView would also scroll the page)
+        // scroll only the editor's body (scrollIntoView would also scroll the page)
         const el = edgeRef.current;
         const body = el?.closest(".drawer-body") as HTMLElement | null;
         if (el && body) body.scrollTo({ top: el.offsetTop - body.clientHeight / 3, behavior: "smooth" });
@@ -142,8 +185,8 @@ export function RequirementEditor({ reqKey, tags, focusEdgeCase, onClose, onCrea
 
   return (
     <>
-      <div className="drawer-backdrop light" onClick={onClose} />
-      <div className="drawer" role="dialog" aria-label="Requirement" data-testid="requirement-editor">
+      <div className="req-editor glass" ref={cardRef} role="dialog" aria-label="Requirement" data-testid="requirement-editor"
+        data-anchored={anchor ? "node" : "none"} style={pos ? { left: pos.left, top: pos.top } : { left: 8, top: 56, visibility: "hidden" }}>
         <div className="drawer-head">
           <div style={{ flex: 1 }}>
             <div className="faint" style={{ fontSize: 11, letterSpacing: "0.1em", textTransform: "uppercase" }}>

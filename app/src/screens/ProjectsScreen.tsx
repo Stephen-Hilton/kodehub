@@ -1,6 +1,7 @@
 // Project list and the create-project flow (spec §6.1): name and description, sharing, the
 // philosophy document (typed or spoken), starting contexts, and a template.
 import { useEffect, useState } from "react";
+import { DESIGN_LABEL } from "../lib/labels";
 import { api, session, type Json } from "../lib/api";
 import { relTime } from "../lib/health";
 import { Recorder } from "../components/Recorder";
@@ -114,7 +115,7 @@ function CreateProject({ projects, onCancel, onCreated }: { projects: Json[]; on
         <Recorder onText={(t) => setTranscript(t)} />
         {transcript && <span className="faint">Transcribed — an architect agent will clean it up without losing meaning.</span>}
       </div>
-      <div className="form-field"><Step n={4} title="Starting contexts" hint="The broad business areas the system covers (the top level of the map). Requirements and code are organized under them; you can add more later." />
+      <div className="form-field"><Step n={4} title="Starting contexts" hint={`The broad business areas the system covers (the top level of the ${DESIGN_LABEL} graph). Requirements and code are organized under them; you can add more later.`} />
         <div className="chips">
           {common.map((c) => (
             <label key={c.name} className="chip" title={c.description}>

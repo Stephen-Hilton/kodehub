@@ -8,7 +8,7 @@ import { Help } from "./components/Help";
 import { NodeBadges, type BadgeClick } from "./components/NodeBadges";
 import { NodeOverlay, Popover } from "./components/NodeOverlays";
 import { NodePanel } from "./components/NodePanel";
-import { RequirementEditor } from "./components/RequirementEditor";
+import { RequirementEditor, type EditorAnchor } from "./components/RequirementEditor";
 import { SignIn } from "./components/SignIn";
 import { StatusBar } from "./components/StatusBar";
 import { SystemMap } from "./components/SystemMap";
@@ -17,7 +17,8 @@ import { TimeSlider } from "./components/TimeSlider";
 import { ToastProvider, useToast } from "./components/Toasts";
 import { api, session, type DocStatus, type Json, type MapNode } from "./lib/api";
 import { docHash } from "./lib/docs";
-import { relTime } from "./lib/health";
+import { setTimeZone, timeZone, validTimeZone } from "./lib/health";
+import { When } from "./components/When";
 import { onKodehubEvent, useKodehub } from "./lib/useKodehub";
 import { CONFIGURATION_LABEL, DESIGN_LABEL } from "./lib/labels";
 import { ConfigurationScreen } from "./screens/ConfigurationScreen";
@@ -36,6 +37,52 @@ const TABS: { id: Screen; label: string }[] = [
   { id: "work", label: "Work" },
   { id: "configuration", label: CONFIGURATION_LABEL },
 ];
+
+/** The signed-in user, and the one thing about them the application itself uses: the time zone
+ *  exact times are shown in. It is an inherited property (build spec N-5, N-17): the user's
+ *  own value, else their hub's, else the cluster's. The user is not a node of either graph,
+ *  so this lives on their name. */
+function Account({ me }: { me: Json }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [tz, setTz] = useState<Json>(me?.time_zone ?? null);
+  const [draft, setDraft] = useState("");
+  const ref = useRef<HTMLSpanElement>(null);
+  // set while rendering, so this popover and every time drawn after it use the new zone at once
+  setTimeZone(tz?.value);
+  useEffect(() => {
+    if (!open) return;
+    setDraft(tz && !tz.inherited && typeof tz.value === "string" ? tz.value : "");
+    const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const id = me?.principal?.user ? `users/${me.principal.user}` : null;
+  const own = !!tz && tz.value != null && !tz.inherited;
+  const bad = !!draft.trim() && !validTimeZone(draft.trim());
+  const save = (value?: string) => {
+    if (!id) return;
+    api.setAccountInherited(id, "time_zone", value).then((r) => { setTz(r); toast("success", value ? `Times are shown in ${value}` : "Your time zone is inherited again"); })
+      .catch((e) => toast("error", (e as Error).message));
+  };
+  return (
+    <span className="account" ref={ref}>
+      <button className="btn sm ghost-btn" data-testid="me" title="Your account" onClick={() => setOpen((o) => !o)}>{me?.user?.display_name}</button>
+      {open && (
+        <span className="account-pop glass" role="dialog" aria-label="Your account" data-testid="account-pop">
+          <b>Time zone</b>
+          <span className="faint" data-testid="me-time-zone-now">Exact times are shown in <span className="mono">{timeZone()}</span>{tz?.value == null ? " (this browser's; none is set)" : own ? " (set on your account)" : ` (inherited from ${tz.via === "cluster" ? "the installation" : `the hub ${String(tz.source ?? "").replace("hubs/", "")}`})`}.</span>
+          <form className="row" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (!bad && draft.trim()) save(draft.trim()); }}>
+            <input className={`input ${bad ? "invalid" : ""}`} style={{ flex: 1 }} placeholder="Europe/Paris, America/New_York, UTC" value={draft} onChange={(e) => setDraft(e.target.value)} data-testid="me-time-zone" name="kh-time-zone" />
+            <button className="btn sm primary" disabled={bad || !draft.trim()} data-testid="me-time-zone-save">Save</button>
+            <button type="button" className="btn sm ghost-btn" disabled={!own} data-testid="me-time-zone-clear" title="Remove your own time zone and inherit it again" onClick={() => save(undefined)}>Clear</button>
+          </form>
+          <span className="faint">Default: none of your own, so your hub's or the installation's applies. Set one when you work in another zone than your team. Hover a time such as “5m ago” to see it exactly.</span>
+        </span>
+      )}
+    </span>
+  );
+}
 
 /** Project switcher, screens and the signed-in user (spec §8.4). */
 function TopNav({ screen, setScreen, me, projects, project, onProject, attention }: {
@@ -58,7 +105,7 @@ function TopNav({ screen, setScreen, me, projects, project, onProject, attention
         ))}
       </div>
       <span className="spacer" />
-      <span className="faint" data-testid="me">{me?.user?.display_name}</span>
+      <Account me={me} />
       <button className="btn sm ghost-btn" data-testid="sign-out" onClick={() => api.logout().finally(() => { session.set(null); session.setProject(null); window.location.reload(); })}>Sign out</button>
     </nav>
   );
@@ -85,7 +132,7 @@ function Shell({ me }: { me: Json }) {
   const [selected, setSelected] = useState<{ id: string; x: number; y: number; nodeLeft?: number } | null>(null);
   const [highlight, setHighlight] = useState<Set<string> | null>(null);
   const [selectedReq, setSelectedReq] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ key: string | null; edge: boolean } | null>(null);
+  const [editor, setEditor] = useState<{ key: string | null; edge: boolean; anchor?: EditorAnchor } | null>(null);
   const [environment, setEnvironment] = useState("dev");
   const [showTests, setShowTests] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -261,7 +308,7 @@ function Shell({ me }: { me: Json }) {
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
               <NodeBadges cy={cy} docs={at ? undefined : docStatus} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
-                onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f); }}
+                onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f.node ? { ...f, ...anchorOf(f.node.id) } : f); }}
                 onConnectChange={setConnecting} />}
               {!at && started === false && contexts > 0 && (
                 <div className="start-build glass" data-testid="start-build-bar">
@@ -273,7 +320,7 @@ function Shell({ me }: { me: Json }) {
               {at && (
                 <div className="history-banner glass" data-testid="history-banner">
                   <Eye size={14} />
-                  <span>Viewing release <b>{data.map?.release?.label ?? atLabel?.label ?? at}</b>{atLabel?.at ? <> · {relTime(atLabel.at)}</> : null}</span>
+                  <span>Viewing release <b>{data.map?.release?.label ?? atLabel?.label ?? at}</b>{atLabel?.at ? <> · <When at={atLabel.at} /></> : null}</span>
                   {compare && <span className="badge ghost">{compare.names.length} changed between points{compare.names.length ? `: ${compare.names.slice(0, 4).join(", ")}${compare.names.length > 4 ? "…" : ""}` : ""}</span>}
                   <button className="btn sm" onClick={() => { setAt(null); setCompareAt(null); }}>Back to live</button>
                 </div>
@@ -303,10 +350,10 @@ function Shell({ me }: { me: Json }) {
                 </div>
               </div>
             )}
-            {badge && screen === "map" && <NodeOverlay node={badge.node} kind={badge.kind} x={badge.x} y={badge.y} nodeLeft={badge.nodeLeft} onClose={() => setBadge(null)}
-              onOpenRequirement={(k) => setEditor({ key: k, edge: false })} onChanged={refreshDesign} onOpenDocPage={openDocPage} onDocChanged={loadDocStatus} />}
+            {badge && screen === "map" && <NodeOverlay node={badge.node} kind={badge.kind} nodes={data.map?.nodes} x={badge.x} y={badge.y} nodeLeft={badge.nodeLeft} onClose={() => setBadge(null)}
+              onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: badge.x, y: badge.y, nodeLeft: badge.nodeLeft } })} onChanged={refreshDesign} onOpenDocPage={openDocPage} onDocChanged={loadDocStatus} />}
             {form && screen === "map" && <DesignForm f={form} onClose={() => setForm(null)} onDone={refreshDesign}
-              onOpenRequirement={(k) => { setForm(null); setEditor({ key: k, edge: false }); }} />}
+              onOpenRequirement={(k) => { const at = { x: form.x, y: form.y, nodeLeft: form.nodeLeft }; setForm(null); setEditor({ key: k, edge: false, anchor: at }); }} />}
             {useCaseKey && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={420} onClose={() => setSelected(null)} testid="use-case-overlay">
                 <UseCaseBody ucKey={useCaseKey} tests={tests} onChanged={refreshDesign} />
@@ -315,13 +362,13 @@ function Shell({ me }: { me: Json }) {
             {designNode && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={400} onClose={() => setSelected(null)} testid="design-node-overlay">
                 <DesignNodeBody node={designNode} onChanged={refreshDesign}
-                  onAction={(action) => { const { x, y } = selected; setSelected(null); setForm({ action, node: designNode, x, y }); }} />
+                  onAction={(action) => { const { x, y, nodeLeft } = selected; setSelected(null); setForm({ action, node: designNode, x, y, nodeLeft }); }} />
               </Popover>
             )}
             {symbolKey && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={460} onClose={() => setSelected(null)} testid="node-overlay">
                 <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
-                  onNavigate={(id) => goToNode(id)} onOpenRequirement={(k) => setEditor({ key: k, edge: false })} requirements={data.requirements} />
+                  onNavigate={(id) => goToNode(id)} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
               </Popover>
             )}
           </div>
@@ -346,11 +393,11 @@ function Shell({ me }: { me: Json }) {
         onLive={() => { setAt(null); setCompareAt(null); }} />
       <StatusBar environment={environment} setEnvironment={setEnvironment} environments={data.environments} settings={data.settings} health={health}
         onSetToken={(t) => api.patchAgents({ token_env: t }).then(() => toast("success", t ? `New agent work will use ${t}` : "Agents will use the claude CLI login")).catch((e) => toast("error", e.message))}
-        onSetBackend={(b) => api.patchAgents({ backend: b }).then(() => toast("success", `Agent backend: ${b}`)).catch((e) => toast("error", e.message))}
+        project={project} admin={!!me?.principal?.is_admin} onConfigure={() => setScreen("configuration")}
         onReleases={() => setScreen("configuration")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
       {terminalOpen && <TerminalDock onClose={() => setTerminalOpen(false)} resizer={null} />}
       {editor && editor.key && editor.key !== selectedReq && <ReqHighlight k={editor.key} set={setSelectedReq} />}
-      {editor && <RequirementEditor reqKey={editor.key} tags={data.tags} focusEdgeCase={editor.edge} onClose={() => setEditor(null)} />}
+      {editor && <RequirementEditor reqKey={editor.key} tags={data.tags} focusEdgeCase={editor.edge} anchor={editor.anchor} onClose={() => setEditor(null)} />}
     </div>
   );
 }

@@ -92,7 +92,20 @@ impl Store {
                 }));
             }
         }
-        let rate = self.guard_setting(project, "agent_rate_limit").await;
+        // a remote agent's own limit, found by walking up (the agent, its hub chain, the
+        // cluster: N-5, N-17), wins over the project's `agent_rate_limit` setting
+        let own_rate = if agent.starts_with("remote_agents/") {
+            self.resolve_inherited(agent, "rate_limit")
+                .await
+                .ok()
+                .and_then(|r| r["value"].as_u64())
+        } else {
+            None
+        };
+        let rate = match own_rate {
+            Some(r) => r,
+            None => self.guard_setting(project, "agent_rate_limit").await,
+        };
         let quota = self.guard_setting(project, "agent_write_quota").await;
         if write && quota > 0 {
             let since = minute_of(now - chrono::Duration::minutes(59));

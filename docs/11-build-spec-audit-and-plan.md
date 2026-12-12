@@ -417,9 +417,9 @@ at the API and the agent dispatcher, in recorded mode), `app/src/lib/docs.test.t
 browser's allow-list), `app/e2e/docs.spec.ts` (criteria 9 to 13 in the UI, with the speed
 measurement recorded in `docs/STATUS.md`). The audit row for DOC-1 – DOC-16 above is closed by
 this step. Left to the steps the plan already names: the signed delivery of the documentation
-profile (S6) and exporting documents to a repository README (S8). Not built: uploading images
-into object storage for documents (DOC-10 allows images "as references"; documents can link
-images, nothing uploads them yet).
+profile (S6) and exporting documents to a repository README (S8). Images for documents were
+not built in this step; step S11 added them (kept in object storage, D-137). What is still
+not built is their export on a Git push (see the deferred table in section 4).
 
 **Accept:**
 1. (DOC-1) `docs` and `doc_versions` with `documents`, `summarizes` and `has_version`; a
@@ -747,6 +747,23 @@ No new features. **Accept:**
 
 ### S11 — Completeness review
 
+**Status: done** (decisions D-133 to D-141). Independent reviewers listed 26 gaps; each was
+checked against the code, fixed with a test, or recorded as not built. The fixes and their
+tests: `kodehub-server/tests/gaps_api.rs` (9 tests), `kodehub-store/tests/gaps_hub_repair.rs`
+(3), `every_open_release_document_summarizes_its_contexts` in `a11_documentation.rs`,
+`a_lock_stays_on_the_identity_node_across_new_versions` and
+`a_lock_binds_the_hubs_own_agents_and_people` in `s7_guardrails.rs`,
+`ending_the_cli_ends_the_agent_and_its_children` in `s6_cli.rs`, the `hosted-ops compute` part
+of `s9_modules.rs`, unit tests in `kodehub-cli/src/agent.rs`, `kodehub-core/src/markdown.rs`,
+`kodehub-core/src/ontology.rs`, `kodehub-runner/src/jobs.rs` and `kodehub-store/src/settings.rs`,
+eleven Playwright tests at the end of `app/e2e/s3_ui.spec.ts`, the in-cluster CLI and terminal
+part of the cluster smoke test (`scripts/k8s.sh`, `in_cluster_cli`), and the hosted layer in
+`make fresh-up`. The record this step's criterion asks for is in section 4: "Every id, with
+its test" marks each id done with the name of a test, and "Deferred or not built, with reason"
+holds everything else, including what this step itself left open. An id marked "done, with a
+limit" is built and tested, and the part of it that is not is a row of the deferred table.
+`make check` results are in `docs/STATUS.md`.
+
 **Accept:** every id in section 4 is checked against the code and its test; each is marked
 done with the test's name, or moved to the deferred list with a reason; gaps found are fixed
 and `make check` is green.
@@ -782,6 +799,189 @@ Parts delivered before the owning step: O-5's Local form in S5; the CLI half of 
 `build_targets` with a plain container fallback (N-11) in S1; the seeded documentation
 profile (DOC-8) is signed in S6; documents are exported (DOC-10) in S8.
 
+### Every id, with its test (the S11 record)
+
+Written in step S11 (D-133 to D-141). Each id of the table above was checked against the code
+and the test that exercises it. "Done" means built and covered by the tests named. "Done, with
+a limit" means the same, and the part that is not built is a row of "Deferred or not built,
+with reason" below, under the decision named. No id of the table above is left without one of
+the two.
+
+How tests are named here. A Rust test is its function name; the file is given once per row.
+Files under `tests/` are named without their crate: `b1_releases.rs`, `a10_ontology.rs`,
+`a11_documentation.rs`, `s5_objects.rs`, `s6_queue.rs`, `s7_backup.rs`, `s7_guardrails.rs`,
+`gaps_hub_repair.rs`, `o3_version_tree.rs`, `o5_deployments.rs` and `m1_graph_core.rs` are in
+`crates/kodehub-store/tests/`; `packaging_check.rs` and `terms_check.rs` in
+`crates/kodehub-core/tests/`; `s9_modules.rs` in `crates/kodehub-hosted-ops/tests/`;
+`s9_hosted_agent.rs` in `crates/kodehub-hosted-agent/tests/`; every other `*.rs` named without
+a path is in `crates/kodehub-server/tests/`. Unit tests are named with their source file. A
+Playwright test is its title in quotation marks, with its file in `app/e2e/`; a long title is
+cut with "…".
+
+#### S1: releases (Part B)
+
+| Id | Result | Test |
+| --- | --- | --- |
+| B1 (words) | done | `terms_check.rs`: `every_retired_term_fails_the_check`, `the_repository_itself_is_clean`; `releases.spec.ts` "releases are labelled, ordered and shown on the Configuration graph" |
+| B2 (keep what the repo does) | done | `o3_version_tree.rs`: `the_version_tree`; `m1_graph_core.rs`: `a_node_appears_once_per_release`; `kodehub-core/tests/golden_hash.rs`: `golden_hashes_are_stable` |
+| B3, H-18 | done | `b1_releases.rs`: `there_are_no_branch_or_line_collections`; the hotfix in `m7_deployments.rs`: `releases_deploy_freeze_hotfix_rollback_diff_bisect`. The second head of B3 is deferred by the spec (below) |
+| B4.5, B5.1, N-9 | done | `b1_releases.rs`: `a_database_from_the_previous_build_is_migrated`; `kodehub-store/src/migrate.rs`: `references_and_field_names_are_rewritten`; `terms_check.rs`: `the_repository_itself_is_clean` |
+| B4.6, B5.2, H-17, N-10 | done | `kodehub-core/src/semver.rs`: `numeric_segments_compare_as_numbers`, `other_segments_compare_alphabetically`, `a_prerelease_orders_before_the_plain_number`, `build_metadata_is_ignored_when_ordering`; `b1_releases.rs`: `labels_are_filled_saved_ordered_and_computed`; `b1_releases_api.rs`: `releases_api_labels_order_defaults_and_computed_fields`; `gaps_api.rs`: `a_release_takes_its_whole_label_and_refuses_what_it_does_not_know`; `s3_ui.spec.ts` "H-17 a release takes a pre-release suffix and build metadata in the UI, and an open release is relabelled" |
+| B4.7, B5.3 | done | `kodehub-store/src/releases.rs`: `first_release_and_patch_plus_one`, `a_new_minor_or_major_starts_at_zero`; `b1_releases.rs`: `labels_are_filled_saved_ordered_and_computed` |
+| B4.8, B5.4, H-29 | done | `b1_releases.rs`: `the_root_hash_follows_the_tree_and_only_the_tree`; `kodehub-store/src/releases.rs`: `root_hash_is_order_free_and_content_bound` |
+| B4.9, N-12 | done | `b1_releases.rs`: `candidate_complete_and_build_targets`; `m7_deployments.rs`: `releases_deploy_freeze_hotfix_rollback_diff_bisect` |
+| B4.10, H-28 | done | `b1_releases.rs`: `candidate_complete_and_build_targets`; `kodehub-store/src/releases.rs`: `build_targets_are_normalised`; `s7_worker.rs`: `results_carry_their_platform_and_worker_and_a_release_needs_each_target` |
+| B4.11, B5.6 | done | `b1_releases.rs`: `one_code_change_writes_one_version_per_level_and_nothing_else`; `o4_work_item_proposals.rs` (store): `acceptance_that_meets_another_writer_is_made_again_and_lands_once` |
+| B4.12 | done | `b1_releases_api.rs`: `a_release_exposes_label_state_and_whether_everything_passed` |
+| B5.5 | done | `b1_releases.rs`: `reading_a_release_costs_the_same_however_many_exist` |
+| B5.7 | done | `b1_releases.rs`: `requirements_and_intents_attach_to_identity_nodes_across_versions`; `s7_guardrails.rs`: `a_lock_stays_on_the_identity_node_across_new_versions` (the lock half, added in S11, D-138) |
+| H-1 | done | `o3_version_tree.rs`: `the_version_tree`; `a10_ontology.rs`: `fill_is_saved_once_opt_is_never_null_and_versions_are_immutable`; the two tests of B5.7 |
+| H-2 | done | `b1_releases.rs`: `one_code_change_writes_one_version_per_level_and_nothing_else`, `reading_a_release_costs_the_same_however_many_exist` |
+| H-16 | done | `b1_releases.rs`: `candidate_complete_and_build_targets`; `m7_deployments.rs`: `releases_deploy_freeze_hotfix_rollback_diff_bisect` (back to an earlier release); `o5_deployments.rs`: `deployments_promote_freeze_supersede_and_retry` |
+
+#### S2: the stored, enforced ontology (A10)
+
+| Id | Result | Test |
+| --- | --- | --- |
+| N-1 | done | `a10_ontology.rs`: `the_ontology_is_stored_and_matches_the_definition_and_the_collections`; `a10_ontology_api.rs`: `the_ontology_reads_the_same_through_the_api_and_mcp` |
+| N-2 | done, with a limit (D-084, D-133) | `a10_ontology.rs`: `the_store_refuses_what_the_ontology_does_not_define`, `arangodb_itself_refuses_the_same_writes`; `a10_ontology_api.rs`: `the_api_refuses_what_the_ontology_does_not_define`; `gaps_hub_repair.rs`: `documents_an_earlier_build_wrote_are_brought_into_line_with_the_ontology`; `gaps_api.rs`: `a_release_takes_its_whole_label_and_refuses_what_it_does_not_know` |
+| N-3, N-4 | done | `a10_ontology.rs`: `fill_is_saved_once_opt_is_never_null_and_versions_are_immutable`; `kodehub-core/src/ontology.rs`: `insert_rules`, `patches_and_client_writes` |
+| N-5 | done, with a limit (D-135) | `a10_ontology.rs`: `inherited_properties_resolve_up_the_chain_at_read_time`; `a10_ontology_api.rs`: `hubs_and_inherited_values_through_the_api`; `gaps_api.rs`: `inherited_properties_are_read_where_they_are_used`; `s3_ui.spec.ts` "N-5 a colour and build targets are set on a node and inherited by what it contains" |
+| N-6, N-7, N-8 | done | `a10_ontology.rs`: `fill_is_saved_once_opt_is_never_null_and_versions_are_immutable` (keys, stamps, versions refuse updates); `kodehub-core/src/ontology.rs`: `project_documents_are_stamped`, `edges_connect_only_allowed_pairs` |
+| N-11 | done | `a10_ontology.rs`: `inherited_properties_resolve_up_the_chain_at_read_time` (`color`, `language`, `build_targets`); `b1_releases.rs`: `candidate_complete_and_build_targets` (`platform` on builds); `s3_ui.spec.ts` "N-5 a colour and build targets are set on a node…" |
+| N-13 | done, with a limit (D-083, D-133) | `kodehub-core/src/ontology.rs`: `every_a10_2_node_edge_and_property_is_defined`; `a10_ontology.rs`: `one_of_each_node_and_edge_with_only_required_properties` |
+| N-14, N-15 | done | `a10_ontology.rs`: `six_top_hubs_and_every_member_in_exactly_one`; `gaps_api.rs`: `a_node_is_created_in_the_hub_that_is_named`; `gaps_hub_repair.rs`: `deleting_a_project_takes_its_work_items_out_of_the_hub` |
+| N-16, N-17, N-18 | done, with a limit (D-135: a hub cannot be removed) | `a10_ontology_api.rs`: `hubs_and_inherited_values_through_the_api`; `kodehub-core/src/ontology.rs`: `hub_defaults_take_only_inherited_properties_of_the_member_kind`; `s3_ui.spec.ts` "N-16 the ontology view shows nested hubs, and the admin manages hubs, defaults and members there" |
+| N-19 | done | `a10_ontology.rs`: `member_count_is_maintained_and_large_hubs_are_never_walked`; `gaps_hub_repair.rs`: `a_database_with_dangling_memberships_is_repaired_once` |
+| N-20, N-21 | done | `kodehub-core/src/ontology.rs`: `docs_ontology_md_matches_the_definition`; `a10_ontology.rs`: `the_ontology_is_stored_and_matches_the_definition_and_the_collections`, `six_top_hubs_and_every_member_in_exactly_one` |
+| N-22 | done | `kodehub-core/src/ontology.rs`: `every_type_has_a_singular_label_and_a_collection`, `six_hub_kinds_pair_a_plural_hub_with_a_singular_member`; `a10_ontology_api.rs`: `nodes_report_their_singular_type_and_global_nodes_are_not_read_generically`; `ontology.spec.ts` "the ontology view draws each hub as a plural hub and a singular member type" |
+
+#### S3: the UI review (Part C, C1 to C5)
+
+All Playwright titles in this table are in `app/e2e/s3_ui.spec.ts`.
+
+| Id | Result | Test |
+| --- | --- | --- |
+| C1.1 | done | "C1.1 no field invites the browser's password manager" |
+| C1.2 | done | "C1.2 the engagement selector is gone; what no person defined is planned by agents"; `app/src/lib/settingsMeta.test.ts` "no key is listed twice, and the engagement selector is gone" |
+| C1.3 | done | "C1.3 the Recorded backend is explained"; "C1.3 the status bar shows the backend the project's agents follow, with the same name and an explanation"; `gaps_api.rs`: `the_hub_wide_agent_configuration_is_the_admins` |
+| C1.4 | done | "C1.4 the rework setting has the reviewed label" |
+| C1.5 | done | "C1.5 every setting has a help icon that explains it"; "C1.5 every control of the Git sync, Credentials and Object store nodes has its own help"; `kodehub-store/src/settings.rs`: `every_registry_setting_is_explained_or_listed_as_not_shown` |
+| C1.6 | done | "C1.6 agent caps and the test cadence are rows to add, change and remove" |
+| C1.7 | done | "C1.7 creating a project starts nothing; a person starts the build"; `s12_ui_review.rs`: `design_graph_editing_and_explicit_kickoff` |
+| C2.1, C2.2 | done | "C2.1 C2.2 Configuration is a labeled property graph around the project node" |
+| C2.3 | done | "C2.3 releases are nodes on the Configuration graph; there is no Releases tab" |
+| C2.4 | done | "C2.4 use cases are nodes on the Design graph; there is no Use Cases tab" |
+| C2.5 | done | "C2.5 every node of both graphs is edited in an overlay next to it"; "C2.5 an overlay stays inside the window when its node is off screen" |
+| C2.6 | done | "C2.6 the graph of what is built is called Design"; `app/src/lib/labels.test.ts` "are typed in one place only: everything else reads the constants"; "the new-project form calls the graph by its name" |
+| C3.1 | done | "C3.1 the context menu creates children, tests, requirements, use cases and edges" |
+| C3.2 | done | "C3.2 requirements open next to the node, with a link to the philosophy instead of its text"; "C3.2 C6.9 a requirement opens in an overlay next to its node, never a side panel, and Escape closes it"; "the requirements overlay names the level a requirement is inherited from" |
+| C3.3 | done | "C3.3 the \"path of\" pill explains itself and closes and reopens the same way" |
+| C3.4, C3.5 | done | "C3.4 C3.5 find, layout, time slider, status bar and terminal are kept; people define the top, agents plan below" |
+| C4 | done; an order of work, nothing a test can show | The order was followed in S3 (D-087). There is no behaviour in C4 and so no test |
+| C5 | done; a record, nothing a test can show | The conflicts with the v0.1 spec are written down in D-087. There is no behaviour in C5 and so no test |
+
+#### S4: documentation (A11, C6)
+
+| Id | Result | Test |
+| --- | --- | --- |
+| DOC-1 | done | `a11_documentation.rs`: `one_document_per_node_with_immutable_revisions` |
+| DOC-2, DOC-3, DOC-15 | done | `a11_documentation.rs`: `project_and_release_documents` |
+| DOC-4 | done | `a11_documentation.rs`: `staleness_is_computed_from_written_against`; `kodehub-store/src/docs.rs`: `staleness_is_computed_from_the_versions` |
+| DOC-5 | done | `a11_documentation_api.rs`: `the_documentation_agent_documents_stale_nodes_one_at_a_time`, `recorded_mode_documents_without_scripted_answers`; `gaps_api.rs`: `the_coding_agent_never_writes_the_document_and_the_documentation_item_closes` |
+| DOC-6 | done | `a11_documentation.rs`: `depth_rollup_and_children_from_the_graph`, `every_open_release_document_summarizes_its_contexts` |
+| DOC-7 | done | `a11_documentation.rs`: `depth_rollup_and_children_from_the_graph` |
+| DOC-8 | done | `a11_documentation_api.rs`: `documents_api_project_page_safety_and_authorship`; `gaps_api.rs`: `the_coding_agent_never_writes_the_document_and_the_documentation_item_closes`; `kodehub-core/src/profiles.rs`: `every_shipped_profile_is_signed_by_the_shipped_key_and_matches_its_source` |
+| DOC-9 | done | `a11_documentation_api.rs`: `documents_api_project_page_safety_and_authorship` (one read by key); `docs.spec.ts` "the project page is the front page: fast, text before graphs, safe, children on demand" |
+| DOC-10 | done, with a limit (D-137: images are not exported) | `kodehub-core/src/markdown.rs`: `tables_and_fenced_diagrams_render`; `s8_git_sync.rs`: `a_complete_release_is_pushed_as_one_tagged_commit_in_the_fixed_layout` (a README in each folder) |
+| DOC-11 | done, with a limit (D-137: images are not exported) | `kodehub-core/src/markdown.rs`: `tables_and_fenced_diagrams_render`, `scripts_iframes_styles_and_handlers_never_render`, `an_object_reference_becomes_an_image_served_by_the_hub`, `image_types_are_read_from_the_bytes`; `gaps_api.rs`: `a_documents_image_is_kept_in_object_storage`; `s3_ui.spec.ts` "DOC-11 an image added to a document is kept in object storage and shown to the signed-in reader" |
+| DOC-12 | done | `kodehub-core/src/markdown.rs`: `child_directives_become_empty_markers`; `docs.spec.ts` "the project page is the front page: fast, text before graphs, safe, children on demand" |
+| DOC-13, DOC-14 | done | `a11_documentation.rs`: `depth_rollup_and_children_from_the_graph` |
+| DOC-16 | done | `docs.spec.ts` "the project page is the front page: fast, text before graphs, safe, children on demand" |
+| C6.1, C6.2, C6.4, C6.6, C6.7 | done | `docs.spec.ts` "the project page is the front page: fast, text before graphs, safe, children on demand"; for C6.6 also `app/src/lib/docs.test.ts` "removes scripts, iframes, styles and everything inside them" and `kodehub-core/src/markdown.rs`: `writing_removes_raw_html_but_keeps_code_samples` |
+| C6.3, C6.5 | done | `docs.spec.ts` "every documentable node has a documentation button that opens its document beside it"; for C6.5 also `a11_documentation.rs`: `an_agent_proposes_on_top_of_a_human_revision` |
+| C6.8 | done | `docs.spec.ts` "every documentable node has a documentation button that opens its document beside it"; `s3_ui.spec.ts` "C6.8 with many releases every release node and the project node keep their documentation button" |
+| C6.9 | done | `docs.spec.ts` "every documentable node has a documentation button that opens its document beside it"; `s3_ui.spec.ts` "C3.2 C6.9 a requirement opens in an overlay next to its node, never a side panel, and Escape closes it" |
+
+#### S5: packaging, naming, the gateway (A7)
+
+| Id | Result | Test |
+| --- | --- | --- |
+| P-1 | done | `packaging_check.rs`: `this_repository_follows_the_naming_rules`, `every_broken_naming_rule_fails_the_check`; `kodehub-runner/src/jobs.rs`: `jobs_are_named_and_labelled_by_layer_and_started_with_a_role` |
+| P-2 | done | `packaging_check.rs`: `this_repository_keeps_core_free_of_hosted_code`; `s5_gateway.rs`: `api_mcp_and_events_work_through_the_gateway`, `the_web_application_is_served_through_the_gateway`; the cluster smoke test (`scripts/k8s.sh`) |
+| P-3 | done, with a limit (D-139) | `packaging_check.rs`: `a_crate_without_a_layer_and_a_core_manifest_with_a_hosted_image_fail`; the cluster smoke test applies `deploy/k8s/hosted/` with `--dry-run=server` and checks nothing hosted is deployed; applied for real by `scripts/fresh-up.sh` (`hosted_layer`) |
+| P-4 | done | `packaging_check.rs`: `a_core_crate_that_depends_on_a_hosted_crate_fails_the_check`, `hosted_code_may_use_core_code_and_core_may_use_core` |
+| P-5 | done | `packaging_check.rs`: `this_repository_follows_the_naming_rules`, `every_worker_image_is_built_on_the_one_worker_base`; `s5_objects.rs`: `default_test_images_are_named_core_worker` |
+| P-6 | done, with a limit (D-139) | `s9_forward.rs`: `a_forwarding_gateway_answers_as_the_cores_own_gateway_does` (the same core containers behind a forwarding gateway); `s9_modules.rs`: `serve_keeps_the_hub_in_step_with_the_hosted_modules_settings`; the hosted containers on top of a running core only in `scripts/fresh-up.sh` |
+| H-3 | done | `s5_objects.rs`: `a_large_source_body_lives_in_object_storage_and_reads_back_unchanged`, `a_large_proposed_body_is_offloaded_and_accepted_unchanged`; `s5_object_store.rs`: `the_object_store_is_chosen_in_settings_and_takes_effect_at_once`; `object-store.spec.ts` "the system admin chooses the object store on the Configuration graph" |
+| H-21 | done | `s5_gateway.rs`: `the_gateway_itself_refuses_people_and_agents`, `the_orchestrator_serves_only_what_came_through_the_gateway`; `object-store.spec.ts` "the hub is reached only through its gateway" |
+
+#### S6: the customer-side CLI (A4, A4.1, A4.5, A3.3)
+
+| Id | Result | Test |
+| --- | --- | --- |
+| C-1 | done | `s6_cli.rs`: `the_cli_wraps_any_shell_command_heartbeats_while_it_lives_and_the_lease_ends_after`, `a_shell_function_and_an_alias_from_the_users_profile_start_an_agent` (the hook signal), `ending_the_cli_ends_the_agent_and_its_children` |
+| C-2 | done, with a limit (D-138: the surface is not small) | `s6_cli.rs`: `one_contract_suite_passes_on_the_local_endpoint_and_on_the_gateways_mcp` (the eight workflow tools) |
+| C-3 | done | `kodehub-cli/src/files.rs`: `checkout_writes_ordinary_files_with_manifest_tag_and_inode`, `an_edited_file_is_the_only_one_submitted`, `a_rename_without_the_command_is_matched_by_inode`, `a_delete_and_recreate_is_matched_by_content_similarity`; `s6_cli.rs`: `checkout_and_submit_through_the_cli_round_trip_rename_and_new_file` |
+| C-5 | done | `s6_workflow.rs`: `profiles_are_served_signed_through_the_api_and_the_mcp_service`; `s6_cli.rs`: `the_cli_fetches_verifies_and_pins_profiles`; `kodehub-cli/src/profile.rs`: `a_shipped_profile_passes_and_a_tampered_or_wrong_one_is_refused`, `a_pin_accepts_that_version_only` |
+| C-6 | done | `kodehub-cli/src/files.rs`: `new_file_and_move_file_keep_the_manifest`; `s6_cli.rs`: `a_shell_function_and_an_alias_from_the_users_profile_start_an_agent` (the intro names `kodehub new-file`) |
+| C-7 | done | `kodehub-cli/src/files.rs`: `an_unknown_file_stops_the_submission_with_a_question_naming_it`, `a_deleted_file_is_asked_about_not_taken_as_a_deleted_node`; `s6_workflow.rs`: `submit_all_at_once_or_one_file_at_a_time_and_code_needs_unit_tests` |
+| C-8 | done | `s6_workflow.rs`: `a_round_trip_with_no_edits_leaves_the_graph_exactly_the_same`; `s6_cli.rs`: `checkout_and_submit_through_the_cli_round_trip_rename_and_new_file` |
+| C-22 | done | `s6_cli.rs`: `one_configuration_and_the_same_commands_against_two_hubs`; `kodehub-cli/src/config.rs`: `the_file_is_private_and_round_trips` |
+| C-24 | done, with a limit (D-138: the hub's own agents; D-140: no live session run) | `s6_cli.rs`: `the_cli_wraps_any_shell_command_heartbeats_while_it_lives_and_the_lease_ends_after`, `a_shell_function_and_an_alias_from_the_users_profile_start_an_agent`; `kodehub-cli/src/agent.rs`: `the_harness_is_told_where_the_endpoint_is`, `a_shell_function_that_runs_claude_is_recognised`, `the_command_string_goes_through_the_interactive_shell_unchanged` |
+| C-25 | done | `kodehub-cli/src/config.rs`: `inside_a_cluster_the_internal_address_and_service_identity_are_used`, `outside_a_cluster_the_configuration_is_used`; `s6_workflow.rs`: `a_cli_inside_the_cluster_signs_in_with_its_service_identity`; the cluster smoke test (`scripts/k8s.sh`, `in_cluster_cli`: the real CLI in a pod, the cluster's own TokenReview) |
+| C-26, C-27, C-28 | done | `s6_workflow.rs`: `a_direct_session_plans_and_defines_but_only_a_wrapped_one_claims_and_locks`, `the_gateway_is_what_refuses_claim_and_lock` |
+| C-29 | done | `s6_cli.rs`: `one_contract_suite_passes_on_the_local_endpoint_and_on_the_gateways_mcp`, `the_drift_check_fails_when_either_tool_list_differs`; `scripts/check-mcp-drift.sh` in `make check` |
+| H-5, H-6, H-7 | done | `s6_workflow.rs`: `next_work_is_by_priority_and_an_item_needs_a_target_and_acceptance_tests` (H-6's one exception, a person's first request, is D-098) |
+| H-8, H-10, H-22 | done | `s6_workflow.rs`: `locks_are_visible_exclusive_leases_that_end_when_the_heartbeat_stops`, `intent_reports_who_else_declared_or_locked_the_nodes`; `gaps_api.rs`: `a_lock_refuses_another_sessions_change_through_the_api`; `s7_guardrails.rs`: `a_lock_binds_the_hubs_own_agents_and_people` |
+| H-9 | done | `s6_workflow.rs`: `checkout_sends_only_the_files_that_differ`; `kodehub-core/src/nodefile.rs`: `the_root_changes_when_any_file_changes` |
+| H-14, H-15 | done | `s6_workflow.rs`: `submit_all_at_once_or_one_file_at_a_time_and_code_needs_unit_tests`; `kodehub-cli/src/files.rs`: `one_file_at_a_time` |
+
+#### S7: the worker, backup and restore, platforms
+
+| Id | Result | Test |
+| --- | --- | --- |
+| C-23, O-4, O-6 | done | `s7_worker.rs`: `a_worker_with_no_database_or_storage_credential_builds_and_tests_through_the_api`, `the_installations_own_worker_token_opens_the_worker_routes_and_nothing_else`; `kodehub-worker/src/serve.rs`: `a_worker_names_every_database_and_storage_credential_as_forbidden`; the cluster smoke test, where `core-worker` does the test run |
+| O-7 | done, with a limit (Linux only in Kind, below) | `s7_worker.rs`: `results_carry_their_platform_and_worker_and_a_release_needs_each_target`; `s7_ops.spec.ts` "O-7 O-8 workers, platforms and the required worker are set and explained on the External agents node" |
+| O-8 | done | the two tests of O-7 |
+| H-4, H-19, H-20 | done | `s7_guardrails.rs`: `a_rollback_flags_and_retests_dependants_or_reverts_them`; `s7_hub_api.rs`: `a_person_rolls_an_agent_back_and_guardrails_refuse_at_the_gate`; `s7_ops.spec.ts` "H-19 H-20 accepted work is rolled back from its card, and the rollback is a stop on the time slider" |
+| H-11, H-12, H-13 | done, with a limit (D-140: not started by itself for a change from Git) | `s7_guardrails.rs`: `a_blocked_agent_negotiates_and_after_two_rounds_priority_decides`; `s7_hub_api.rs`: `a_blocked_agent_negotiates_through_the_api`; `kodehub-core/src/decision.rs`: `the_five_outcomes_are_the_ones_the_spec_lists`; `kodehub-store/src/negotiation.rs`: `the_default_is_the_higher_priority_first_and_the_holder_on_a_tie` |
+| H-23 | done | `s7_guardrails.rs`: `quota_rate_limit_and_the_circuit_breaker`; `s7_hub_api.rs`: `a_person_rolls_an_agent_back_and_guardrails_refuse_at_the_gate`; `s7_ops.spec.ts` "H-23 H-13 the guardrail settings are on the project node, with the limits the server enforces" |
+| H-24, H-25 | done | `s7_guardrails.rs`: `every_fast_decision_goes_through_the_one_decision_model`; `kodehub-core/src/decision.rs`: `the_rules_backend_answers_each_use_with_its_kind_of_decision`, `a_backend_is_held_to_the_bounds_of_the_question` |
+| H-30 | done | `s7_backup.rs`: `a_full_dump_restored_into_an_empty_hub_gives_the_same_graph_and_objects`, `a_hub_with_content_or_another_user_is_not_empty`, `a_damaged_or_unfinished_dump_is_refused_and_changes_nothing`; `s7_hub_api.rs`: `the_cli_backs_up_a_hub_and_restores_it_into_an_empty_one`, `the_backup_schedule_drives_the_whole_hub_backup`; `s7_ops.spec.ts` "H-30 the Backups node says where whole-hub backups go, and backs the hub up" |
+
+#### S8: Git sync in both directions (A4.2 to A4.4)
+
+All Rust tests in this table are in `s8_git_sync.rs` unless a file is named.
+
+| Id | Result | Test |
+| --- | --- | --- |
+| C-4, C-19 | done | `the_hub_never_runs_git`, `kodehub_sync_and_import_are_commands_of_the_cli`, `the_sync_runs_under_the_cli_s_token_and_stays_inside_its_project`; `git_sync.spec.ts` "C-19, C-20 what the CLI pushed and what came back from Git show on the Git sync node" |
+| C-9 | done | `granularity_is_one_layered_setting_with_six_levels_and_a_fifteen_minute_timer`, `major_and_minor_granularity_let_through_only_their_releases`; `kodehub-core/src/gitsync.rs`: `six_levels_and_no_per_change_level` |
+| C-10 | done | `a_complete_release_is_pushed_as_one_tagged_commit_in_the_fixed_layout`, `a_finished_context_syncs_while_an_unfinished_one_waits`, `a_context_or_container_waits_for_a_use_case_that_has_not_passed` |
+| C-11 | done | `the_timer_commits_what_changed_since_the_last_run_with_an_overlap`; `kodehub-core/src/gitsync.rs`: `the_timer_moves_in_fifteen_minute_steps` |
+| C-12 | done | `git_sync.spec.ts` "C-9, C-11, C-12 one granularity setting, six levels, and a warning on the timer"; `kodehub-core/src/gitsync.rs`: `six_levels_and_no_per_change_level` |
+| C-13, C-14, C-15 | done | `a_complete_release_is_pushed_as_one_tagged_commit_in_the_fixed_layout` (one commit, the tag, `README.md`, `docs/<label>.md`, and `src/<context>/<container>/<component>/` with a README at each level) |
+| C-16 | done | `a_complete_release_is_pushed_as_one_tagged_commit_in_the_fixed_layout`; `kodehub-core/src/gitsync.rs`: `a_child_directive_becomes_a_plain_link_and_comes_back`, `links_are_relative_to_the_file` |
+| C-17, C-18 | done | `a_complete_release_is_pushed_as_one_tagged_commit_in_the_fixed_layout` (no symlink, one path per node, the manifest), `the_nine_ten_eleven_noon_example` (a rename keeps its node; a generated copy and a symlink are refused); `kodehub-core/src/gitsync.rs`: `a_generated_readme_is_marked` |
+| C-20 | done, with a limit (D-140: the A3.4 negotiation is not started by itself) | `the_nine_ten_eleven_noon_example`; `gaps_api.rs`: `a_change_from_git_is_decided_and_carried_to_coding_work` |
+| C-21 | done | `two_hundred_files_two_changed_make_an_item_of_two` |
+
+#### S9: the hosted service layer (A5, A6)
+
+| Id | Result | Test |
+| --- | --- | --- |
+| O-1, O-9 | done | `s9_forward.rs`: `one_core_serves_several_people_and_agents_under_their_roles_and_audits_each_action` |
+| O-2, O-12 | done | `s9_orchestration_agent.rs`: `its_credential_reads_operational_metadata_and_is_refused_everything_else`, `pause_all_work_stops_new_claims_and_clearing_it_resumes`, `each_of_the_six_actions_is_carried_out_and_logged`; `kodehub-server/src/ops.rs`: `the_rules_use_only_the_six_actions`; `kodehub-store/src/ops.rs`: `exactly_the_six_actions_of_o12`; `s9_hosted.spec.ts` "pause all work stops new claims, clearing it resumes; a release is downloaded" |
+| O-3 | done | `packaging_check.rs`: `this_repositorys_hub_links_no_model_client`, `a_hub_crate_that_links_a_model_client_fails_the_check`, `a_model_endpoint_in_hub_source_and_a_core_crate_marked_llm_fail_the_check` |
+| O-5 | done | `s9_forward.rs`: `a_forwarding_gateway_answers_as_the_cores_own_gateway_does`, `locks_and_claims_are_granted_by_the_core_alone`, `a_write_the_core_did_not_confirm_is_an_error_and_nothing_is_stored`; the Local form in `s5_gateway.rs`: `api_mcp_and_events_work_through_the_gateway`; `make test-forward` |
+| F-1 | done | `s9_modules.rs`: `modules_and_bundles_switch_what_kodehub_runs_and_anything_else_is_refused`, `serve_keeps_the_hub_in_step_with_the_hosted_modules_settings`; `kodehub-hosted-ops/src/lib.rs`: `the_menu_is_the_whole_menu`, `the_standard_bundles` |
+| F-2 | done, with a limit (D-138: the hub's own agents hold no session and take no locks) | `s9_hosted_agent.rs`: `one_program_run_with_a_role_takes_its_task_and_answers_through_the_api`, `its_token_reaches_no_more_than_a_customers_agent_and_no_database_or_storage`; `s7_guardrails.rs`: `a_lock_binds_the_hubs_own_agents_and_people` |
+| F-3 | done | `s9_hosted_agent.rs`: `the_model_is_chosen_per_role`; `kodehub-runner/src/jobs.rs`: `an_agent_job_gets_the_compute_it_was_given`; `kodehub-store/src/settings.rs`: `compute_levels`; `s3_ui.spec.ts` "F-3 the compute level of an agent type is chosen on its node" |
+| F-5 | done | `s9_modules.rs`: `usage_is_metered_per_module_and_the_budget_cap_stops_new_claims` |
+| F-6, F-7 | done | `s9_delivery.rs`: `a_release_is_downloaded_and_deployed_to_a_customer_target_only_with_their_credential`; `s9_hosted.spec.ts` "pause all work stops new claims, clearing it resumes; a release is downloaded"; for F-6 (the interface alone) `s10_system.spec.ts` "a new person signs up and follows a project from nothing to a frozen release and a hotfix" |
+| F-8 | done | `s8_agents.rs`: `kickoff_chain_tests_first_escalation_blockers_budget`; `s11_sysadmin_budget.rs`: `cluster_care_is_rules_and_budget_thins_the_cadence`; `s8_agent_containers.rs`: `agent_tasks_run_in_their_own_container` |
+
 ### Deferred or not built, with reason
 
 | Id | Reason |
@@ -795,3 +995,21 @@ profile (DOC-8) is signed in S6; documents are exported (DOC-10) in S8.
 | A9 licensing limit, A12 questions 2 – 5 | Open in the spec. |
 | B3 second head | The spec: "do not build it now". |
 | Windows and macOS test clusters (part of O-7) | Kind runs Linux only; results for other platforms are reported from outside, as the spec states. |
+| N-13, N-2 / A10.2: property names, types and enumerations | The stored ontology differs from the A10.2 tables in about 31 property names, carried as `spec_name` (D-083), and in the 23 recorded entries of `TYPE_DIFFERENCES` in `kodehub-core/src/ontology.rs` (types and enumerations, among them the open-text `state` properties, whose values N-2 therefore does not check). The state vocabularies are written from many places and the full lists are not known; making them enumerations from a partial list would have the hub refuse its own writes. The test `every_a10_2_node_edge_and_property_is_defined` fails on any difference that is not recorded. The choice (adopt A10.2 with a migration, or amend A10.2) is the owner's (D-133). |
+| N-2: every disallowed edge pair refused by ArangoDB alone | ArangoDB's named graph refuses an edge that leaves the graph, not every disallowed pair inside it. The API and the store refuse them all; a direct database write of such a pair is not refused (D-084). |
+| F-2, C-24: the hub's own agents through the CLI wrapper, with their own locks | The engine in `core-orchestrator` claims for them and hands a prepared task to `hosted-agent`; they hold no agent session and take no locks. Locks bind them (their proposal on a node another session has locked is refused), which is the rule; the mechanism would be a rewrite of the engine and is not done in this build (D-138). |
+| C-2: a small tool surface on the CLI's local MCP endpoint | The local endpoint serves the whole catalogue (62 tools), because C-29 requires the same tools on both endpoints and the drift check enforces it. `intro` names the eight workflow tools. One list was chosen over two (D-138). |
+| P-3, P-6: the hosted layer deployed in `make check` | In `make check` the hosted files are only applied with `--dry-run=server`: `hosted-ops` switches the whole hub as an administrator, which a test must not do to the hub in use. They are applied for real, on a running core, in the throwaway cluster of `make fresh-up`, which is not part of `make check` (D-139). |
+| DOC-10, DOC-11: document images in the Git export | An image is kept in object storage and shown in the web application; the Git push does not export it, so a pushed README keeps its `object:` reference and shows no picture on GitHub. Not built in this step (D-137). |
+| N-16: removing a hub | There is no API to remove a hub; hubs are created, changed and their members moved. Not built (D-135). |
+| N-5: a UI for a remote agent's `rate_limit` and for an org's colour | Both are set through the CLI (`kodehub inherited`) and MCP (`set_account_inherited`) only; the web application has no control for them. The `language` of a container is likewise set only there. Not built (D-135). |
+| A3.4 (H-11 to H-13) for a change from Git (C-20) | A `git_change` item is decided by one agent or one person (apply, adapt or reject); the negotiation is not started by itself. A second opinion is asked for with the ordinary negotiation tools (D-140). |
+| C-24: a live `clauded 2` session | `make live-agent-test` was not run in step S11; the wiring is tested with a stand-in harness and a stand-in shell function. It is the acceptance of step S12 (D-140). |
+| C-1, H-10: ending the agent when the CLI is killed with `kill -9` | The signal cannot be caught. The lease then expires at the hub after three missed heartbeats, and the agent process is not ended. A limit of the operating system (D-140). |
+| C-25: the TokenReview of a real cluster in a Rust test | The Rust test uses a stand-in TokenReview server; the real one is exercised by the cluster smoke test in `make check` (`in_cluster_cli`) (D-104, closed for the cluster by D-140). |
+| A screen for agent sessions, locks and negotiations (S6, S7) | Not asked for by an id; covered at the API. No screen exists (D-104, D-114). |
+| H-6: acceptance tests on a person's first request | When a node has no tests and no requirements yet, a signed-in person's request for it is queued with an empty list of acceptance tests; the same request from an agent or a token is refused. Items the hub creates itself (kickoff, retries, rework, flags) are not checked (D-098). |
+| C-4, C-19: GitHub itself | The sync is tested against local bare repositories with no network, not against GitHub (D-120). |
+| S10 criterion 1: `make up` after deleting the cluster in use | Shown in a second cluster (`make fresh-up`); the cluster in use holds the owner's account and projects and was not deleted (D-130). |
+| N-2: schema level `strict` in ArangoDB | The level stays `moderate` so documents of earlier builds stay readable; the one-time repair brings them into line, and raising the level is left to the owner (D-085, D-134). |
+| C1.5: three settings in the registry that no code reads | `lease_secs`, `test_levels_up` and `agent_model` are listed as not shown and are not wired (D-087). |

@@ -115,7 +115,7 @@ export function NodeBadges({ cy, onOpen, docs }: {
     schedule();
     return () => {
       cy.off("render pan zoom position add remove layoutstop", schedule);
-      if (frame.current != null) cancelAnimationFrame(frame.current);
+      if (frame.current != null) { cancelAnimationFrame(frame.current); frame.current = null; }
     };
   }, [cy]);
 

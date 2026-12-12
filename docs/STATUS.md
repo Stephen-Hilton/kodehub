@@ -1,6 +1,6 @@
 # Kodehub — build status
 
-_Last updated by the build agent on 2026-12-11, at the end of build spec step S10._
+_Last updated by the build agent on 2026-12-11, after step S11 (the completeness review and its per-id record)._
 
 This file says what is built and what shows it. The governing documents are the build spec
 (`docs/Kodehub Build Spec - Tiers, Ontology, Releases and UI.md`), its audit and plan
@@ -46,7 +46,95 @@ the check now fails on any test database, old or new (D-130).
 | S8 Git sync both ways (A4.2 to A4.4) | yes | `kodehub-server/tests/s8_git_sync.rs`, `s9_git.rs`, `app/e2e/git_sync.spec.ts` | Tested against local bare repositories, not GitHub itself (D-120) |
 | S9 Hosted service layer (A5, A6) | yes | `kodehub-server/tests/s9_forward.rs`, `s9_orchestration_agent.rs`, `s9_delivery.rs`, `kodehub-hosted-ops/tests/s9_modules.rs`, `kodehub-hosted-agent/tests/s9_hosted_agent.rs`, `app/e2e/s9_hosted.spec.ts`, `make test-forward` | Outage reservoir, pricing, licensing limits, marketplace, Kodehub's own backup of a hosted core (D-128) |
 | S10 System test | yes | `kodehub-server/tests/s10_system.rs`, `app/e2e/s10_system.spec.ts`, `make fresh-up`, `make live-before` / `live-after` | The live cluster was not deleted to prove `make up`; a second cluster was used (D-130) |
-| S11 Completeness review, S12 acceptance by use | not yet | | The steps after this one |
+| S11 Completeness review | yes | The per-id record in section 4 of `docs/11-build-spec-audit-and-plan.md` ("Every id, with its test"): every id with the name of its test. The gaps it closed: `kodehub-server/tests/gaps_api.rs` (9), `kodehub-store/tests/gaps_hub_repair.rs` (3), additions to `a11_documentation.rs`, `s7_guardrails.rs`, `s6_cli.rs`, `s9_modules.rs`, eleven Playwright tests at the end of `app/e2e/s3_ui.spec.ts`, the in-cluster CLI in the cluster smoke test, the hosted layer in `make fresh-up` | The "Not closed" list below and the plan's "Deferred or not built, with reason" table (D-133 to D-141) |
+| S12 Acceptance by use | not yet | | The step after this one |
+
+## Gap closure, pass 1 (after the completeness review)
+
+Independent reviewers listed 26 gaps. Each was checked against the code; all were real, at
+least in part. What was done is in decisions D-133 to D-141; the tests are
+`kodehub-server/tests/gaps_api.rs` (9), `kodehub-store/tests/gaps_hub_repair.rs` (3), additions
+to `a11_documentation.rs`, `s7_guardrails.rs`, `s6_cli.rs`, `s9_modules.rs`, unit tests beside
+the code, eleven new Playwright tests at the end of `app/e2e/s3_ui.spec.ts`, the in-cluster CLI
+and terminal part of the cluster smoke test, and the hosted layer in `make fresh-up`.
+
+Closed: hub membership on every removal and a one-time repair of an older database (D-134);
+inherited properties read where they are used, with UI, CLI and MCP to set them, and a hub
+named at creation (D-135); the whole release label and refusal of unknown properties, and
+`summarizes` for every open release (D-136); document images in object storage and the rule
+that a coding agent never writes the document (D-137); locks that bind every writer (D-138);
+compute per agent role, and the hosted layer deployed for real in the throwaway cluster
+(D-139); the CLI inside a real cluster, the harness told about its tools without extra
+arguments, the wrapper ending its agent, and a change from Git carried to a decision and to
+coding work (D-140); the requirement editor as an overlay, the status bar, help on every
+control, and the smaller UI findings (D-141).
+
+**`make check` after this pass, 2026-12-11: green** ("make check: all green", exit 0). In
+that run: the log's 145 Rust result lines add up to 539 tests passed, none failed and none
+ignored; 43 web unit tests in 9 files; 45 Playwright tests; the MCP drift check found 62 tools
+identical on both endpoints; the cluster smoke test (with the in-cluster CLI and terminal) and
+the SeaweedFS check passed; the live hub had the same 30 users and 33 projects before and
+after and no test database was left. One run before it was not green: a Playwright test of
+the project page failed because the status bar asked for the project's settings before the
+page's text was shown; the status bar now waits for the application's data.
+
+**`make check` after the per-id record was written, 2026-12-11: green** ("make check: all
+green", exit 0; only documents changed since the run above): 148 Rust result lines, 539
+passed, none failed, none ignored; 43 web unit tests in 9 files; 45 Playwright tests; 62 tools
+identical on both MCP endpoints; the cluster smoke test and the SeaweedFS check passed; the
+live hub had the same 30 users and 33 projects before and after and no test database was
+left.
+
+When the new orchestrator started against the developer's database in that run, the one-time
+repair (D-134) removed 106 dangling hub membership edges and brought the stored documents of
+47 collections into line with the ontology; it reported no unrepairable document.
+
+Not closed, and said so:
+
+- **A10.2 names, types and enumerations (D-133).** The stored ontology still differs from
+  the A10.2 tables in the recorded places. The test now fails on any difference that is not
+  recorded; the differences themselves await the owner's choice (D-083).
+- **The hub's own agents do not go through the CLI wrapper (D-138).** They are bound by
+  locks and take none; the engine still claims for them.
+- **The local MCP endpoint serves the whole catalogue (D-138)**, not the small list of C-2,
+  because C-29 requires the same tools on both endpoints.
+- **The hosted layer is deployed for real only in `make fresh-up`**, not in `make check`
+  (D-139). `make fresh-up` was run on 2026-12-11 after these changes: green in 415 seconds,
+  including the hosted layer (applied, hub switched, a change followed, an unknown module
+  refused, removed again) and the CLI and terminal inside that cluster.
+- **A live `clauded 2` session was not run** in this pass (`make live-agent-test`); the
+  wiring is tested with a stand-in harness and a stand-in shell function (D-140). It is the
+  acceptance of step S12.
+- **Document images are not exported to Git (D-137).** An image is kept in object storage
+  and shown in the web application; `kodehub sync push` writes the document with its
+  `object:` reference and not the picture, so the README on GitHub shows none. Images are
+  never deleted.
+- **A hub cannot be removed (D-135).** Hubs are created, changed and their members moved;
+  there is no API to take one away.
+- **No UI for a remote agent's `rate_limit` or an org's colour (D-135).** Both are set
+  through the CLI (`kodehub inherited`) and MCP only. The `language` of a container is
+  likewise set only there.
+- **The A3.4 negotiation is not started by itself for a change from Git (D-140).** A
+  `git_change` item is decided by one agent or one person; a second opinion is asked for
+  with the ordinary negotiation tools.
+- **`kill -9` of the CLI does not end the agent (D-140).** The signal cannot be caught; the
+  lease expires at the hub after three missed heartbeats.
+- **ArangoDB's schema level stays `moderate` (D-134)**; raising it to `strict` is left to
+  the owner.
+
+The same items, with every earlier one (D-083, D-084, D-087, D-098, D-104, D-114, D-120,
+D-128, D-130), are rows of "Deferred or not built, with reason" in
+`docs/11-build-spec-audit-and-plan.md`, which is the one complete list.
+
+### Every requirement id against its test
+
+Step S11's own record is section 4 of `docs/11-build-spec-audit-and-plan.md`, "Every id, with
+its test": one row for each id the plan gives to steps S1 to S9 (B1 to B5.7, the H, N, C, DOC,
+P, O and F ids, and C1 to C6), marked done with the name of the test that shows it, or done
+with a limit that is a row of the deferred table. C4 (an order of work) and C5 (a record of
+conflicts, D-087) have no behaviour and so no test, and the table says so. The names in that
+table were checked against the source: every function, file and Playwright title it names
+exists.
 
 ## Step S10: the system test
 

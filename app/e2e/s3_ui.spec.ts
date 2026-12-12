@@ -732,8 +732,8 @@ test("C2.5 every node of both graphs is edited in an overlay next to it", async 
   }
   expect([...kinds].sort()).toEqual(expect.arrayContaining(["agent", "backup", "credentials", "env", "git", "mcp", "project", "release", "releases", "schedule", "schedules"]));
   expect(await nodeIds(page, "__kodehubConfigCy"), "opening overlays changed the Configuration graph").toEqual(cfgIds);
-  // no side panel, anywhere
-  await expect(page.locator("aside, .sidebar, .side-panel")).toHaveCount(0);
+  // no side panel, anywhere (`.drawer` was the class of the one the app used to have)
+  await expect(page.locator("aside, .sidebar, .side-panel, .drawer, .drawer-backdrop")).toHaveCount(0);
 
   // --- the Design graph: a context, a container, a component, a piece of code, a use case
   await designAt(page, "symbol");
@@ -1135,7 +1135,11 @@ test("C3.4 C3.5 find, layout, time slider, status bar and terminal are kept; peo
   await expect(bar.getByTestId("env-select")).toHaveValue("dev");
   await bar.getByTestId("env-select").selectOption("test");
   await expect(bar.getByTestId("env-select")).toHaveValue("test");
-  await expect(bar.getByTestId("backend-select")).toHaveValue("recorded");
+  // the backend is shown, not chosen, here: one place sets it (the project node of the
+  // Configuration graph), and the bar uses the same names
+  await expect(bar.getByTestId("backend-select")).toHaveCount(0);
+  await expect(bar.getByTestId("backend-effective")).toHaveAttribute("data-backend", "recorded");
+  await expect(bar.getByTestId("backend-effective")).toHaveText("Recorded (demo and tests)");
   await expect(bar.getByTestId("open-releases")).toBeVisible();
   // the terminal opens from the bar and runs a command
   await bar.getByTestId("toggle-terminal").click();
@@ -1188,4 +1192,528 @@ test("C3.4 C3.5 find, layout, time slider, status bar and terminal are kept; peo
   const after = (await dmap()).nodes.filter((n: Json) => n.level === "context" && !n.ghost).map((n: Json) => n.id).sort();
   expect(after).toEqual(contexts);
   expect((await dmap()).nodes.find((n: Json) => n.id === ledger.id).parent).toBe(payments.id);
+});
+
+// ------------------------------------------------------------------------------------- gaps
+// What the review of the build found missing in the UI (docs/decisions.md D-133 to D-141).
+
+/** Two boxes do not cover each other. */
+const apart = (a: { x: number; y: number; width: number; height: number }, n: Rect) =>
+  a.x >= n.x2 - 1 || a.x + a.width <= n.x1 + 1 || a.y >= n.y2 - 1 || a.y + a.height <= n.y1 + 1;
+
+/** A box has stopped moving (overlays are placed in a layout effect). */
+async function still(l: Locator) {
+  await expect(l).toBeVisible();
+  let prev = "";
+  await expect.poll(async () => { const b = JSON.stringify(await l.boundingBox()); const same = b === prev; prev = b; return same; }, { intervals: [100] }).toBe(true);
+  return (await l.boundingBox())!;
+}
+
+test("C6.8 with many releases every release node and the project node keep their documentation button", async ({ page, request }) => {
+  const c = await newProject(request, "DocButtons", { contexts: ["Web System"] });
+  for (let i = 0; i < 11; i++) {
+    const r = await request.post("/api/releases", { headers: c.headers, data: {} });
+    expect(r.ok(), await r.text()).toBeTruthy();
+  }
+  const labels: string[] = ((await get(request, c, "/api/releases")) as Json[]).map((r) => r.label);
+  expect(labels.length).toBeGreaterThanOrEqual(12);
+  await openApp(page, c);
+  await openConfiguration(page);
+  await expect.poll(async () => (await nodeIds(page, "__kodehubConfigCy", ".k-release")).length).toBe(labels.length);
+  await settled(page, "__kodehubConfigCy");
+  // one button per release and one for the project, whatever size the nodes are drawn at
+  await expect(page.getByTestId("cfg-doc-project")).toHaveCount(1);
+  for (const label of labels) await expect(page.getByTestId(`cfg-doc-${label}`), `release ${label}`).toHaveCount(1);
+  await expect(page.locator(".cfg-doc-layer .nb")).toHaveCount(labels.length + 1);
+  // and each sits on its own node: reading a document is one click from the graph
+  for (const label of [labels[0], labels[labels.length - 1]]) {
+    const id = ((await get(request, c, "/api/releases")) as Json[]).find((r) => r.label === label)._id as string;
+    const node = await nodeRect(page, "__kodehubConfigCy", id);
+    const b = (await page.getByTestId(`cfg-doc-${label}`).boundingBox())!;
+    // the button ends at the node's top right corner, centred on its top edge
+    expect(Math.abs(b.x + b.width - (node.x2 - 4)), `the button of ${label} is at its node's corner`).toBeLessThanOrEqual(3);
+    expect(Math.abs(b.y + b.height / 2 - (node.y1 + 2))).toBeLessThanOrEqual(3);
+  }
+  await page.getByTestId(`cfg-doc-${labels[labels.length - 1]}`).click();
+  await expect(page.getByTestId("cfg-overlay-doc").getByTestId("doc-html").locator("h1")).toContainText(labels[labels.length - 1]);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("cfg-doc-project").click();
+  await expect(page.getByTestId("cfg-overlay-doc")).toBeVisible();
+});
+
+test("N-5 a colour and build targets are set on a node and inherited by what it contains", async ({ page, request }) => {
+  const c = await newProject(request, "Inherit", {}, true);
+  const map = (): Promise<Json> => get(request, c, "/api/map");
+  const m = await map();
+  const container = m.nodes.find((n: Json) => n.level === "container" && !n.ghost);
+  const components = m.nodes.filter((n: Json) => n.level === "component" && n.parent === container.id && !n.ghost);
+  expect(components.length).toBeGreaterThan(0);
+  const inside = components[0].id as string;
+  const other = m.nodes.find((n: Json) => n.level === "container" && !n.ghost && n.id !== container.id);
+  const drawn = (id: string) => page.evaluate((id) => {
+    const n = (window as Json).__kodehubCy.getElementById(id);
+    return { color: n.data("color") ?? null, background: n.style("background-color") as string };
+  }, id);
+  await openApp(page, c);
+  await designAt(page, "component");
+  expect((await drawn(container.id)).color, "no colour is drawn until one is set").toBeNull();
+  const plain = (await drawn(inside)).background;
+
+  // the spec's example: a blue container makes its components blue
+  await clickNode(page, "__kodehubCy", container.id);
+  const overlay = page.getByTestId("design-node-overlay");
+  await expect(overlay.getByTestId("node-color-source")).toHaveText("not set anywhere");
+  await expect(overlay.getByTestId("node-color-clear")).toBeDisabled();
+  await overlay.getByTestId("node-color-input").fill("#0000ff");
+  await overlay.getByTestId("node-color-set").click();
+  await expect(overlay.getByTestId("node-color-source")).toHaveText("#0000ff · set on this node");
+  await expect(overlay.getByTestId("node-color-swatch")).toHaveAttribute("data-color", "#0000ff");
+  await expect.poll(async () => (await drawn(container.id)).color).toBe("#0000ff");
+  await expect.poll(async () => (await drawn(inside)).color, "the component inherits it").toBe("#0000ff");
+  await expect.poll(async () => (await drawn(inside)).background, "drawn in that colour once the change has faded in").toBe("rgb(0,0,255)");
+  expect((await drawn(inside)).background).not.toBe(plain);
+  if (other) expect((await drawn(other.id)).color, "a container beside it is untouched").toBeNull();
+  // an ordinary read of the component says so too, with where the value comes from
+  const read: Json = await get(request, c, `/api/node?id=${encodeURIComponent(inside)}`);
+  expect(read.color, "only the container itself was written").toBeUndefined();
+  expect(read.inherited.color).toMatchObject({ value: "#0000ff", inherited: true, source: container.id, via: "contains" });
+  const onMap = (await map()).nodes.find((n: Json) => n.id === inside);
+  expect(onMap).toMatchObject({ color: "#0000ff", color_inherited: true, color_source: container.id });
+
+  // build targets, declared on the container in the same overlay
+  await expect(overlay.getByTestId("node-build-targets-source")).toHaveText("none declared");
+  await overlay.getByTestId("node-build-target-linux").check();
+  await overlay.getByTestId("node-build-target-macos").check();
+  await overlay.getByTestId("node-build-targets-save").click();
+  await expect(overlay.getByTestId("node-build-targets-source")).toHaveText("linux, macos · set on this node");
+  expect((await get(request, c, `/api/build-targets?node=${encodeURIComponent(container.id)}`)).build_targets).toEqual(["linux", "macos"]);
+  await page.keyboard.press("Escape");
+  await expect(overlay).toHaveCount(0);
+
+  // the component shows what it inherits and from where, and can take a colour of its own
+  let compiled: string | null = null;
+  for (const comp of components) {
+    const t: Json = await get(request, c, `/api/build-targets?node=${encodeURIComponent(comp.id)}`);
+    if (t.inherited) { compiled = comp.id; expect(t.build_targets).toEqual(["linux", "macos"]); expect(t.source).toBe(container.id); break; }
+    expect(t.source, `${comp.id} is compiled or interpreted`).toBe("interpreted");
+  }
+  await settled(page, "__kodehubCy");
+  await clickNode(page, "__kodehubCy", compiled ?? inside);
+  await expect(overlay.getByTestId("node-color-source")).toHaveText(`#0000ff · inherited from the container ${container.key.split(".").pop()}`);
+  if (compiled) await expect(overlay.getByTestId("node-build-targets-source")).toHaveText(`linux, macos · inherited from the container ${container.key.split(".").pop()}`);
+  else await expect(overlay.getByTestId("node-build-targets-source")).toHaveText("interpreted code: nothing to build");
+  await overlay.getByTestId("node-color-input").fill("#ff0000");
+  await overlay.getByTestId("node-color-set").click();
+  await expect(overlay.getByTestId("node-color-source")).toHaveText("#ff0000 · set on this node");
+  await expect.poll(async () => (await drawn(compiled ?? inside)).color).toBe("#ff0000");
+  // clearing it restores inheritance
+  await overlay.getByTestId("node-color-clear").click();
+  await expect(overlay.getByTestId("node-color-source")).toContainText("#0000ff · inherited from the container");
+  await expect.poll(async () => (await drawn(compiled ?? inside)).color).toBe("#0000ff");
+  await page.keyboard.press("Escape");
+
+  // clearing the container's colour and targets takes them off everything beneath it
+  await settled(page, "__kodehubCy");
+  await clickNode(page, "__kodehubCy", container.id);
+  await overlay.getByTestId("node-color-clear").click();
+  await expect(overlay.getByTestId("node-color-source")).toHaveText("not set anywhere");
+  await expect.poll(async () => (await drawn(inside)).color).toBeNull();
+  await overlay.getByTestId("node-build-targets-clear").click();
+  await expect(overlay.getByTestId("node-build-targets-source")).toHaveText("none declared");
+  expect((await get(request, c, `/api/build-targets?node=${encodeURIComponent(container.id)}`)).build_targets).toEqual([]);
+});
+
+test("N-16 the ontology view shows nested hubs, and the admin manages hubs, defaults and members there", async ({ page, request }) => {
+  const c = await newProject(request, "Hubs", { contexts: ["Web System"] });
+  const tag = Date.now().toString(36);
+  const [sales, emea] = [`Sales ${tag}`, `EMEA ${tag}`];
+  const hubs = async (): Promise<Json[]> => (await get(request, c, "/api/hubs")).hubs;
+  const byName = async (name: string) => (await hubs()).find((h) => h.name === name);
+  const zone = async (): Promise<Json> => get(request, c, `/api/global/inherited?id=${encodeURIComponent("users/demo")}`);
+  await openApp(page, c);
+  await openConfiguration(page);
+  await page.getByTestId("open-ontology").click();
+  const view = page.getByTestId("ontology-view");
+
+  // a child hub of users, and a child of that one: both are drawn, each under its parent
+  await view.getByTestId("onto-hub-open-users").click();
+  const detail = view.getByTestId("onto-hub-detail");
+  await expect(detail.getByTestId("onto-hub-detail-key")).toHaveText("users");
+  await detail.getByTestId("hub-new-name").fill(sales);
+  await detail.getByTestId("hub-new-add").click();
+  await expect.poll(async () => (await byName(sales))?._key).toBeTruthy();
+  const salesKey: string = (await byName(sales))._key;
+  const salesChip = view.getByTestId(`onto-childhub-${salesKey}`);
+  await expect(salesChip).toContainText(sales);
+  await expect(salesChip).toHaveAttribute("data-parent", "users");
+  await salesChip.click();
+  await expect(detail.getByTestId("onto-hub-detail-key")).toHaveText(salesKey);
+  await expect(detail).toContainText("child of users");
+  await detail.getByTestId("hub-new-name").fill(emea);
+  await detail.getByTestId("hub-new-add").click();
+  await expect.poll(async () => (await byName(emea))?._key).toBeTruthy();
+  const emeaKey: string = (await byName(emea))._key;
+  expect((await byName(emea)).parent).toBe(`hubs/${salesKey}`);
+  const emeaChip = view.getByTestId(`onto-childhub-${emeaKey}`);
+  await expect(emeaChip, "a hub nested two levels down is drawn").toContainText(emea);
+  await expect(emeaChip).toHaveAttribute("data-parent", salesKey);
+  await expect(emeaChip).toContainText("0 members");
+
+  // a default on the middle hub; a member moved into the hub below it inherits it
+  await detail.getByTestId("hub-defaults-time_zone").fill("Europe/Paris");
+  await detail.getByTestId("hub-defaults-save").click();
+  await expect.poll(async () => (await byName(sales)).defaults?.time_zone).toBe("Europe/Paris");
+  await view.getByTestId("onto-hub-open-users").click();
+  await expect(detail.getByTestId("onto-hub-detail-key")).toHaveText("users");
+  await detail.getByTestId("hub-move-users/demo").selectOption(emeaKey);
+  await expect(emeaChip).toContainText("1 member");
+  await expect(detail.getByTestId("hub-member-users/demo")).toHaveCount(0);
+  expect((await zone()).properties.time_zone).toMatchObject({ value: "Europe/Paris", inherited: true, via: "hub", source: `hubs/${salesKey}` });
+  await emeaChip.click();
+  await expect(detail.getByTestId("hub-member-users/demo")).toBeVisible();
+  // a value the type does not accept is refused, and said
+  await expect(detail.getByTestId("hub-defaults-color"), "a user has no colour to inherit").toHaveCount(0);
+  await detail.getByTestId("hub-defaults-time_zone").fill("42");
+  await detail.getByTestId("hub-defaults-save").click();
+  await expect(detail.getByTestId("hub-defaults-error")).toContainText("time_zone");
+  expect((await byName(emea)).defaults?.time_zone ?? null).toBeNull();
+  // the work queue is never listed
+  await view.getByTestId("onto-hub-open-work_queue").click();
+  await expect(detail.getByTestId("hub-members-note")).toContainText("never listed");
+  await expect(detail.getByTestId("hub-new-add")).toHaveCount(0);
+
+  // the cluster holds the last default
+  await view.getByTestId("onto-cluster").click();
+  const cluster = view.getByTestId("onto-cluster-detail");
+  await expect(cluster.getByTestId("cluster-defaults-time_zone")).toBeVisible();
+  await expect(cluster.getByTestId("cluster-defaults-rate_limit")).toBeVisible();
+  await view.getByTestId("ontology-close").click();
+
+  // the time zone is used: the user's exact times are shown in it, from where it is inherited
+  await page.reload();
+  await expect(page.getByTestId("topnav")).toBeVisible();
+  await page.getByTestId("me").click();
+  const account = page.getByTestId("account-pop");
+  await expect(account.getByTestId("me-time-zone-now")).toContainText("Europe/Paris");
+  await expect(account.getByTestId("me-time-zone-now")).toContainText(`inherited from the hub ${salesKey}`);
+  await expect(account.getByTestId("me-time-zone-clear")).toBeDisabled();
+  await account.getByTestId("me-time-zone").fill("Mars/Olympus");
+  await expect(account.getByTestId("me-time-zone-save")).toBeDisabled();
+  await account.getByTestId("me-time-zone").fill("Asia/Tokyo");
+  await account.getByTestId("me-time-zone-save").click();
+  await expect(account.getByTestId("me-time-zone-now")).toContainText("Asia/Tokyo (set on your account)");
+  expect((await zone()).properties.time_zone).toMatchObject({ value: "Asia/Tokyo", inherited: false });
+  await page.keyboard.press("Escape");
+  await openConfiguration(page);
+  const release: Json = ((await get(request, c, "/api/releases")) as Json[])[0];
+  await openConfigNode(page, release._id);
+  const when = page.getByTestId("release-when");
+  const expected = await page.evaluate((iso) => {
+    const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(iso));
+    const g = (t: string) => p.find((x) => x.type === t)!.value;
+    return `${g("year")}-${g("month")}-${g("day")} ${g("hour")}:${g("minute")} Asia/Tokyo`;
+  }, release.frozen_at ?? release.created_at);
+  await expect(when).toHaveAttribute("title", expected);
+  await page.keyboard.press("Escape");
+
+  // put things back: the user's own zone cleared, the user in the top hub, no default left
+  await page.getByTestId("me").click();
+  await account.getByTestId("me-time-zone-clear").click();
+  await expect(account.getByTestId("me-time-zone-now")).toContainText("Europe/Paris");
+  for (const [method, url, data] of [
+    ["put", "/api/hubs/users/members", { member: "users/demo" }], ["patch", `/api/hubs/${salesKey}`, { defaults: {} }],
+  ] as const) {
+    const r = await request[method](url, { headers: c.headers, data });
+    expect(r.ok(), await r.text()).toBeTruthy();
+  }
+  expect((await zone()).properties.time_zone.value ?? null).toBeNull();
+});
+
+test("C3.2 C6.9 a requirement opens in an overlay next to its node, never a side panel, and Escape closes it", async ({ page, request }) => {
+  const c = await newProject(request, "ReqOverlay", { contexts: ["Web System", "Payments", "Catalog", "Shipping"], philosophy: "Checkout never loses an order." });
+  const map: Json = await get(request, c, "/api/map");
+  const ctx = map.nodes.find((n: Json) => n.level === "context" && n.id.endsWith(".payments")).id as string;
+  const made = await request.post("/api/requirements", { headers: c.headers, data: { title: "Orders are never lost", statement: "A confirmed order survives the loss of a machine.", kind: "business", applies_to: [ctx] } });
+  expect(made.ok(), await made.text()).toBeTruthy();
+  await openApp(page, c);
+  await designAt(page, "context");
+  const node = await nodeRect(page, "__kodehubCy", ctx);
+  const editor = page.getByTestId("requirement-editor");
+  const nav = (await page.getByTestId("topnav").boundingBox())!;
+
+  /** The editor is a card beside the node: not at the left edge, not full height, not over the top bar. */
+  const isOverlay = async (what: string) => {
+    const b = await still(editor);
+    expect(await editor.evaluate((e) => getComputedStyle(e).position)).toBe("fixed");
+    expect(b.height, `${what}: not a full-height panel`).toBeLessThan(VIEW.height - 200);
+    expect(b.y, `${what}: the top bar stays free`).toBeGreaterThanOrEqual(nav.y + nav.height - 1);
+    expect(b.x + b.width).toBeLessThanOrEqual(VIEW.width);
+    expect(b.y + b.height, `${what}: all of it, with its buttons, is inside the window`).toBeLessThanOrEqual(VIEW.height);
+    expect(b.x >= node.x2 - 1 || b.x + b.width <= node.x1 + 1, `${what}: editor x ${Math.round(b.x)}..${Math.round(b.x + b.width)} is beside node x ${Math.round(node.x1)}..${Math.round(node.x2)}`).toBe(true);
+    await expect(editor).toHaveAttribute("data-anchored", "node");
+    // the side-panel form it replaced is gone
+    await expect(page.locator(".drawer, .drawer-backdrop, aside, .sidebar, .side-panel")).toHaveCount(0);
+  };
+
+  // from the node's requirements overlay
+  await page.getByTestId("badge-reqs-contexts/payments").click();
+  const reqs = page.getByTestId("overlay-requirements");
+  await reqs.getByTestId("cascade").getByRole("button", { name: /Orders are never lost/ }).click();
+  await isOverlay("opened from the requirements overlay");
+  await expect(editor.getByTestId("req-title")).toHaveValue("Orders are never lost");
+  // Escape closes the editor, and only the editor
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(reqs).toBeVisible();
+  // it is still an editor: a change is saved from it
+  await reqs.getByTestId("cascade").getByRole("button", { name: /Orders are never lost/ }).click();
+  await editor.getByTestId("req-statement").fill("A confirmed order survives the loss of any one machine.");
+  await editor.getByTestId("req-save").click();
+  await expect(editor).toHaveCount(0);
+  await expect.poll(async () => ((await get(request, c, "/api/requirements")).requirements as Json[]).find((r) => r.title === "Orders are never lost")?.statement)
+    .toBe("A confirmed order survives the loss of any one machine.");
+  await page.keyboard.press("Escape");
+  await expect(reqs).toHaveCount(0);
+
+  // from the right-click menu: the form sits beside the node (it does not cover it), and
+  // "Save and add detail" opens the editor in the same place
+  await settled(page, "__kodehubCy");
+  await clickNode(page, "__kodehubCy", ctx, "right");
+  await page.getByTestId("design-menu").getByTestId("menu-add_requirement").click();
+  const form = page.getByTestId("form-add_requirement");
+  await expectBeside(form, node, "the add-requirement form");
+  expect(apart(await still(form), node), "the form does not cover the node").toBe(true);
+  await form.getByTestId("req-title").fill("Refunds within a day");
+  await form.getByTestId("req-statement").fill("A refund reaches the customer within 24 hours.");
+  await form.getByRole("button", { name: "Save and add detail" }).click();
+  await isOverlay("opened by Save and add detail");
+  await expect(editor.getByTestId("req-title")).toHaveValue("Refunds within a day");
+  await editor.getByRole("button", { name: "Close" }).click();
+  await expect(editor).toHaveCount(0);
+
+  // the other forms of the menu are placed the same way
+  await clickNode(page, "__kodehubCy", ctx, "right");
+  await page.getByTestId("design-menu").getByTestId("menu-add_use_case").click();
+  await expectBeside(page.getByTestId("form-add_use_case"), node, "the add-use-case form");
+  await page.getByTestId("form-add_use_case").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("form-add_use_case")).toHaveCount(0);
+
+  // the philosophy opens beside the requirements, on the side away from the node
+  await page.getByTestId("badge-reqs-contexts/payments").click();
+  await reqs.getByTestId("philosophy-link").click();
+  const popup = page.getByTestId("philosophy-popup");
+  const [pb, rb] = [await still(popup), await still(reqs)];
+  expect(apart(pb, node), `the philosophy (x ${Math.round(pb.x)}..${Math.round(pb.x + pb.width)}, y ${Math.round(pb.y)}..${Math.round(pb.y + pb.height)}) does not cover the node`).toBe(true);
+  expect(apart(pb, { x1: rb.x, y1: rb.y, x2: rb.x + rb.width, y2: rb.y + rb.height }), "nor the requirements").toBe(true);
+  await page.keyboard.press("Escape");
+});
+
+test("the requirements overlay names the level a requirement is inherited from", async ({ page, request }) => {
+  const c = await newProject(request, "ReqLevels", {}, true);
+  const map: Json = await get(request, c, "/api/map");
+  const context = map.nodes.find((n: Json) => n.level === "context" && !n.ghost);
+  const container = map.nodes.find((n: Json) => n.level === "container" && n.parent === context.id && !n.ghost);
+  const made = await request.post("/api/requirements", { headers: c.headers, data: { title: "Every sign-in is logged", statement: "Each sign-in attempt is written to the audit log.", kind: "technical", applies_to: [context.id] } });
+  expect(made.ok(), await made.text()).toBeTruthy();
+  await openApp(page, c);
+  await designAt(page, "container");
+  await page.getByTestId(`badge-reqs-containers/${container.key.split(".").pop()}`).click();
+  const level = page.getByTestId("overlay-requirements").locator(`[data-level="${context.id}"] .cascade-label`);
+  await expect(level).toHaveText(new RegExp(`^Inherited from the context ${context.label}$`, "i"));
+  await expect(page.getByTestId("overlay-requirements").locator(".cascade-label", { hasText: "/" }), "no raw node id").toHaveCount(0);
+});
+
+test("C1.5 every control of the Git sync, Credentials and Object store nodes has its own help", async ({ page, request }) => {
+  const c = await newProject(request, "HelpEach", { contexts: ["Web System"] });
+  await openApp(page, c);
+  await openConfiguration(page);
+  const reads = async (overlay: Locator, testid: string, expected: RegExp) => {
+    await overlay.getByTestId(testid).click();
+    const text = (await overlay.getByTestId(`${testid}-text`).innerText()).trim();
+    expect(text.length, `${testid}: "${text}"`).toBeGreaterThan(120);
+    expect(text, testid).toMatch(expected);
+    await overlay.getByTestId(testid).click();
+  };
+  const idOf = async (kind: string) => (await nodeIds(page, "__kodehubConfigCy", `.k-${kind}`))[0];
+
+  const git = await openConfigNode(page, await idOf("git"));
+  await reads(git, "help-git_sync_granularity", /Default: every release/);
+  await reads(git, "help-git_sync_remote", /Default: empty/);
+  await reads(git, "help-git_sync_branch", /Default: main/);
+  await git.getByTestId("input-git_sync_granularity").selectOption("timer");
+  await expect(git.getByTestId("setting-git_sync_timer_minutes")).toBeVisible();
+  await reads(git, "help-git_sync_timer_minutes", /Default: 15/);
+  // one help icon for each control, besides the node's own
+  expect(await git.locator(".help-btn").count()).toBeGreaterThanOrEqual(await git.locator("input:visible, select:visible").count() + 1);
+
+  const cred = await openConfigNode(page, await idOf("credentials"));
+  await reads(cred, "help-credential-kind", /Default: API key/);
+  await reads(cred, "help-credential-scope", /Default: this project/);
+  await reads(cred, "help-credential-secret", /encrypted/);
+  expect(await cred.locator(".help-btn").count()).toBeGreaterThanOrEqual(await cred.locator("input:visible, select:visible").count() + 1);
+
+  const store = await openConfigNode(page, await idOf("storage"));
+  await reads(store, "help-object-store-select", /Default: this hub's own disk/);
+  await store.getByTestId("object-store-select").selectOption("s3");
+  await expect(store.getByTestId("object-store-s3")).toBeVisible();
+  await reads(store, "help-object-store-url", /No default/);
+  await reads(store, "help-object-store-bucket", /No default/);
+  await reads(store, "help-object-store-region", /Default when left empty: us-east-1/);
+  await reads(store, "help-object-store-keys", /encrypted/);
+});
+
+test("C1.3 the status bar shows the backend the project's agents follow, with the same name and an explanation", async ({ page, request }) => {
+  const c = await newProject(request, "Backend", { contexts: ["Web System"] });
+  await openApp(page, c);
+  const bar = page.getByTestId("status-bar");
+  const shown = bar.getByTestId("backend-effective");
+  // nothing set on the project: the installation's default (the e2e hub runs recorded)
+  await expect(shown).toHaveAttribute("data-backend", "recorded");
+  await expect(bar.getByTestId("backend-select"), "one place sets it").toHaveCount(0);
+  await bar.getByTestId("help-backend-status").click();
+  const help = bar.getByTestId("help-backend-status-text");
+  await expect(help).toContainText("Recorded calls no model at all");
+  await expect(help).toContainText("the installation's default");
+  await page.keyboard.press("Escape");
+  // the project's own setting wins, and the bar follows it
+  const put = await request.put(`/api/scopes/project:${c.project}/settings/agent_backend`, { headers: c.headers, data: { value: "claude_code" } });
+  expect(put.ok(), await put.text()).toBeTruthy();
+  await expect(shown).toHaveAttribute("data-backend", "claude_code", { timeout: 15_000 });
+  const label = PROJECT_SETTINGS.find((d) => d.key === "agent_backend")!.options!.find((o) => o.value === "claude_code")!.label;
+  await expect(shown).toHaveText(label);
+  // the same value, under the same name, on the project node it is changed on
+  await shown.click();
+  await expect(page.getByTestId("config-graph")).toBeVisible();
+  const proj = await openConfigNode(page, "project");
+  await expect(proj.getByTestId("setting-agent_backend")).toContainText(label);
+});
+
+test("H-17 a release takes a pre-release suffix and build metadata in the UI, and an open release is relabelled", async ({ page, request }) => {
+  const c = await newProject(request, "Suffix", { contexts: ["Web System"] });
+  const labels = async () => ((await get(request, c, "/api/releases")) as Json[]).map((r) => r.label).sort();
+  await openApp(page, c);
+  await openConfiguration(page);
+  const all = await openConfigNode(page, "releases");
+  await all.getByTestId("release-major").fill("1");
+  await all.getByTestId("release-minor").fill("2");
+  await all.getByTestId("release-patch").fill("3");
+  await all.getByTestId("release-prerelease").fill("beta 1");
+  await expect(all.getByTestId("release-suffix-error")).toBeVisible();
+  await expect(all.getByTestId("cut-release")).toBeDisabled();
+  await all.getByTestId("release-prerelease").fill("beta.1");
+  await all.getByTestId("release-build").fill("win64");
+  await expect(all.getByTestId("release-suffix-error")).toHaveCount(0);
+  await expect(all.getByTestId("next-release-label")).toHaveText("1.2.3-beta.1+win64");
+  await all.getByTestId("cut-release").click();
+  await expect(page.locator(".toast", { hasText: "Opened release 1.2.3-beta.1+win64" })).toBeVisible();
+  await expect.poll(labels).toContain("1.2.3-beta.1+win64");
+  const made: Json = ((await get(request, c, "/api/releases")) as Json[]).find((r) => r.label === "1.2.3-beta.1+win64");
+  expect(made).toMatchObject({ major: 1, minor: 2, patch: 3, prerelease: "beta.1", build_metadata: "win64" });
+  await page.keyboard.press("Escape");
+
+  // relabel the open release with the short form: 1.2.3a is the pre-release `a`
+  await expect.poll(async () => (await nodeIds(page, "__kodehubConfigCy")).includes(made._id)).toBe(true);
+  await settled(page, "__kodehubConfigCy");
+  const one = await openConfigNode(page, made._id);
+  await one.getByTestId("relabel-1.2.3-beta.1+win64").click();
+  await expect(one.getByTestId("relabel-input")).toHaveValue("1.2.3-beta.1+win64");
+  await one.getByTestId("relabel-input").fill("1.2.3a");
+  await one.getByTestId("relabel-save").click();
+  await expect(page.locator(".toast", { hasText: "is now 1.2.3-a" })).toBeVisible();
+  await expect.poll(labels).toContain("1.2.3-a");
+  const after: Json = ((await get(request, c, "/api/releases")) as Json[]).find((r) => r._id === made._id);
+  expect(after).toMatchObject({ label: "1.2.3-a", prerelease: "a" });
+  expect(after.build_metadata ?? null, "a suffix the new label leaves out is removed").toBeNull();
+  // a label that is no label is refused, and said
+  await expect(one.getByTestId("relabel-form")).toHaveCount(0);
+  await page.getByTestId("relabel-1.2.3-a").click();
+  await page.getByTestId("relabel-input").fill("one.two");
+  await page.getByTestId("relabel-save").click();
+  await expect(page.locator(".toast.error, .toast", { hasText: /label|version|major/i }).first()).toBeVisible();
+  expect(await labels()).toContain("1.2.3-a");
+});
+
+test("DOC-11 an image added to a document is kept in object storage and shown to the signed-in reader", async ({ page, request }) => {
+  const c = await newProject(request, "DocImage", {}, true);
+  const map: Json = await get(request, c, "/api/map");
+  const container = map.nodes.find((n: Json) => n.level === "container" && !n.ghost);
+  const short = container.key.split(".").pop() as string;
+  await openApp(page, c);
+  await designAt(page, "container");
+  await page.getByTestId(`badge-doc-containers/${short}`).click();
+  const overlay = page.getByTestId("overlay-doc");
+  await overlay.getByTestId("doc-edit").click();
+  await overlay.getByTestId("doc-editor-text").fill("# The service\n\nHow a sign-in travels.");
+  // a 1×1 PNG
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  await overlay.getByTestId("doc-image-file").setInputFiles({ name: "sign-in flow.png", mimeType: "image/png", buffer: png });
+  await expect(overlay.getByTestId("doc-editor-text")).toHaveValue(/!\[sign-in flow\]\(object:[0-9a-f]{64}\.png\)/);
+  const ref = (await overlay.getByTestId("doc-editor-text").inputValue()).match(/object:([0-9a-f]{64}\.png)/)![1];
+  await overlay.getByTestId("doc-save").click();
+  // the document holds the reference, not the picture
+  await expect(overlay.getByTestId("doc-html")).toContainText("How a sign-in travels.");
+  const doc: Json = await get(request, c, `/api/documents?node=${encodeURIComponent(container.id)}`);
+  const revisions: Json[] = await get(request, c, `/api/documents/revisions?node=${encodeURIComponent(container.id)}`);
+  expect(revisions.find((r) => r.current).body).toContain(`](object:${ref})`);
+  expect(doc.html).toContain(`src="/api/documents/images/${ref}"`);
+  // the reader sees it: loaded with the session, from object storage
+  const img = overlay.getByTestId("doc-html").locator("img");
+  await expect(img).toHaveAttribute("data-object-image", ref);
+  await expect(img).toHaveAttribute("data-loaded", "true");
+  await expect(img).toHaveAttribute("alt", "sign-in flow");
+  expect(await img.getAttribute("src")).toMatch(/^blob:/);
+  await expect.poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(1);
+  // nobody reads it without signing in
+  expect((await request.get(`/api/documents/images/${ref}`)).status()).toBe(401);
+  const served = await request.get(`/api/documents/images/${ref}`, { headers: c.headers });
+  expect(served.headers()["content-type"]).toBe("image/png");
+  expect((await served.body()).equals(png)).toBe(true);
+  // something that is not an image is refused in the editor
+  await overlay.getByTestId("doc-edit").click();
+  await overlay.getByTestId("doc-image-file").setInputFiles({ name: "x.png", mimeType: "image/png", buffer: Buffer.from("<svg onload=alert(1)>") });
+  await expect(page.locator(".toast", { hasText: /not an image/ })).toBeVisible();
+});
+
+test("the new-project form calls the graph by its name", async ({ page, request }) => {
+  const token = await sessionToken(request);
+  await page.addInitScript((t) => { localStorage.setItem("kodehub.session", t); }, token);
+  await page.goto("/");
+  await expect(page.getByTestId("topnav")).toBeVisible();
+  await page.getByTestId("project-switch").selectOption("__all");
+  await page.getByTestId("new-project").click();
+  const hint = page.locator(".form-field", { hasText: "Starting contexts" });
+  await expect(hint).toContainText("the top level of the Design graph");
+  await expect(hint).not.toContainText("the map");
+});
+
+test("F-3 the compute level of an agent type is chosen on its node", async ({ page, request }) => {
+  const c = await newProject(request, "Compute", { contexts: ["Web System"] });
+  const stored = async () => (await get(request, c, `/api/scopes/project:${c.project}/settings`)).stored?.agent_compute ?? null;
+  await openApp(page, c);
+  await openConfiguration(page);
+  const coding = await openConfigNode(page, "agent:coding");
+  const select = coding.getByTestId("agent-compute-select");
+  await expect(select).toHaveValue("");
+  await coding.getByTestId("help-agent-compute").click();
+  await expect(coding.getByTestId("help-agent-compute-text")).toContainText("Default: the small default every job gets");
+  await expect(coding.getByTestId("help-agent-compute-text")).toContainText("Large: cpu 2, memory 4Gi");
+  await coding.getByTestId("help-agent-compute").click();
+  await select.selectOption("large");
+  await expect.poll(stored).toEqual({ coding: "large" });
+  await expect(select).toHaveValue("large");
+  // another type keeps its own; exact amounts set elsewhere are shown, not lost
+  const put = await request.put(`/api/scopes/project:${c.project}/settings/agent_compute`, { headers: c.headers, data: { value: { coding: "large", review: { cpu: "3", memory: "6Gi" } } } });
+  expect(put.ok(), await put.text()).toBeTruthy();
+  await page.reload();
+  await expect(page.getByTestId("topnav")).toBeVisible();
+  await openConfiguration(page);
+  const review = await openConfigNode(page, "agent:review");
+  await expect(review.getByTestId("agent-compute-select")).toHaveValue("__exact");
+  await expect(review.getByTestId("agent-compute-select").locator("option:checked")).toHaveText("Exact · 3 cpu · 6Gi");
+  const again = await openConfigNode(page, "agent:coding");
+  await again.getByTestId("agent-compute-select").selectOption("");
+  await expect.poll(stored).toEqual({ review: { cpu: "3", memory: "6Gi" } });
+  // a level that does not exist is refused by the hub
+  const bad = await request.put(`/api/scopes/project:${c.project}/settings/agent_compute`, { headers: c.headers, data: { value: { coding: "enormous" } } });
+  expect(bad.status()).toBe(400);
 });

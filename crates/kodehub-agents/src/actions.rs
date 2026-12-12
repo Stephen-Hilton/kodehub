@@ -99,6 +99,25 @@ pub async fn apply(ctx: &ApplyCtx<'_>, actions: &[Value]) -> Result<Value> {
                     made.push(k);
                 }
             }
+            "git_decision" => {
+                // a change found in Git: apply, adapt or reject (C-20). Apply and adapt queue
+                // coding work that goes through the usual gates; nothing is written here.
+                let out = ctx
+                    .store
+                    .decide_git_change(
+                        ctx.project,
+                        ctx.work_item["_key"].as_str().unwrap_or(""),
+                        a["decision"].as_str().unwrap_or(""),
+                        a["reason"].as_str().unwrap_or(""),
+                        a["files"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+                        &by,
+                    )
+                    .await?;
+                if let Some(k) = out["queued"].as_str() {
+                    push(&mut report, "enqueued", json!(k));
+                }
+                push(&mut report, "applied", json!({"git_decision": out}));
+            }
             "propose_requirement_change" => {
                 let ap = ctx
                     .store
@@ -184,6 +203,7 @@ pub fn permission_for(action: &str) -> Option<&'static str> {
     Some(match action {
         "create_nodes" => "create_nodes",
         "enqueue" => "create_work_items",
+        "git_decision" => "create_work_items",
         "propose_requirement_change" => "modify_requirements",
         "set_philosophy" => "set_philosophy",
         "write_tests" => "write_tests",

@@ -36,7 +36,17 @@ export interface MapNode {
   seq?: number;
   /** Use case nodes (UI review 2.4): draft, checking or live. */
   use_case_state?: string;
+  /** The node's colour as it resolves (N-5): its own, else the nearest one above it. */
+  color?: string;
+  /** The node that holds the colour. */
+  color_source?: string;
+  color_inherited?: boolean;
 }
+
+/** One inherited property as it resolves for a node (build spec N-5). */
+export interface InheritedValue { property?: string; value: Json; inherited: boolean; source: string | null; via: string | null }
+export interface Inherited { id: string; type: string; properties: Record<string, InheritedValue> }
+export interface BuildTargets { build_targets: string[]; source: string | null; inherited: boolean; via?: string }
 
 export interface TestTally {
   passed: number;
@@ -389,6 +399,25 @@ export const api = {
   ontology: () => call<import("./ontology").Ontology>("GET", "/api/ontology"),
   /** The cluster and its hubs (plural nodes) with their member counts. */
   hubs: () => call<Json>("GET", "/api/hubs"),
+  /** A child hub under a hub of the same kind (system admin). */
+  createHub: (parent: string, name: string, defaults?: Json) => call<Json>("POST", "/api/hubs", { parent, name, ...(defaults ? { defaults } : {}) }),
+  /** A hub's defaults for its members' inherited properties: the whole set (system admin). */
+  setHubDefaults: (hub: string, defaults: Json) => call<Json>("PATCH", `/api/hubs/${encodeURIComponent(hub)}`, { defaults }),
+  hubMembers: (hub: string) => call<{ hub: string; member_count: number; members: string[] }>("GET", `/api/hubs/${encodeURIComponent(hub)}/members`),
+  moveHubMember: (hub: string, member: string) => call<Json>("PUT", `/api/hubs/${encodeURIComponent(hub)}/members`, { member }),
+  /** An inherited property of a user, remote agent, org or project (its own account-level node). */
+  setAccountInherited: (id: string, property: string, value?: Json) =>
+    call<InheritedValue>("PUT", "/api/global/inherited", value === undefined ? { id, property } : { id, property, value }),
+  setClusterDefaults: (defaults: Json) => call<Json>("PUT", "/api/cluster/defaults", { defaults }),
+  /** The inherited properties of a node of the open project, each with its value and source. */
+  inherited: (id: string) => call<Inherited>("GET", `/api/inherited?id=${encodeURIComponent(id)}`),
+  /** Set an inherited property on the node itself, or clear it (no value) to inherit again. */
+  setInherited: (id: string, property: string, value?: Json) =>
+    call<InheritedValue>("PUT", "/api/inherited", value === undefined ? { id, property } : { id, property, value }),
+  /** The platforms a container or component is built for, and where the list comes from. */
+  buildTargets: (node: string) => call<BuildTargets>("GET", `/api/build-targets?node=${encodeURIComponent(node)}`),
+  /** Declare them on the node; `null` removes the node's own list so it inherits again. */
+  setBuildTargets: (node: string, build_targets: string[] | null) => call<BuildTargets>("PUT", "/api/build-targets", { node, build_targets }),
   // releases are project-level snapshots; deployments carry them into environments (D-059, D-060)
   releases: () => call<Release[]>("GET", "/api/releases"),
   /** Whether new work is being claimed, for the installation and this project (O-12). */
@@ -412,6 +441,8 @@ export const api = {
   /** Numbers left out are filled by the server from the previous release (patch plus one). */
   newRelease: (r: { name?: string; major?: number; minor?: number; patch?: number; prerelease?: string; build_metadata?: string; based_on?: string }) =>
     call<Release>("POST", "/api/releases", r),
+  /** Change an open release's whole label (`1.2.3-beta.1+win64`, or the short `1.2.3a`). */
+  relabelRelease: (id: string, version: string) => call<Release>("PATCH", `/api/releases/${releaseKey(id)}`, { version }),
   verifyRelease: (id: string) => call<Json>("GET", `/api/releases/${releaseKey(id)}/verify`),
   freezeRelease: (id: string, reason: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/freeze`, { reason }),
   makeCurrent: (id: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/current`),
@@ -437,6 +468,20 @@ export const api = {
   /** Documentation state per node id (`current`, `stale` or `none`), for the buttons on the graphs. */
   documentStatus: () => call<Record<string, DocStatus>>("GET", "/api/documents/status"),
   writeDocument: (node: string, body: string) => call<DocView>("PUT", "/api/documents", { node, body }),
+  /** Keep an image for the project's documents in object storage; the answer carries the
+   *  reference to write in a document: `![alt](object:<name>)` (DOC-11). */
+  uploadDocumentImage: (data: string) => call<{ name: string; ref: string; markdown: string; url: string; size: number }>("POST", "/api/documents/images", { data }),
+  /** A stored document image, read with the session (an <img> request carries none). */
+  documentImage: async (name: string): Promise<Blob> => {
+    const headers: Record<string, string> = {};
+    const token = session.token();
+    if (token) headers["authorization"] = `Bearer ${token}`;
+    const project = session.project();
+    if (project) headers["x-kodehub-project"] = project;
+    const res = await fetch(`${apiBase()}/api/documents/images/${name}`, { headers });
+    if (!res.ok) throw new ApiError(res.status, `image ${name}: ${res.status}`);
+    return res.blob();
+  },
   renderDocument: (body: string) => call<{ html: string; body: string }>("POST", "/api/documents/render", { body }),
   decideDocumentProposal: (version: string, accept: boolean) => call<DocView>("POST", "/api/documents/proposals/decide", { version, accept }),
 };

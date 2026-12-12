@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, localKey, type Json, type MapNode } from "../lib/api";
 import { relTime } from "../lib/health";
 import { X } from "./icons";
+import { When } from "./When";
 import { AddRequirement } from "./DesignMenu";
 import { DocBody, type OpenPage } from "./DocView";
 import { LIFECYCLE_LABEL, type BadgeKind } from "./NodeBadges";
@@ -97,9 +98,16 @@ function TestsBody({ node }: { node: MapNode }) {
 
 /** The requirements on a node and inherited from above (UI review 3.2): the philosophy is not
  *  printed here, only linked, and a requirement can be added in place. */
-function RequirementsBody({ node, onOpenRequirement, onChanged, onPhilosophy }: {
-  node: MapNode; onOpenRequirement: (k: string) => void; onChanged?: () => void; onPhilosophy: (text: string) => void;
+function RequirementsBody({ node, nodes, onOpenRequirement, onChanged, onPhilosophy }: {
+  node: MapNode; nodes?: MapNode[]; onOpenRequirement: (k: string) => void; onChanged?: () => void; onPhilosophy: (text: string) => void;
 }) {
+  // a level is named as the graph names it ("the context Shop"), never by its raw id
+  const levelName = (id: string) => {
+    const n = nodes?.find((m) => m.id === id);
+    const kind = (n?.level ?? id.split("/")[0].replace(/s$/, "")).replace("symbol", "code");
+    const tail = localKey(id.split("/")[1] ?? id);
+    return `the ${kind} ${n?.label ?? tail}`;
+  };
   const [c, setC] = useState<Json>(null);
   const [mode, setMode] = useState<"list" | "add">("list");
   const load = () => api.cascade(node.id).then(setC).catch(() => setC({ requirements: [], chain: [] }));
@@ -123,8 +131,8 @@ function RequirementsBody({ node, onOpenRequirement, onChanged, onPhilosophy }: 
           const here = (c?.requirements ?? []).filter((r: Json) => r.attached_to === lvl);
           if (!here.length) return null;
           return (
-            <div key={lvl} className="cascade-level">
-              <div className="cascade-label">{lvl === node.id ? "On this node" : lvl.startsWith("projects/") ? "Inherited from the project" : `Inherited from ${lvl}`}</div>
+            <div key={lvl} className="cascade-level" data-level={lvl}>
+              <div className="cascade-label">{lvl === node.id ? "On this node" : lvl.startsWith("projects/") ? "Inherited from the project" : `Inherited from ${levelName(lvl)}`}</div>
               {here.map((r: Json) => (
                 <button key={r.id} className="pop-row-main" onClick={() => onOpenRequirement(r.key)}>
                   <span className={`chip kind-${r.kind}`}>{r.kind === "business" ? "B" : r.kind === "technical" ? "T" : r.kind}</span>
@@ -186,7 +194,7 @@ export function WorkRow({ w }: { w: Json }) {
       <span className={`badge ${tone}`}>{w.state}</span>
       <span>{w.agent_type} · {w.kind || "work"}</span>
       {w.priority >= 100 && <span className="chip">high</span>}
-      <span className="faint">{relTime(w.updated_at ?? w.created_at)}</span>
+      <span className="faint"><When at={w.updated_at ?? w.created_at} /></span>
     </div>
   );
 }
@@ -205,25 +213,46 @@ function WorkBody({ node }: { node: MapNode }) {
   );
 }
 
-export function NodeOverlay({ node, kind, x, y, nodeLeft, onClose, onOpenRequirement, onChanged, onOpenDocPage, onDocChanged }: {
-  node: MapNode; kind: BadgeKind; x: number; y: number; nodeLeft?: number; onClose: () => void; onOpenRequirement: (k: string) => void; onChanged?: () => void;
+/** Where a second card goes when it opens from a first one: beside the first, on the side away
+ *  from the node, so it covers neither (C2.5). `card` is the first card's box, `nodeLeft` and
+ *  `nodeRight` the node's edges. Falls back to under the first card when no side has room. */
+export function besideCard(card: { left: number; right: number; top: number; bottom: number }, nodeLeft: number, nodeRight: number, width: number, vw: number): { x: number; y: number } {
+  const gap = 12;
+  const clear = (left: number) => left >= 8 && left + width <= vw - 8 && (left + width <= nodeLeft || left >= nodeRight);
+  const right = card.right + gap;
+  const left = card.left - gap - width;
+  // away from the node first: the card is right of the node when it starts at or past it
+  const order = card.left >= nodeRight ? [right, left] : [left, right];
+  for (const c of order) if (clear(c)) return { x: c, y: card.top };
+  // the other side of the node
+  for (const c of [nodeRight + 10, nodeLeft - 10 - width]) if (clear(c) && (c + width <= card.left || c >= card.right)) return { x: c, y: card.top };
+  return { x: Math.max(8, Math.min(card.left, vw - width - 8)), y: card.bottom + 8 };
+}
+
+export function NodeOverlay({ node, nodes, kind, x, y, nodeLeft, onClose, onOpenRequirement, onChanged, onOpenDocPage, onDocChanged }: {
+  node: MapNode; nodes?: MapNode[]; kind: BadgeKind; x: number; y: number; nodeLeft?: number; onClose: () => void; onOpenRequirement: (k: string) => void; onChanged?: () => void;
   onOpenDocPage?: OpenPage; onDocChanged?: () => void;
 }) {
   // the philosophy opens in its own overlay beside the requirements, never inside them (C3.2)
   const [philosophy, setPhilosophy] = useState<string | null>(null);
-  const beside = x + 380 + 12 + 420 <= window.innerWidth - 8 ? x + 380 + 12 : Math.max(8, x - 420 - 12);
+  const [beside, setBeside] = useState<{ x: number; y: number }>({ x, y });
+  useLayoutEffect(() => {
+    if (philosophy === null) return;
+    const r = document.querySelector(`[data-testid="overlay-${kind}"]`)?.getBoundingClientRect();
+    if (r) setBeside(besideCard(r, nodeLeft ?? x - 10, x - 10, 420, window.innerWidth));
+  }, [philosophy, kind, x, nodeLeft]);
   return (
     <>
       <Popover x={x} y={y} nodeLeft={nodeLeft} onClose={onClose} testid={`overlay-${kind}`} width={kind === "doc" ? 480 : 380}>
         {/* the node's document, next to the node like its requirements (C6.3) */}
         {kind === "doc" && <DocBody node={node.id} heading onOpenPage={onOpenDocPage} onChanged={onDocChanged} />}
         {kind === "tests" && <TestsBody node={node} />}
-        {kind === "requirements" && <RequirementsBody node={node} onOpenRequirement={onOpenRequirement} onChanged={onChanged} onPhilosophy={setPhilosophy} />}
+        {kind === "requirements" && <RequirementsBody node={node} nodes={nodes} onOpenRequirement={onOpenRequirement} onChanged={onChanged} onPhilosophy={setPhilosophy} />}
         {kind === "lifecycle" && <LifecycleBody node={node} />}
         {kind === "work" && <WorkBody node={node} />}
       </Popover>
       {philosophy !== null && (
-        <Popover x={beside} y={y} width={420} onClose={() => setPhilosophy(null)} testid="philosophy-popup">
+        <Popover x={beside.x} y={beside.y} width={420} onClose={() => setPhilosophy(null)} testid="philosophy-popup">
           <div className="pop-head"><b>Philosophy</b><span className="faint">the tiebreaker when requirements pull apart</span></div>
           <div className="pop-body philosophy-text" data-testid="philosophy-popup-text">{philosophy || "No philosophy yet."}</div>
         </Popover>

@@ -4,7 +4,8 @@
 // background the menu adds a context. Each choice opens a small form next to the node.
 import type { Core, EventObject, NodeSingular } from "cytoscape";
 import { useEffect, useRef, useState } from "react";
-import { api, localKey, type Json, type MapNode } from "../lib/api";
+import { api, localKey, type BuildTargets, type Inherited, type Json, type MapNode } from "../lib/api";
+import { Help } from "./Help";
 import { DESIGN_LABEL } from "../lib/labels";
 import { Popover } from "./NodeOverlays";
 import { useToast } from "./Toasts";
@@ -20,7 +21,9 @@ const CHILD: Record<string, { level: string; label: string } | undefined> = {
 const REMOVABLE = new Set(["interacts_with", "exercises"]);
 
 interface Menu { x: number; y: number; node: MapNode | null; edge?: { kind: string; source: string; target: string } }
-export interface FormState { action: DesignAction; node: MapNode | null; x: number; y: number }
+/** `x`, `y`: where the form opens. For a form about a node that is just right of the node, and
+ *  `nodeLeft` is the node's left edge, so the form never covers it (C2.5). */
+export interface FormState { action: DesignAction; node: MapNode | null; x: number; y: number; nodeLeft?: number }
 
 export function DesignMenu({ cy, nodes, disabled, onForm, onChanged, onConnectChange }: {
   cy: Core | null; nodes: MapNode[]; disabled?: boolean; onForm: (f: FormState) => void; onChanged: () => void;
@@ -166,7 +169,7 @@ export function DesignForm({ f, onClose, onDone, onOpenRequirement }: {
     setBusy(true);
     try { await fn(); onDone(); onClose(); } catch (e) { toast("error", (e as Error).message); } finally { setBusy(false); }
   };
-  if (f.action === "add_requirement" && n) return <AddRequirement node={n} x={f.x} y={f.y} onClose={onClose} onDone={onDone} onOpenRequirement={onOpenRequirement} />;
+  if (f.action === "add_requirement" && n) return <AddRequirement node={n} x={f.x} y={f.y} nodeLeft={f.nodeLeft} onClose={onClose} onDone={onDone} onOpenRequirement={onOpenRequirement} />;
   const title = {
     add_context: "New context", add_child: child?.label ?? "Add", add_test: `A test for ${n?.label}`, add_code: `Code in ${n?.label}`,
     add_use_case: `A use case for ${n?.label}`, add_requirement: "", connect: "", open_use_case: "",
@@ -195,7 +198,7 @@ export function DesignForm({ f, onClose, onDone, onOpenRequirement }: {
   };
   const named = f.action === "add_context" || f.action === "add_child" || f.action === "add_use_case";
   return (
-    <Popover x={f.x} y={f.y} width={360} onClose={onClose} testid={`form-${f.action}`}>
+    <Popover x={f.x} y={f.y} nodeLeft={f.nodeLeft} width={360} onClose={onClose} testid={`form-${f.action}`}>
       <form onSubmit={submit} autoComplete="off">
         <div className="pop-head"><b>{title}</b></div>
         <div className="pop-body">
@@ -217,8 +220,8 @@ export function DesignForm({ f, onClose, onDone, onOpenRequirement }: {
 }
 
 /** Add a business or technical requirement to a node (from the menu or the requirement pill). */
-export function AddRequirement({ node, x, y, onClose, onDone, onOpenRequirement, inline }: {
-  node: MapNode; x: number; y: number; onClose: () => void; onDone: () => void; onOpenRequirement: (key: string) => void; inline?: boolean;
+export function AddRequirement({ node, x, y, nodeLeft, onClose, onDone, onOpenRequirement, inline }: {
+  node: MapNode; x: number; y: number; nodeLeft?: number; onClose: () => void; onDone: () => void; onOpenRequirement: (key: string) => void; inline?: boolean;
 }) {
   const toast = useToast();
   const [kind, setKind] = useState<"business" | "technical">("business");
@@ -256,7 +259,80 @@ export function AddRequirement({ node, x, y, onClose, onDone, onOpenRequirement,
     </form>
   );
   if (inline) return body;
-  return <Popover x={x} y={y} width={380} onClose={onClose} testid="form-add_requirement">{body}</Popover>;
+  return <Popover x={x} y={y} nodeLeft={nodeLeft} width={380} onClose={onClose} testid="form-add_requirement">{body}</Popover>;
+}
+
+const PLATFORMS = ["linux", "macos", "windows"] as const;
+
+/** Where an inherited value comes from, in words. */
+function fromWhere(node: MapNode, source: string | null | undefined, via: string | null | undefined): string {
+  if (!source) return "not set anywhere";
+  if (source === node.id || via === "self") return "set on this node";
+  const [coll, key] = source.split("/");
+  const kind = via === "cluster" ? "the installation" : via === "hub" ? `the hub ${key}` : `the ${coll.replace(/s$/, "")} ${localKey(key ?? source)}`;
+  return `inherited from ${kind}`;
+}
+
+/** The inherited properties a person sets on a context, container or component (build spec
+ *  N-5, H-28): its colour, and for a container or component the platforms it is built for.
+ *  Each shows the value in force and where it comes from; clearing it inherits again. */
+function NodeInherited({ node, onChanged }: { node: MapNode; onChanged: () => void }) {
+  const toast = useToast();
+  const [inh, setInh] = useState<Inherited | null>(null);
+  const [bt, setBt] = useState<BuildTargets | null>(null);
+  const [pick, setPick] = useState("#3b82f6");
+  const [targets, setTargets] = useState<string[]>([]);
+  const builds = node.level === "container" || node.level === "component";
+  const load = () => {
+    api.inherited(node.id).then((v) => { setInh(v); const c = v.properties?.color?.value; if (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) setPick(c); }).catch(() => setInh(null));
+    if (builds) api.buildTargets(node.id).then((v) => { setBt(v); setTargets(v.build_targets ?? []); }).catch(() => setBt(null));
+  };
+  useEffect(load, [node.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const act = (fn: () => Promise<unknown>, done: string) => fn().then(() => { toast("success", done); load(); onChanged(); }).catch((e) => toast("error", (e as Error).message));
+  const color = inh?.properties?.color;
+  const own = !!color && color.value != null && !color.inherited;
+  const sameTargets = bt && [...targets].sort().join() === [...(bt.build_targets ?? [])].sort().join() && !bt.inherited;
+  return (
+    <div className="col" style={{ gap: 6 }} data-testid="node-inherited">
+      <div className="node-inh" data-testid="node-color">
+        <div className="setting-label">Colour <Help testid="help-node-color"><span className="help-p">Tints this node on the graph. A node with no colour of its own takes the colour of what contains it (a component its container's, a container its context's, a context the project's). Default: none, the standard look. Set one to tell areas apart at a glance; clear it to inherit again.</span></Help></div>
+        <div className="row" style={{ gap: 6 }}>
+          <span className="color-swatch" data-testid="node-color-swatch" data-color={typeof color?.value === "string" ? color.value : ""} style={{ background: typeof color?.value === "string" ? color.value : "transparent" }} />
+          <span className="faint" data-testid="node-color-source">{typeof color?.value === "string" ? `${color.value} · ` : ""}{fromWhere(node, color?.source, color?.via)}</span>
+        </div>
+        <div className="row" style={{ gap: 6 }}>
+          <input type="color" value={pick} onChange={(e) => setPick(e.target.value)} data-testid="node-color-input" name="kh-node-color" aria-label="Colour" />
+          <button type="button" className="btn sm" data-testid="node-color-set" onClick={() => act(() => api.setInherited(node.id, "color", pick), `${node.label} is ${pick}`)}>Set</button>
+          <button type="button" className="btn sm ghost-btn" disabled={!own} data-testid="node-color-clear" title="Remove this node's own colour, so it inherits again"
+            onClick={() => act(() => api.setInherited(node.id, "color"), `${node.label} inherits its colour again`)}>Clear</button>
+        </div>
+      </div>
+      {builds && (
+        <div className="node-inh" data-testid="node-build-targets">
+          <div className="setting-label">Build targets <Help testid="help-node-build-targets"><span className="help-p">The platforms this compiled {node.level} is built for. A release is complete only when the build and tests pass on every platform listed. A component with no list of its own takes its container's. Default: none, which builds for the worker's own platform only. Interpreted code (Python) is not built, so it has no targets.</span></Help></div>
+          {bt?.source === "interpreted" ? <span className="faint" data-testid="node-build-targets-source">interpreted code: nothing to build</span> : (
+            <>
+              <div className="row" style={{ gap: 10 }}>
+                {PLATFORMS.map((p) => (
+                  <label key={p} className="row" style={{ gap: 4 }}>
+                    <input type="checkbox" checked={targets.includes(p)} data-testid={`node-build-target-${p}`} name={`kh-build-target-${p}`}
+                      onChange={(e) => setTargets(e.target.checked ? [...targets, p] : targets.filter((t) => t !== p))} />{p}
+                  </label>
+                ))}
+              </div>
+              <span className="faint" data-testid="node-build-targets-source">{bt?.build_targets?.length ? `${bt.build_targets.join(", ")} · ${fromWhere(node, bt.source, bt.inherited ? bt.via ?? "contains" : "self")}` : "none declared"}</span>
+              <div className="row" style={{ gap: 6 }}>
+                <button type="button" className="btn sm" disabled={!!sameTargets || targets.length === 0} data-testid="node-build-targets-save"
+                  onClick={() => act(() => api.setBuildTargets(node.id, PLATFORMS.filter((p) => targets.includes(p))), `${node.label} builds for ${targets.join(", ")}`)}>Save</button>
+                <button type="button" className="btn sm ghost-btn" disabled={!bt || bt.inherited || !(bt.build_targets?.length)} data-testid="node-build-targets-clear" title="Remove this node's own list, so it takes its container's"
+                  onClick={() => act(() => api.setBuildTargets(node.id, null), `${node.label} inherits its build targets again`)}>Clear</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** A context, container or component, opened in an overlay next to it (build spec C2.5): its
@@ -284,6 +360,7 @@ export function DesignNodeBody({ node, onChanged, onAction }: { node: MapNode; o
         <label className="form-field"><span className="label">Description</span>
           <textarea className="textarea" rows={3} value={text} onChange={(e) => setText(e.target.value)} data-testid="design-node-description" name="kh-design-description"
             placeholder="What this part is for. Agents read it when they plan and build what is inside." /></label>
+        <NodeInherited node={node} onChanged={onChanged} />
         <div className="row wrap" style={{ gap: 6, flexWrap: "wrap" }}>
           {child && <button type="button" className="btn sm" onClick={() => onAction("add_child")} data-testid="node-add_child">{child.label}</button>}
           {node.level === "component" && <button type="button" className="btn sm" onClick={() => onAction("add_code")} data-testid="node-add_code">Add code</button>}

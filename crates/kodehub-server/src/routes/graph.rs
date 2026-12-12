@@ -70,8 +70,25 @@ async fn read_node(s: &AppState, id: &str) -> ApiResult<Value> {
     if !own {
         return Err(ApiError::not_found(id.to_string()));
     }
-    if let Some(l) = kodehub_core::ontology::ontology().label_of(coll) {
+    let o = kodehub_core::ontology::ontology();
+    if let Some(l) = o.label_of(coll) {
         v["type"] = json!(l);
+    }
+    // inherited properties as they resolve for this node, each with where the value comes
+    // from (N-5, N-11): a reader does not have to walk up itself
+    if kodehub_store::arango::is_project_collection(coll) && !o.inherited_props(coll).is_empty() {
+        if let Ok(inh) = s.store.inherited(id).await {
+            let set: Map<String, Value> = inh["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, r)| !r["value"].is_null())
+                .map(|(k, r)| (k.clone(), r.clone()))
+                .collect();
+            if !set.is_empty() {
+                v["inherited"] = Value::Object(set);
+            }
+        }
     }
     Ok(Json(v))
 }
@@ -340,8 +357,32 @@ pub struct SeedBody {
     pub path: String,
 }
 
+/// Where a seed directory is. A relative path (the web application asks for
+/// `examples/auth-poc`) is looked for under the working directory, then under the
+/// installation's own directory: `KODEHUB_APP_DIR`, the folders above the program, and `/app`
+/// (where the cluster image keeps the examples).
+pub fn seed_dir(path: &str) -> std::path::PathBuf {
+    let given = std::path::PathBuf::from(path);
+    if given.is_absolute() || given.is_dir() {
+        return given;
+    }
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(d) = std::env::var_os("KODEHUB_APP_DIR") {
+        roots.push(d.into());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        roots.extend(exe.ancestors().skip(1).take(4).map(|a| a.to_path_buf()));
+    }
+    roots.push("/app".into());
+    roots
+        .into_iter()
+        .map(|r| r.join(&given))
+        .find(|c| c.is_dir())
+        .unwrap_or(given)
+}
+
 pub async fn seed(State(s): State<AppState>, Json(b): Json<SeedBody>) -> ApiResult<Value> {
-    let r = kodehub_store::seed::import_dir(&s.store, std::path::Path::new(&b.path)).await?;
+    let r = kodehub_store::seed::import_dir(&s.store, &seed_dir(&b.path)).await?;
     s.events.emit("node.changed", json!({"change": "seeded"}));
     Ok(Json(serde_json::to_value(r).unwrap()))
 }
@@ -535,6 +576,21 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
             json!({}),
         )
         .await?;
+    // colours (N-5, N-11): what each node says itself, and what the project resolves to
+    // (its hub chain, its owner, the cluster) for a node with no colour on its way up
+    let own_color: BTreeMap<String, String> = docs
+        .iter()
+        .filter_map(|n| {
+            Some((
+                n["_id"].as_str()?.to_string(),
+                n["color"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let project_color = store
+        .resolve_inherited(&project_node, "color")
+        .await
+        .unwrap_or(Value::Null);
     let mut ids: BTreeSet<String> = BTreeSet::new();
     let mut nodes: Vec<Value> = Vec::new();
     for n in docs {
@@ -570,6 +626,40 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         });
         if planned {
             r["planned"] = json!(true);
+        }
+        if level != "symbol" {
+            // the node's own colour, else the nearest one above it, else the project's
+            let mut at = Some(id.clone());
+            let mut hops = 0;
+            let mut found: Option<(String, String)> = None;
+            while let Some(cur) = at {
+                if let Some(c) = own_color.get(&cur) {
+                    found = Some((c.clone(), cur));
+                    break;
+                }
+                hops += 1;
+                if hops > 8 {
+                    break;
+                }
+                at = tree
+                    .parent
+                    .get(&cur)
+                    .filter(|p| **p != project_node)
+                    .cloned();
+            }
+            match found {
+                Some((c, source)) => {
+                    r["color_inherited"] = json!(source != id);
+                    r["color"] = json!(c);
+                    r["color_source"] = json!(source);
+                }
+                None if !project_color["value"].is_null() => {
+                    r["color"] = project_color["value"].clone();
+                    r["color_source"] = project_color["source"].clone();
+                    r["color_inherited"] = json!(true);
+                }
+                None => {}
+            }
         }
         let h = health.get(&id);
         // history mode shows structure and what changed, not today's health (review M6 #21)

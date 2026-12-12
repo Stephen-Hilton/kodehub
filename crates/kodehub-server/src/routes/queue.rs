@@ -600,6 +600,7 @@ pub async fn transcribe(
             env: vec![],
             secret_env: vec![],
             name: format!("transcribe-{}", &id[..8]),
+            resources: None,
         })
         .await?;
     let out: Value = match storage

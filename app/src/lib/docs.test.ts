@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { authorLabel, docHash, parseDocHash, sanitizeDocHtml, shortVersion } from "./docs";
+import { authorLabel, docHash, objectImageName, parseDocHash, sanitizeDocHtml, shortVersion } from "./docs";
 
 function html(s: string): string {
   const d = document.createElement("div");
@@ -20,6 +20,17 @@ describe("sanitizeDocHtml (C6.6)", () => {
     expect(out).toContain('rel="noopener noreferrer nofollow"');
     expect(out).toContain('<div class="doc-children"></div>');
     expect(out).toContain('data-node="components/p.x"');
+  });
+
+  it("sets an object-storage image aside to be loaded with the session (DOC-11)", () => {
+    const name = `${"ab".repeat(32)}.png`;
+    const out = html(`<p><img src="/api/documents/images/${name}" alt="d"><img src="https://example.com/a.png"><img src="/api/documents/images/../x.png"></p>`);
+    // no address a plain request would be sent to; the name is kept for the signed-in load
+    expect(out).toContain(`<img alt="d" data-object-image="${name}">`);
+    expect(out).toContain('<img src="https://example.com/a.png">');
+    expect(objectImageName(`/api/documents/images/${name}`)).toBe(name);
+    expect(objectImageName("/api/documents/images/../x.png")).toBeNull();
+    expect(objectImageName("https://example.com/a.png")).toBeNull();
   });
 
   it("removes scripts, iframes, styles and everything inside them", () => {

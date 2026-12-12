@@ -62,6 +62,25 @@ enum Cmd {
         #[arg(long)]
         model: String,
     },
+    /// The compute level of a role in a project (F-3): a named level, or exact amounts.
+    /// hosted-ops compute --project p --role coding --level large
+    /// hosted-ops compute --project p --role review --cpu 3 --memory 6Gi
+    Compute {
+        #[arg(long)]
+        project: String,
+        /// An agent role, or `default` for every role with no level of its own.
+        #[arg(long)]
+        role: String,
+        /// small, medium, large or xlarge; `none` goes back to the default.
+        #[arg(long, conflicts_with_all = ["cpu", "memory"])]
+        level: Option<String>,
+        /// Cores, such as 2 or 500m (with --memory).
+        #[arg(long, requires = "memory")]
+        cpu: Option<String>,
+        /// Such as 512Mi or 4Gi (with --cpu).
+        #[arg(long, requires = "cpu")]
+        memory: Option<String>,
+    },
     /// What a project used, by module.
     Usage {
         #[arg(long)]
@@ -185,6 +204,20 @@ async fn main() -> Result<()> {
         Cmd::Model { project, role, model } => {
             hub(&a.hub).await?.set_model(&project, &role, &model).await?;
             println!("{project}: {role} uses {}", model.trim());
+        }
+        Cmd::Compute { project, role, level, cpu, memory } => {
+            let chosen = match (level.as_deref(), cpu, memory) {
+                (Some("none"), _, _) => None,
+                (Some(l), _, _) => Some(serde_json::json!(l)),
+                (None, Some(c), Some(m)) => Some(serde_json::json!({"cpu": c, "memory": m})),
+                _ => anyhow::bail!("give --level, or --cpu and --memory"),
+            };
+            let all = hub(&a.hub).await?.set_compute(&project, &role, chosen.clone()).await?;
+            match chosen {
+                Some(c) => println!("{project}: {role} runs with {c}"),
+                None => println!("{project}: {role} runs with the default compute"),
+            }
+            println!("{project}: agent_compute = {}", serde_json::Value::Object(all.as_object().cloned().unwrap_or_default()));
         }
         Cmd::Usage { project, json } => {
             let m = hub(&a.hub).await?.usage(&project).await?;

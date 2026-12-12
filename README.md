@@ -153,6 +153,7 @@ make ui-test    # Playwright only
 make k8s-check  # images + deploy + smoke only
 make fresh-up   # `make up` from nothing, in a second throwaway Kind cluster (`kodehub-fresh`,
                 # ports 27878/28529/29000) that is deleted again; the hub you use is not touched
+                # there the hosted layer (deploy/k8s/hosted/) is also applied for real and removed
 make live-test  # real Claude Code agents (M4 MCP + M5 demo); token chosen by env var NAME
 ```
 
@@ -207,10 +208,12 @@ Build spec step S9 (the hosted service layer; D-122 to D-128):
   claiming, triggers backups and raises alerts, and nothing else; each action is logged
   (`GET /api/ops/actions`). Turn on "Pause all work" on the project node of the
   Configuration graph to stop new claims.
-- `hosted-ops modules|apply|show|budget|model|usage|serve` switches what Kodehub runs for a
-  customer (`--bundle core|core_and_testing|core_testing_and_build|everything`, or
-  `--modules core,testing,build_release,agents:<role>+<role>`), sets the budget cap and the
-  model per role, and reports usage per module.
+- `hosted-ops modules|apply|show|budget|model|compute|usage|serve` switches what Kodehub runs
+  for a customer (`--bundle core|core_and_testing|core_testing_and_build|everything`, or
+  `--modules core,testing,build_release,agents:<role>+<role>`), sets the budget cap, the
+  model per role and the compute level per role (`--level small|medium|large|xlarge`, or
+  `--cpu 3 --memory 6Gi`; also on each agent type node of the Configuration graph), and
+  reports usage per module.
 - A release downloads as one archive (the Download button on its node, or
   `GET /api/releases/<label>/download`). To deploy to your own server instead of this
   cluster, point a deployer at it (`PUT /api/deployers/<environment>-<target>` with
@@ -302,16 +305,31 @@ kodehub config show
 
 # start an agent in a working directory; everything after -- is your command
 kodehub agent start --dir ~/work/my_project -- clauded 2
-# one quoted string is shell text, used as it is: variables are expanded by the agent's shell
-kodehub agent start -- 'clauded 2 --mcp-config "$KODEHUB_MCP_CONFIG"'
-kodehub agent start -- 'clauded 2 -p "Call intro, then do the next work item" --mcp-config "$KODEHUB_MCP_CONFIG"'
+kodehub agent start -- clauded 2 -p "Call intro, then do the next work item"
+# a harness that is not Claude Code: say how it takes an MCP server
+kodehub agent start --mcp-args '--mcp-url {url} --mcp-token {token}' -- my-agent run
 ```
 
 Several words after `--` are the words of one command (an argument with spaces stays one
-argument). To use a variable the CLI sets, such as `$KODEHUB_MCP_CONFIG`, give the command as
-one quoted string, as above; otherwise your own shell expands it before the CLI runs. A harness
-has to be told about the MCP endpoint (for Claude Code, `--mcp-config`); `clauded 2` on its own
-starts the agent with a heartbeat but without the Kodehub tools.
+argument). The CLI tells the harness about the Kodehub tools itself. Claude Code is recognised
+by its name, and also behind a shell function or alias that runs `claude` (such as `clauded`):
+`--mcp-config <file>` is added to the command, and the CLI prints one line saying so. Say it
+outright with `--harness claude`, or `--harness none` to add nothing. Any other harness gets
+its own arguments with `--mcp-args`, where `{config}`, `{url}` and `{token}` stand for the
+MCP configuration file, the local endpoint and its token; or it reads the variables below. A
+command that already names the endpoint (`--mcp-config "$KODEHUB_MCP_CONFIG"` in one quoted
+string) is left as it is.
+
+Ending the CLI (Ctrl-C, closing the terminal, a plain `kill`) ends the agent and every
+process it started, so no agent goes on editing files with no heartbeat behind it.
+
+**Who does the work.** By default the hub runs every agent role itself (`hub_runs`), and it
+takes queued coding work within seconds, so an agent you start finds `next_work` empty. To
+have your own agents do a role's work, take that role out of what the hub runs: with
+`hosted-ops apply --modules …`, or the `hub_runs` setting itself (`agent_roles` without
+`coding`). A lock
+your agent holds binds the hub's own agents and people too: nobody can change a locked node
+until the lock is released or its lease runs out.
 
 The CLI opens an agent session at the hub, starts the command, watches its process and sends a
 heartbeat (every 30 seconds by default, the project setting `agent_heartbeat_secs`). When the
@@ -338,6 +356,21 @@ kodehub submit --work-item wi-…        # hand everything in; --partial or --fi
 kodehub agent signal --kind tool_call  # from an agent hook: recorded as activity, prints nothing
 kodehub profile list | fetch <name> | pin <name> <version> | unpin <name>
 ```
+
+What a person sets on nodes and hubs has commands too (the same as the MCP tools and the
+overlays in the web application):
+
+```sh
+kodehub build-targets show|set|clear components/api [linux,macos]   # platforms a compiled node is built for
+kodehub inherited show|set|clear containers/auth-service [color blue]   # color, language, time_zone, rate_limit
+kodehub hub list | new users Sales | members users.sales | move users/bob users.sales
+kodehub hub defaults users.sales '{"time_zone":"Europe/Paris"}' | cluster-defaults '{"time_zone":"UTC"}'
+kodehub release new --version 1.2.3-beta.1+win64                    # the whole label; 1.2.3a is 1.2.3-a
+```
+
+A commit made in the Git repository arrives as a `git_change` work item (`kodehub sync pull`).
+It is decided with `decide_git_change` (apply, adapt or reject); apply and adapt queue coding
+work that carries the files and must pass the nodes' tests before anything changes.
 
 A submission with code needs unit tests, becomes a proposal on the work item and goes through
 the hub's review and tests like any other; nothing reaches a release until the hub accepts it.

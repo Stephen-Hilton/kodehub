@@ -565,3 +565,63 @@ async fn project_and_release_documents() {
     assert_eq!(sums, 1);
     s.drop_db().await.unwrap();
 }
+
+/// DOC-6 for every open release: a context's document is summarized by the document of each
+/// open release that holds the context, not only the current one. A frozen release's document
+/// is left as it was.
+#[tokio::test]
+async fn every_open_release_document_summarizes_its_contexts() {
+    let s = temp_store("a11sum").await.unwrap();
+    import_dir(&s, &seed_dir()).await.unwrap();
+    let ctx = s.db.qid("contexts/authentication").unwrap();
+    let r1 = s.current_release().await.unwrap();
+    // two more open releases, made before any context document exists
+    let mut open = vec![r1.clone()];
+    for _ in 0..2 {
+        let r = s.create_release(None, Some(&r1), "alice").await.unwrap();
+        open.push(r["_id"].as_str().unwrap().to_string());
+    }
+    // …and one that is frozen before the document is written
+    let frozen = s.create_release(None, Some(&r1), "alice").await.unwrap()["_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.set_current_release(&r1).await.unwrap();
+    s.freeze_release(&frozen, "alice", "shipped").await.unwrap();
+    let open: Vec<String> = s
+        .list_releases()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r["state"] != "frozen")
+        .map(|r| r["_id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(open.len() >= 3, "{open:?}");
+
+    let written = s
+        .write_document(&ctx, &agent("Signing in and out."))
+        .await
+        .unwrap();
+    let ctx_doc = written["id"].as_str().unwrap().to_string();
+    for r in &open {
+        let rdoc = s.doc_id_for(r).unwrap();
+        let n = count(
+            &s,
+            "RETURN COUNT(FOR e IN @@summarizes FILTER e._from == @r AND e._to == @c RETURN 1)",
+            json!({"r": rdoc, "c": ctx_doc}),
+        )
+        .await;
+        assert_eq!(
+            n, 1,
+            "the document of open release {r} summarizes the context"
+        );
+    }
+    let n = count(
+        &s,
+        "RETURN COUNT(FOR e IN @@summarizes FILTER e._from == @r RETURN 1)",
+        json!({"r": s.doc_id_for(&frozen).unwrap()}),
+    )
+    .await;
+    assert_eq!(n, 0, "a frozen release's document is not touched");
+    s.drop_db().await.unwrap();
+}

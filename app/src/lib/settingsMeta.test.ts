@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cadenceRows, cadenceValue, capError, gitRemoteProblem, numberError, withCap, NOT_SHOWN, PROJECT_SETTINGS, SHOWN_ON_OTHER_NODES } from "./settingsMeta";
+import { cadenceRows, cadenceValue, capError, gitRemoteProblem, numberError, withCap, withCompute, COMPUTE_LEVELS, NOT_SHOWN, PROJECT_SETTINGS, SHOWN_ON_OTHER_NODES } from "./settingsMeta";
 
 describe("setting explanations (build spec C1.3 to C1.5, C1.7)", () => {
   it("every row says what it does and what its default is", () => {
@@ -89,5 +89,16 @@ describe("row editors keep the stored shapes (build spec C1.6)", () => {
       "ssh://git:secret@github.com/you/repo.git", "https://a@b@github.com/a/b.git", "https://example.invalid/a b.git", "--upload-pack=x"]) {
       expect(gitRemoteProblem(bad), bad).not.toBeNull();
     }
+  });
+});
+
+describe("compute levels of an agent type (build spec F-3)", () => {
+  it("sets and removes one type's level and keeps the others", () => {
+    const all = withCompute({ review: "small" }, "coding", "large");
+    expect(all).toEqual({ review: "small", coding: "large" });
+    expect(withCompute(all, "review", null)).toEqual({ coding: "large" });
+    expect(withCompute({ coding: { cpu: "3", memory: "6Gi" } }, "coding", "medium")).toEqual({ coding: "medium" });
+    expect(COMPUTE_LEVELS.map((l) => l.value)).toEqual(["small", "medium", "large", "xlarge"]);
+    expect(SHOWN_ON_OTHER_NODES.agent_compute).toContain("agent type");
   });
 });

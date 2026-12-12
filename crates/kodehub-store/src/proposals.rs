@@ -463,6 +463,22 @@ impl Store {
                 .version(&node_id)
                 .map(str::to_string)
         };
+        // a lock held by another agent session binds the hub's own agents and people too
+        {
+            let tree = self.tree(Some(&release_id)).await?;
+            let locked = if is_new {
+                match &pv.component {
+                    Some(c) => Some(format!("components/{}", self.db.pkey(key_of(c))?)),
+                    None => None,
+                }
+            } else {
+                Some(node_id.clone())
+            };
+            if let Some(n) = locked {
+                let w = self.work_item(&wi).await?;
+                self.refuse_locked_by_another(&tree, &n, &w).await?;
+            }
+        }
         // attributes left out keep the base version's (imports, derives, …)
         let attributes = match (&pv.attributes, &base_version) {
             (Some(a), _) => a.clone(),

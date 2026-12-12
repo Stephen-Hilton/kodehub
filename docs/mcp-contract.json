@@ -25,6 +25,237 @@
   {
     "inputSchema": {
       "properties": {
+        "id": {
+          "description": "collection/key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_inherited"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "collection/key",
+          "type": "string"
+        },
+        "property": {
+          "description": "the inherited property, such as color",
+          "type": "string"
+        },
+        "value": {
+          "description": "the explicit value; leave out to clear it"
+        }
+      },
+      "required": [
+        "id",
+        "property"
+      ],
+      "type": "object"
+    },
+    "name": "set_inherited"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "users/<name>, remote_agents/<name>, orgs/<key> or projects/<id>",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_account_inherited"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "users/<name>, remote_agents/<name>, orgs/<key> or projects/<id>",
+          "type": "string"
+        },
+        "property": {
+          "description": "the inherited property",
+          "type": "string"
+        },
+        "value": {
+          "description": "the explicit value; leave out to clear it"
+        }
+      },
+      "required": [
+        "id",
+        "property"
+      ],
+      "type": "object"
+    },
+    "name": "set_account_inherited"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "node": {
+          "description": "containers/<key> or components/<key>",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "type": "object"
+    },
+    "name": "get_build_targets"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "build_targets": {
+          "description": "platforms; leave out to inherit",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "node": {
+          "description": "containers/<key> or components/<key>",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "type": "object"
+    },
+    "name": "set_build_targets"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "description": "optional: only hubs of this kind",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_hubs"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "defaults": {
+          "description": "optional values for the members' inherited properties",
+          "type": "object"
+        },
+        "description": {
+          "description": "optional",
+          "type": "string"
+        },
+        "name": {
+          "description": "the new hub's name",
+          "type": "string"
+        },
+        "parent": {
+          "description": "the parent hub's key, such as users or users.sales",
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent",
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "create_hub"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "defaults": {
+          "description": "optional: the complete set of defaults",
+          "type": "object"
+        },
+        "description": {
+          "description": "optional",
+          "type": "string"
+        },
+        "hub": {
+          "description": "the hub's key",
+          "type": "string"
+        },
+        "name": {
+          "description": "optional",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hub"
+      ],
+      "type": "object"
+    },
+    "name": "update_hub"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "hub": {
+          "description": "the hub's key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hub"
+      ],
+      "type": "object"
+    },
+    "name": "list_hub_members"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "hub": {
+          "description": "the hub's key",
+          "type": "string"
+        },
+        "member": {
+          "description": "the node's id, such as users/bob",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hub",
+        "member"
+      ],
+      "type": "object"
+    },
+    "name": "move_hub_member"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "defaults": {
+          "description": "property name to default value, such as {\"time_zone\": \"UTC\"}",
+          "type": "object"
+        }
+      },
+      "required": [
+        "defaults"
+      ],
+      "type": "object"
+    },
+    "name": "set_cluster_defaults"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "collection": {
           "description": "collection name",
           "type": "string"
@@ -473,6 +704,10 @@
         "prerelease": {
           "description": "optional, such as beta.1",
           "type": "string"
+        },
+        "version": {
+          "description": "the whole label as text instead of the separate numbers: 1.2.3, 1.2.3-beta.1+win, or 1.2.3a (read as pre-release a)",
+          "type": "string"
         }
       },
       "required": [],
@@ -582,6 +817,56 @@
       "type": "object"
     },
     "name": "write_document"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "data": {
+          "description": "the image bytes, base64",
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "name": "upload_document_image"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "decision": {
+          "enum": [
+            "apply",
+            "adapt",
+            "reject"
+          ],
+          "type": "string"
+        },
+        "files": {
+          "description": "for adapt: [{path, content}], what each differing file should read now",
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "description": "why (required for adapt and reject)",
+          "type": "string"
+        },
+        "work_item": {
+          "description": "the git_change work item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "work_item",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "name": "decide_git_change"
   },
   {
     "inputSchema": {

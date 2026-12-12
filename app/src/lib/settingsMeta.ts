@@ -264,6 +264,7 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
  *  Configuration graph (each with a help icon there), so they have no row on the project node. */
 export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
   agent_caps: "each agent type node (At most this many at once)",
+  agent_compute: "each agent type node (Compute)",
   test_cadence: "the Test schedule node (rows of level and interval)",
   db_backup_hours: "the Backups node",
   backup_destination: "the Backups node (Where whole-hub backups go)",
@@ -325,6 +326,22 @@ export function cadenceValue(rows: CadenceRow[]): { value?: Record<string, unkno
     out[r.level === "code" ? "code" : `${r.level}_hours`] = Math.round(hours * 10000) / 10000;
   }
   return { value: out };
+}
+
+/** The named compute levels an agent type can be given (build spec F-3); the server holds the
+ *  same list (`COMPUTE_LEVELS` in kodehub-store/src/settings.rs). */
+export const COMPUTE_LEVELS = [
+  { value: "small", label: "Small", cpu: "500m", memory: "512Mi" },
+  { value: "medium", label: "Medium", cpu: "1", memory: "2Gi" },
+  { value: "large", label: "Large", cpu: "2", memory: "4Gi" },
+  { value: "xlarge", label: "Extra large", cpu: "4", memory: "8Gi" },
+] as const;
+
+/** The stored `agent_compute` map with one type's level set, or removed (`null`). */
+export function withCompute(all: Record<string, unknown>, type: string, level: string | null): Record<string, unknown> {
+  const out = { ...all };
+  if (level === null) delete out[type]; else out[type] = level;
+  return out;
 }
 
 /** Validation of one agent type's concurrency cap (a value of the stored `agent_caps` map). */

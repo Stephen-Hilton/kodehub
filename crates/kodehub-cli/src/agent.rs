@@ -19,7 +19,13 @@
 //!
 //! The agent finds the endpoint through its environment: `KODEHUB_MCP_URL`,
 //! `KODEHUB_MCP_TOKEN` (good for the loopback endpoint only) and `KODEHUB_MCP_CONFIG`, a file
-//! in the form agent harnesses read (`--mcp-config "$KODEHUB_MCP_CONFIG"` for Claude Code).
+//! in the form agent harnesses read. A harness that takes the file as an argument gets it
+//! added to its command: Claude Code (`--mcp-config`) is recognised by itself, also behind a
+//! shell function such as `clauded 2`; any other harness is given its arguments with
+//! `--mcp-args` (see [`wire_command`]).
+//!
+//! Ending the CLI (Ctrl-C, a hang-up, a plain `kill`) ends the agent and every process it
+//! started, so no agent goes on editing files with no heartbeat behind it.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -246,7 +252,223 @@ fn write_mcp_config(workdir: &Path, url: &str, token: &str) -> std::io::Result<P
     Ok(path)
 }
 
+/// How the agent harness is told about the local MCP endpoint (C-24).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Harness {
+    /// Look at the command: when it starts Claude Code (the word `claude`, or a shell
+    /// function or alias that runs it, such as the owner's `clauded`), wire it like
+    /// `Claude`; otherwise leave it as it is.
+    #[default]
+    Auto,
+    /// Claude Code: `--mcp-config <file>` is added to the command.
+    Claude,
+    /// Nothing is added. The harness reads `KODEHUB_MCP_URL`, `KODEHUB_MCP_TOKEN` or
+    /// `KODEHUB_MCP_CONFIG` itself, or the command names them.
+    None,
+    /// Any other harness: these arguments are added to the command. `{config}`, `{url}` and
+    /// `{token}` stand for the MCP config file, the endpoint and its loopback token.
+    Args(String),
+}
+
+impl Harness {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim() {
+            "" | "auto" => Ok(Harness::Auto),
+            "claude" => Ok(Harness::Claude),
+            "none" => Ok(Harness::None),
+            other => Err(format!(
+                "unknown harness `{other}`: auto, claude or none (for any other harness use --mcp-args)"
+            )),
+        }
+    }
+}
+
+const CLAUDE_MCP_ARGS: &str = "--mcp-config {config}";
+
+/// True when the command already says where the endpoint is, so nothing must be added.
+fn names_endpoint(command: &str) -> bool {
+    [
+        "--mcp-config",
+        "KODEHUB_MCP_CONFIG",
+        "KODEHUB_MCP_URL",
+        "{config}",
+        "{url}",
+    ]
+    .iter()
+    .any(|m| command.contains(m))
+}
+
+/// The first word of a command line (after leading `VAR=value` words).
+fn first_word(command: &str) -> &str {
+    command
+        .split_whitespace()
+        .find(|w| !w.contains('=') || w.starts_with('-'))
+        .unwrap_or("")
+}
+
+/// Does `word` start Claude Code? Its name says so, or the user's shell defines it as a
+/// function or alias whose definition runs `claude`. The definition is looked at here and
+/// never printed or kept: it can hold the user's own settings.
+async fn runs_claude(shell: &str, word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    if name == "claude" {
+        return true;
+    }
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return false;
+    }
+    let probe = format!("whence -f -- {name} 2>/dev/null || type -- {name} 2>/dev/null");
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(shell)
+            .args(["-ic", &probe])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await;
+    match out {
+        Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .any(|w| w == "claude"),
+        _ => false,
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The command as it is run: the user's command, with what tells its harness about the local
+/// MCP endpoint added when the command does not already say it (C-24). `{config}`, `{url}`
+/// and `{token}` are filled in wherever they appear.
+pub async fn wire_command(
+    command: &str,
+    harness: &Harness,
+    shell: &str,
+    config: &Path,
+    url: &str,
+    token: &str,
+) -> (String, &'static str) {
+    let fill = |text: &str| {
+        text.replace("{config}", &shell_quote(&config.to_string_lossy()))
+            .replace("{url}", &shell_quote(url))
+            .replace("{token}", &shell_quote(token))
+    };
+    let (extra, how): (Option<&str>, &'static str) = match harness {
+        Harness::None => (None, "none"),
+        Harness::Args(a) => (Some(a.as_str()), "args"),
+        Harness::Claude => (Some(CLAUDE_MCP_ARGS), "claude"),
+        Harness::Auto => {
+            if runs_claude(shell, first_word(command)).await {
+                (Some(CLAUDE_MCP_ARGS), "claude")
+            } else {
+                (None, "none")
+            }
+        }
+    };
+    match extra {
+        // a command that names the endpoint itself is left alone, whatever the harness
+        Some(a) if !names_endpoint(command) || matches!(harness, Harness::Args(_)) => {
+            (format!("{} {}", fill(command), fill(a)), how)
+        }
+        _ => (
+            fill(command),
+            if names_endpoint(command) {
+                "command"
+            } else {
+                how
+            },
+        ),
+    }
+}
+
+/// Every process below `root` in the process tree (children first to last), from `ps`.
+fn descendants(root: u32) -> Vec<u32> {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid="])
+        .output()
+    else {
+        return vec![];
+    };
+    let pairs: Vec<(u32, u32)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut i = 0;
+    while i < found.len() {
+        let parent = found[i];
+        for (pid, ppid) in &pairs {
+            if *ppid == parent && !found.contains(pid) {
+                found.push(*pid);
+            }
+        }
+        i += 1;
+    }
+    found.remove(0);
+    found
+}
+
+fn signal_all(pids: &[u32], signal: &str) {
+    if pids.is_empty() {
+        return;
+    }
+    let _ = std::process::Command::new("kill")
+        .arg(format!("-{signal}"))
+        .args(pids.iter().map(u32::to_string))
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// End the agent and everything it started (C-1, H-10). An interactive shell runs its
+/// command as a job of its own, so ending the shell alone would leave the harness running
+/// with no heartbeat and no endpoint. Every process below the shell is asked to stop, then
+/// killed if it is still there after a moment.
+async fn end_tree(child: &mut tokio::process::Child) {
+    let Some(root) = child.id() else { return };
+    let mut all = descendants(root);
+    all.push(root);
+    signal_all(&all, "TERM");
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // a process started in the meantime belongs to the tree too
+        for p in descendants(root) {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) && alive(&all).is_empty() {
+            return;
+        }
+    }
+    signal_all(&alive(&all), "KILL");
+    let _ = child.start_kill();
+}
+
+fn alive(pids: &[u32]) -> Vec<u32> {
+    pids.iter()
+        .copied()
+        .filter(|p| {
+            std::process::Command::new("kill")
+                .args(["-0", &p.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+        .collect()
+}
+
 pub struct StartOptions {
+    /// How the harness learns of the local MCP endpoint.
+    pub harness: Harness,
     /// The shell command that starts the agent harness.
     pub command: String,
     /// Where the agent works and where checked-out files go.
@@ -281,7 +503,16 @@ pub async fn start(base: Client, opts: StartOptions) -> anyhow::Result<i32> {
     let mcp_config = write_mcp_config(&workdir, &url, &w.local_token)?;
 
     let shell = user_shell();
-    let (program, args) = shell_command(&shell, &opts.command);
+    let (command, wired) = wire_command(
+        &opts.command,
+        &opts.harness,
+        &shell,
+        &mcp_config,
+        &url,
+        &w.local_token,
+    )
+    .await;
+    let (program, args) = shell_command(&shell, &command);
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .current_dir(&workdir)
@@ -304,6 +535,24 @@ pub async fn start(base: Client, opts: StartOptions) -> anyhow::Result<i32> {
         "kodehub: agent session {session} started (pid {}, heartbeat every {beat} s, MCP at {url})",
         pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
     );
+    match wired {
+        "claude" => eprintln!("kodehub: Claude Code was given the Kodehub tools (--mcp-config {})", mcp_config.display()),
+        "args" => eprintln!("kodehub: the harness was given the Kodehub tools through --mcp-args"),
+        "command" => {}
+        _ => eprintln!(
+            "kodehub: the command was started as given. The harness finds the Kodehub tools through KODEHUB_MCP_URL, KODEHUB_MCP_TOKEN or KODEHUB_MCP_CONFIG; if it reads none of them, pass --harness claude or --mcp-args '<arguments with {{config}}>'"
+        ),
+    }
+    // ending the CLI ends the agent it wraps: Ctrl-C, a hang-up and a plain `kill` alike
+    #[cfg(unix)]
+    let (mut term, mut hup) = {
+        use tokio::signal::unix::{signal, SignalKind};
+        (
+            signal(SignalKind::terminate())?,
+            signal(SignalKind::hangup())?,
+        )
+    };
+    let mut stopping = false;
 
     // the heartbeat: sent while the process is alive, first at once (it records the pid)
     let mut ticker = tokio::time::interval(Duration::from_secs(beat));
@@ -312,8 +561,19 @@ pub async fn start(base: Client, opts: StartOptions) -> anyhow::Result<i32> {
             status = child.wait() => {
                 break status.map(|s| s.code().unwrap_or(1)).unwrap_or(1);
             }
-            _ = tokio::signal::ctrl_c() => {
-                let _ = child.start_kill();
+            _ = async {
+                #[cfg(unix)]
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                    _ = hup.recv() => {}
+                }
+                #[cfg(not(unix))]
+                let _ = tokio::signal::ctrl_c().await;
+            }, if !stopping => {
+                stopping = true;
+                eprintln!("kodehub: stopping the agent and everything it started");
+                end_tree(&mut child).await;
             }
             _ = ticker.tick() => {
                 let client = w.client.read().await.clone();
@@ -454,6 +714,94 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "a b|it's|$HOME|*|");
+    }
+
+    #[tokio::test]
+    async fn the_harness_is_told_where_the_endpoint_is() {
+        let cfg = Path::new("/tmp/work dir/.kodehub/mcp.json");
+        let wire = |cmd: &'static str, h: Harness| async move {
+            wire_command(cmd, &h, "/bin/sh", cfg, "http://127.0.0.1:9/mcp", "tok").await
+        };
+        // Claude Code by name: the flag is added, the path quoted
+        let (c, how) = wire("claude -p 'fix it'", Harness::Auto).await;
+        assert_eq!(
+            c,
+            "claude -p 'fix it' --mcp-config '/tmp/work dir/.kodehub/mcp.json'"
+        );
+        assert_eq!(how, "claude");
+        let (c, _) = wire("/usr/local/bin/claude", Harness::Auto).await;
+        assert!(
+            c.ends_with("--mcp-config '/tmp/work dir/.kodehub/mcp.json'"),
+            "{c}"
+        );
+        // said outright, for a wrapper the shell does not know
+        let (c, how) = wire("my-wrapper 2", Harness::Claude).await;
+        assert_eq!(
+            c,
+            "my-wrapper 2 --mcp-config '/tmp/work dir/.kodehub/mcp.json'"
+        );
+        assert_eq!(how, "claude");
+        // a command that names the endpoint itself is left as it is
+        let own = r#"claude --mcp-config "$KODEHUB_MCP_CONFIG" -p hi"#;
+        let (c, how) = wire(own, Harness::Auto).await;
+        assert_eq!(c, own);
+        assert_eq!(how, "command");
+        // any other harness: nothing is guessed
+        let (c, how) = wire("sleep 5", Harness::Auto).await;
+        assert_eq!((c.as_str(), how), ("sleep 5", "none"));
+        let (c, how) = wire("claude", Harness::None).await;
+        assert_eq!((c.as_str(), how), ("claude", "none"));
+        // …and its own arguments are given with --mcp-args
+        let (c, how) = wire(
+            "qwen-agent run",
+            Harness::Args("--mcp-url {url} --mcp-token {token}".into()),
+        )
+        .await;
+        assert_eq!(
+            c,
+            "qwen-agent run --mcp-url 'http://127.0.0.1:9/mcp' --mcp-token 'tok'"
+        );
+        assert_eq!(how, "args");
+        // a placeholder inside the command is filled in place
+        let (c, _) = wire("agent --tools {config}", Harness::Auto).await;
+        assert_eq!(c, "agent --tools '/tmp/work dir/.kodehub/mcp.json'");
+        assert_eq!(first_word("FOO=1 BAR=2 clauded 2"), "clauded");
+        assert!(Harness::parse("claude") == Ok(Harness::Claude) && Harness::parse("x").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_shell_function_that_runs_claude_is_recognised() {
+        // the owner's form: `clauded` is a function in the shell profile that runs `claude`
+        let home = std::env::temp_dir().join(format!("kh-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let script = home.join("sh");
+        // a stand-in shell: it answers the probe the way zsh answers `whence -f clauded`
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$2\" in *clauded*) printf 'clauded () {\\n\\tCLAUDE_CONFIG_DIR=~/.claude-$1 claude --dangerously-skip-permissions \"${@:2}\"\\n}\\n' ;; *) exit 1 ;; esac\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let sh = script.to_string_lossy().to_string();
+        assert!(runs_claude(&sh, "clauded").await);
+        assert!(!runs_claude(&sh, "sleep").await);
+        assert!(!runs_claude(&sh, "bad;word").await);
+        let (c, how) = wire_command(
+            "clauded 2",
+            &Harness::Auto,
+            &sh,
+            Path::new("/w/.kodehub/mcp.json"),
+            "u",
+            "t",
+        )
+        .await;
+        assert_eq!(c, "clauded 2 --mcp-config '/w/.kodehub/mcp.json'");
+        assert_eq!(how, "claude");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

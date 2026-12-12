@@ -46,6 +46,11 @@ pub struct JobSpec {
     pub secret_env: Vec<(String, String)>,
     /// Name hint (work item key).
     pub name: String,
+    /// The compute the job is given, as a Kubernetes `resources` document (requests and
+    /// limits). `None` is the small default. For an `agent` job it is the compute level the
+    /// customer chose for the role (build spec F-3).
+    #[serde(default)]
+    pub resources: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -449,7 +454,8 @@ impl Kubernetes {
                             "env": env,
                             "workingDir": "/work",
                             "volumeMounts": [{"name": "work", "mountPath": "/work"}],
-                            "resources": {"requests": {"cpu": "100m", "memory": "128Mi"}},
+                            "resources": spec.resources.clone().unwrap_or_else(
+                                || json!({"requests": {"cpu": "100m", "memory": "128Mi"}})),
                         }],
                         "volumes": [{"name": "work", "emptyDir": {}}],
                     }
@@ -606,7 +612,28 @@ mod tests {
             env: vec![],
             secret_env: vec![],
             name: name.into(),
+            resources: None,
         }
+    }
+
+    /// Build spec F-3: an agent job runs with the compute level chosen for its role.
+    #[test]
+    fn an_agent_job_gets_the_compute_it_was_given() {
+        let k = k8s();
+        let mut s = spec("agent", Some("coding"), "c");
+        let res = |m: &Value| m["spec"]["template"]["spec"]["containers"][0]["resources"].clone();
+        assert_eq!(
+            res(&k.job_manifest("hosted-agent-a", &s)),
+            json!({"requests": {"cpu": "100m", "memory": "128Mi"}}),
+            "the small default when nothing was chosen"
+        );
+        s.resources = Some(json!({"requests": {"cpu": "2", "memory": "4Gi"},
+                                  "limits": {"cpu": "2", "memory": "4Gi"}}));
+        assert_eq!(
+            res(&k.job_manifest("hosted-agent-b", &s)),
+            json!({"requests": {"cpu": "2", "memory": "4Gi"},
+                   "limits": {"cpu": "2", "memory": "4Gi"}})
+        );
     }
 
     /// Build spec P-1 and A7: every ephemeral workload is named `core-…` or `hosted-…`,

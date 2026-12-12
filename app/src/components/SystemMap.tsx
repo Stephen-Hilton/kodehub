@@ -45,6 +45,9 @@ function style(): StylesheetJson {
     { selector: "node.context", style: { "background-color": "#0d1220", "border-color": "rgba(139,155,255,0.35)", "font-size": 18, padding: "30px", color: "#b9c3ff" } },
     { selector: "node.container", style: { "background-color": "#111829", "border-style": "dashed", "border-color": "rgba(148,163,184,0.25)" } },
     { selector: "node.component", style: { "background-color": "#141c2e", "border-color": "rgba(148,163,184,0.28)", color: "#d6dcea" } },
+    // a context, container or component with a colour (its own or inherited: N-5) is tinted
+    // with it; one without keeps the fixed look above, and health stays on the border
+    { selector: "node.context[color], node.container[color], node.component[color]", style: { "background-color": "data(color)", "background-opacity": 0.22 } },
     {
       selector: "node.collapsed",
       style: {
@@ -298,6 +301,8 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
           const hidden = el.hasClass("hidden");
           const collapsed = el.hasClass("collapsed");
           el.data({ ...e.data, __node: byId.get(e.data.id as string) });
+          // a colour that was cleared is taken off the drawn node too (data() only adds)
+          if (e.data.color === undefined && el.data("color") !== undefined) el.removeData("color");
           el.classes(e.classes + (hidden ? " hidden" : "") + (collapsed ? " collapsed" : ""));
         }
       });

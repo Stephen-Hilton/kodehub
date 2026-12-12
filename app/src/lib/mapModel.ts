@@ -84,6 +84,8 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
         kind: n.kind ?? n.level,
         language: n.language ?? "",
         kids,
+        // a colour set on the node or inherited from above (N-5); absent when there is none
+        ...(n.color && n.level !== "symbol" && n.level !== "use_case" ? { color: n.color } : {}),
         sub: n.level === "symbol" ? `${n.kind ?? ""}${n.language ? " · " + (n.language === "rust" ? "rs" : "py") : ""}`
           : n.level === "use_case" ? `use case · ${n.use_case_state ?? "draft"}` : `${kids} inside`,
       },

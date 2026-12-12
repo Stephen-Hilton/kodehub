@@ -302,6 +302,7 @@ impl Orchestrator {
                 env: vec![],
                 secret_env: vec![],
                 name: name.into(),
+                resources: None,
             })
             .await?;
         let out = match self.storage.get(BUCKET, &out_key).await? {

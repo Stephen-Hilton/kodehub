@@ -4,6 +4,344 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-141 The UI gaps of the review: the requirement editor, the status bar, help, and smaller things
+- **Context:** The review of the build found, in the running UI: a requirement still opened in
+  a full-height drawer on the left, over the top bar, and ignored Escape (C3.2, C6.9), while
+  the test that said "no side panel, anywhere" looked for class names the app never used; the
+  status bar had a second agent-backend selector with other names, no explanation, and a
+  hub-wide effect that any signed-in user could trigger (C1.3); Git sync, Credentials and
+  Object store had one help icon per node instead of one per setting (C1.5); documentation
+  buttons disappeared from the Configuration graph when a node was drawn narrower than 40 px,
+  which is the default view with about eleven releases (C6.8); and five smaller things (the
+  word "map" in the new-project form, a raw node id as the name of the level a requirement is
+  inherited from, "21 settings" on a node whose overlay has 20, menu forms placed on the node,
+  the philosophy popup on the node).
+- **Decision:**
+  1. The requirement editor is an overlay (`.req-editor`, `placeEditor`): beside the node it
+     was opened from (the same anchor as the overlay or form that opened it), below the top
+     bar, at most 680 px high. Opened from a list and not a node, it is a centred card. Escape
+     closes it and only it. The `.drawer` classes are no longer used by any component.
+  2. The status bar shows the backend and no longer sets it. It shows what the engine will
+     use: the project's layered `agent_backend` when any layer sets it, else the hub-wide
+     default, under the same names as the Configuration graph, with a help icon that explains
+     the three backends and says where to change it. `PUT /api/settings` and
+     `PATCH /api/settings/agents` are for the system admin only. The agent-login selector
+     (hub-wide) is shown to the admin only.
+  3. Every control on the Git sync, Credentials and Object store nodes has its own help icon
+     stating what it does, its default and when to change it.
+  4. Every release node and the project node keep their documentation button at any size.
+  5. The small things are fixed as found: the form says "Design graph" through the one
+     constant; a level is named "the context Authentication"; the project node counts the
+     settings its overlay shows; a menu form opens beside its node (`anchorOf`), on the other
+     side when there is no room; the philosophy opens beside the requirements on the side
+     away from the node (`besideCard`).
+- **Consequence:** Playwright (`app/e2e/s3_ui.spec.ts`): "C3.2 C6.9 a requirement opens in an
+  overlay next to its node…", "the requirements overlay names the level…", "C1.5 every control
+  of the Git sync, Credentials and Object store nodes has its own help", "C1.3 the status bar
+  shows the backend…", "C6.8 with many releases…", "the new-project form calls the graph by its
+  name"; the old "no side panel" assertion now also looks for `.drawer`. Rust:
+  `the_hub_wide_agent_configuration_is_the_admins` (`gaps_api.rs`). A project whose backend
+  differs from the hub's default is changed on its project node only; there is no longer a
+  one-click switch of the whole hub in the bar.
+
+---
+
+## D-140 The CLI in a real cluster, the harness's tools, the wrapper's lifetime, a change from Git
+- **Context:** Four findings about the CLI and what it wraps.
+  1. C-25 did not work in the Kind cluster: the CLI inside a pod uses the gateway's full
+     service name (`core-gateway.kodehub.svc.cluster.local`), which the gateway's host
+     allow-list did not hold, and neither the gateway nor the orchestrator was allowed to
+     create a TokenReview. The only test used a stand-in TokenReview server.
+  2. C-24: `kodehub agent start -- clauded 2`, the owner's own form and the example in the
+     help text, started Claude Code with a heartbeat but without the Kodehub tools, unless the
+     caller added `--mcp-config "$KODEHUB_MCP_CONFIG"` in one quoted string.
+  3. C-1/H-10: ending the CLI with a plain `kill`, or Ctrl-C with a harness started by a shell
+     function, left the agent running with no heartbeat and no endpoint.
+  4. C-20: a commit from Git became a `git_change` work item and nothing carried it further:
+     no handling, no prompt, no acceptance tests, the project as its target.
+- **Decision:**
+  1. The full service names are in the allow-lists of the gateway and the orchestrator, and
+     `core-gateway` has its own service account; a ClusterRole `kodehub-token-review` (create
+     `tokenreviews`, nothing else) is bound to the gateway's and the orchestrator's accounts.
+     This closes the half D-104 and D-114 had left open.
+  2. The CLI tells the harness about the endpoint itself (`wire_command`). `--harness auto`
+     (the default) adds `--mcp-config <file>` when the command's first word is `claude` or a
+     shell function or alias whose definition runs `claude` (asked of the user's interactive
+     shell with `whence -f`; the definition is read and never printed or kept). `--harness
+     claude` says so outright, `--harness none` adds nothing, and `--mcp-args '…{config}…
+     {url}…{token}…'` serves any other harness. A command that already names the endpoint is
+     left as it is. The CLI prints one line saying which of these happened.
+  3. SIGINT, SIGTERM and SIGHUP all end the agent and every process below it (`end_tree`:
+     TERM to the whole tree found with `ps`, then KILL after two seconds). `kill -9` of the
+     CLI cannot be caught; the lease then expires at the hub as before, and the agent is not
+     ended. That limit is the operating system's.
+  4. The item is decided: apply, adapt or reject (`decide_git_change`; the architect's
+     `git_decision` action, the MCP tool `decide_git_change`, `POST
+     /api/sync/changes/{work_item}/decision`). Apply and adapt queue one coding work item of
+     kind `apply_git_change` that names the node, carries the files (adapted where given) and
+     the tests of the nodes as its acceptance tests; it goes through lock, review and formal
+     tests like any change, and only its acceptance changes the code. Reject records why. A
+     `git_change` item now names the one node its commit touches (the project when several)
+     and their tests (H-6). The negotiation of A3.4 is not started automatically for a change
+     from Git: the decision is one agent's or one person's, and a second opinion is asked for
+     with the ordinary negotiation tools.
+- **Consequence:** Tests: the cluster smoke test (`scripts/k8s.sh in_cluster_cli`, part of
+  `make check`) runs the real CLI in a pod with its own service account: refused while the
+  account is unbound, signed in by the cluster's real TokenReview once a person bound it;
+  `the_harness_is_told_where_the_endpoint_is`, `a_shell_function_that_runs_claude_is_recognised`
+  (`kodehub-cli/src/agent.rs`); `ending_the_cli_ends_the_agent_and_its_children` (`s6_cli.rs`,
+  the real CLI, SIGTERM, a grandchild process); `a_change_from_git_is_decided_and_carried_to_coding_work`
+  (`gaps_api.rs`: three commits, one applied, one adapted, one rejected, the applied one
+  accepted with its tests). A CLI on another machine that reaches the gateway by a real host
+  name still needs that name in `KODEHUB_ALLOWED_HOSTS` (deploy/README.md): that is the host
+  check doing its work, not a defect. Not run in this step: a live `clauded 2` session
+  (`make live-agent-test`); the recognition of the function is tested with a stand-in shell.
+
+---
+
+## D-139 The hosted layer runs in a cluster in the throwaway cluster; compute is chosen per role
+- **Context:** P-3, P-6 and F-1 say hosting adds the `hosted-` files on top of the core,
+  selected by the customer's modules. Until now `deploy/k8s/hosted/` was only applied with
+  `--dry-run=server`, the Secret its Deployment needs was created nowhere, and `hosted-ops`
+  ran only as a local process. F-3 also gives the customer "any compute level they want" for
+  the roles they hand over; only the model per role was built.
+- **Decision:**
+  1. The developer's own hub (the Kind cluster `kodehub`) is Local and never gets the hosted
+     layer: `hosted-ops` signs in as an administrator and switches the whole hub, which a test
+     must not do to the hub in use. There the smoke test checks that the hosted files apply
+     (dry run), that nothing hosted is deployed, and now also that the `hosted-ops` image runs
+     as a pod in the cluster.
+  2. `make fresh-up` (the throwaway cluster of D-130) applies the hosted layer for real on
+     top of the running core (`hosted_layer` in `scripts/fresh-up.sh`): it creates the
+     operator's account and the Secret `hosted-ops` as a customer's set-up would, applies
+     `deploy/k8s/hosted/`, waits for `hosted-ops`, and checks that the hub was switched to the
+     ConfigMap's modules, that changing the ConfigMap changes the hub, that a module off the
+     menu is refused and changes nothing, and that taking the files away leaves the core
+     running. `make fresh-up` is not part of `make check` (it loads every image again).
+  3. Compute: a project setting `agent_compute` maps an agent type (or `default`) to a level
+     (`small` 500m/512Mi, `medium` 1/2Gi, `large` 2/4Gi, `xlarge` 4/8Gi) or to exact amounts
+     (`{"cpu": "3", "memory": "6Gi"}`). The agent's Job gets it as its Kubernetes `resources`
+     (request = limit). It is chosen with `hosted-ops compute`, on each agent type node of
+     the Configuration graph, or through the settings API. With nothing chosen a job keeps
+     the small default it always had.
+- **Consequence:** Tests: `scripts/fresh-up.sh` (run in this step; see docs/STATUS.md),
+  `an_agent_job_gets_the_compute_it_was_given` (`kodehub-runner`), `compute_levels`
+  (`kodehub-store`, also checks the web application offers the same levels), the
+  `hosted-ops compute` test in `s9_modules.rs`, and Playwright "F-3 the compute level of an
+  agent type is chosen on its node". Compute has no price (D-128): seconds are metered, the
+  level is not yet part of the meter. The Docker runtime of `make dev` ignores the level; it
+  applies to Kubernetes Jobs.
+
+---
+
+## D-138 Locks bind every writer; what "the same workflow" means for the hub's own agents; the tool list
+- **Context:** F-2 says Kodehub's agents get work, lock, negotiate and submit through the
+  same API as a customer's agent, and C-24 that the same CLI wrapper is used inside the
+  cluster. As built, the engine in `core-orchestrator` claims an item and hands a prepared
+  task to `hosted-agent` (`/api/agent-tasks/{id}`); `hosted-agent` has no agent session and
+  never calls `next_work`, `claim`, `lock` or `submit_change`. The review showed the real
+  hole behind that: the proposal path (the hub's agents, and people through MCP) never looked
+  at locks, so a node a CLI-wrapped agent had locked could still be changed. B5.7's lock half
+  (a lock stays on the identity node across versions) had no test. C-2 also calls the CLI's
+  tool surface "small", while the local endpoint serves the whole catalogue.
+- **Decision:**
+  1. A lock binds everyone who writes through the hub. `propose_version` refuses a node (or
+     a new node's component) while another holder has a live lock on it or on something that
+     contains it (`refuse_locked_by_another`); the work item's own session is not "another".
+     The hub's dispatcher does not start its coding or test-author agents on an item whose
+     target another session has locked: the item waits in the queue.
+  2. The hub's own agents stay as they are: the engine claims for them from the same queue
+     with the same claim, their writes go through the same store calls behind the same API,
+     and they hold no credential but their task's token (D-124). They are not started through
+     `kodehub agent start` and take no locks of their own. Moving them onto the wrapper
+     (session, heartbeat, their own locks) is a rewrite of the engine and is not done in this
+     build. What that leaves open: a CLI-wrapped agent can lock a node the hub's agent is
+     already working on; the hub's agent is then refused at its proposal and its item goes
+     back through the ordinary retry.
+  3. With the default `hub_runs` (everything) the hub takes queued coding work within
+     seconds, so a CLI-wrapped agent in Local finds `next_work` empty. That is what the
+     setting means: whoever is to do a role's work must be the one the role is given to.
+     To have your own agents code, take `coding` (and what else they do) out of
+     `hub_runs.agent_roles` (README, "Who does the work").
+  4. C-2 against C-29: the local endpoint and the gateway serve one catalogue (C-29: same
+     tools, same parameters, same results on both sides; the drift check enforces it), so the
+     local endpoint is not small. `intro` names the eight workflow tools, which are the ones
+     an agent needs; the rest are there for reading and for people's work. One list was
+     chosen over two because two lists are what drift.
+- **Consequence:** Tests: `a_lock_binds_the_hubs_own_agents_and_people` and
+  `a_lock_stays_on_the_identity_node_across_new_versions` (`kodehub-store/tests/s7_guardrails.rs`;
+  the second also shows a version node cannot be locked), `a_lock_refuses_another_sessions_change_through_the_api`
+  (`gaps_api.rs`, through MCP). F-2's "lock, negotiate and submit" is met for the rule (locks
+  bind them) and not for the mechanism (they hold none): this is a known difference from the
+  spec's wording, for the owner to weigh.
+
+---
+
+## D-137 Document images in object storage; the coding agent never writes the document
+- **Context:** DOC-11 says an image in a document is a reference to a file in object storage.
+  D-090 had left it as "links only". DOC-5 and DOC-8 keep coding and documentation apart, but
+  the rule was enforced only for the hub's internal agent types: a CLI-wrapped agent holding
+  a coding work item could write the document of the node it had just changed, and where the
+  hub does not run the documentation role the `document_node` items could be claimed but
+  never finished.
+- **Decision:**
+  1. `POST /api/documents/images` (MCP `upload_document_image`, and "Add image" in the
+     document editor) stores a PNG, JPEG, GIF or WebP of at most 1 MiB under the project in
+     object storage. The type is read from the bytes; the name is the content hash. A
+     document refers to it as `![alt](object:<hash>.<ext>)`; rendering turns that into
+     `/api/documents/images/<name>`, which the hub serves to a signed-in reader of the
+     project only. The web application loads such an image with the session and shows it
+     from memory. A web address is still allowed as an image. SVG is refused (it can carry
+     script).
+  2. An agent outside the hub may not write a node's document while its session holds a
+     claimed work item that is not documentation work, nor when it wrote the node's current
+     version (`remote_document_author`). A session that claimed the `document_node` item of a
+     node finishes the item by writing that node's document (`completed_work_item` in the
+     answer); `submit_change` on a documentation item says so instead of answering
+     "accepted, nothing changed". The public profile `documentation@1.1.0` tells the agent to
+     take the item, write, and go on.
+- **Consequence:** Tests: `a_documents_image_is_kept_in_object_storage`,
+  `the_coding_agent_never_writes_the_document_and_the_documentation_item_closes`
+  (`gaps_api.rs`), the unit tests in `kodehub-core/src/markdown.rs` and `app/src/lib/docs.test.ts`,
+  and Playwright "DOC-11 an image added to a document…". Images are never deleted (a
+  revision that used one is immutable); the Git push does not export them yet, so a pushed
+  document keeps its `object:` reference. The separation is by session and by authorship of
+  the current version: two sessions of the same remote agent user can still code and
+  document the same node one after the other, when the second did not write the version.
+
+---
+
+## D-136 Releases: the whole label everywhere, unknown properties refused, every open release summarizes
+- **Context:** H-17 and B4.6: the new-release form took major, minor, patch and a name only;
+  a pre-release suffix or build metadata could be given through the API, MCP or CLI flags,
+  nowhere in the UI, and there was no relabel control. The short form D-077 describes
+  (`1.2.3a`) could be entered nowhere. `POST /api/releases` silently ignored a property it
+  did not know (N-2). DOC-6: only the current release's document got `summarizes` edges.
+- **Decision:** `version` is accepted on `POST` and `PATCH /api/releases` (and by the MCP
+  tool and `kodehub release new --version`): the whole label as text, read by
+  `ReleaseLabel::parse`, which also reads `1.2.3a` as the pre-release `a`; it is taken apart
+  into the stored label properties and not stored itself, and it cannot be combined with the
+  separate properties. A property a release does not have is refused with the list of the
+  ones it has. The new-release form has pre-release and build fields with a preview of the
+  label, and an open release has "Relabel" (a frozen one keeps its label). When a context's
+  document is written, every open release that holds the context gets the `summarizes` edge,
+  not only the current one; frozen releases are never touched.
+- **Consequence:** Tests: `a_release_takes_its_whole_label_and_refuses_what_it_does_not_know`
+  (`gaps_api.rs`), `every_open_release_document_summarizes_its_contexts`
+  (`a11_documentation.rs`), Playwright "H-17 a release takes a pre-release suffix…". A
+  client that sent extra properties to `/api/releases` is now told so with a 400.
+
+---
+
+## D-135 Inherited properties are read where they are used, and can be set from the UI, the CLI and MCP
+- **Context:** N-5 and N-11: `color`, `time_zone` and `rate_limit` were stored and resolved
+  by `/api/inherited`, and nothing read the result: the Design graph drew no colour, node
+  reads returned no inherited values, the rate limiter read only the `agent_rate_limit`
+  setting, `time_zone` was read nowhere. B4.10, A10.4: build targets, inherited properties
+  and hubs could be changed only by raw HTTP calls; the ontology view showed one level of
+  child hubs. N-15: a hub could not be named when a node was created.
+- **Decision:**
+  1. Consumers. `/api/map` gives each context, container and component its resolved
+     `color` (with `color_source` and `color_inherited`) and the Design graph tints the node
+     with it; a node with none is drawn exactly as before. `/api/node` (and MCP `get_node`)
+     returns `inherited`: every inherited property that has a value, with where it comes
+     from. A remote agent's `rate_limit`, found by walking up (the agent, its hub chain, the
+     cluster), wins over the project's `agent_rate_limit` setting. `/api/me` returns the
+     user's resolved `time_zone`, and the web application shows exact times in it (the
+     tooltip of a relative time); the user sets their own on their name in the top bar.
+  2. Surfaces. UI: colour and build targets on the overlay of a context, container or
+     component (value, where it comes from, set, clear); in the ontology view, hubs to any
+     depth, and for the system admin a hub's defaults, child hubs and members (move), and the
+     cluster's defaults. CLI: `kodehub build-targets`, `kodehub inherited`, `kodehub hub`.
+     MCP: `get_inherited`, `set_inherited`, `get_account_inherited`, `set_account_inherited`,
+     `get_build_targets`, `set_build_targets`, `list_hubs`, `create_hub`, `update_hub`,
+     `list_hub_members`, `move_hub_member`, `set_cluster_defaults`.
+  3. A hub is named at creation: `hub` in the body of register, new project, new org and new
+     agent user (`creating_in_hub`). It must exist and hold that kind; left out, the top hub.
+     Work items and audit entries always join their top hub: their hubs are never walked and
+     have no child hubs in use.
+- **Consequence:** Tests: `inherited_properties_are_read_where_they_are_used`,
+  `a_node_is_created_in_the_hub_that_is_named` (`gaps_api.rs`), Playwright "N-5 a colour and
+  build targets are set on a node and inherited…" and "N-16 the ontology view shows nested
+  hubs…" (which also checks the time zone from hub to tooltip), unit tests in
+  `app/src/lib/health.test.ts`. Not built: a UI for a remote agent's own `rate_limit` or an
+  org's colour (CLI and MCP only); removing a hub (no API). The `language` of a container
+  is still set only through `set_inherited` or the CLI.
+
+---
+
+## D-134 Hub membership follows every removal, and an older database is repaired once
+- **Context:** N-14, N-19: deleting a project (and the start-up clean-up of rows of deleted
+  projects) removed work items without their `has_member` edges and without lowering
+  `hubs/work_queue.member_count`; the owner's database had 104 dangling edges and a counter
+  104 too high. N-2, N-3, N-8: the same database, written partly by earlier builds, still
+  held nulls, documents without `created_at`/`created_by`, work items without `title`, and
+  properties the ontology does not describe (`project_version` on four test logs). D-085
+  set the schema level to `moderate` so old documents stay readable, and nothing repaired
+  them.
+- **Decision:** Every bulk removal of hub members goes through `hubs::remove_where`, which
+  removes the membership edges and lowers each hub's counter by the edges that went. Two
+  repairs run once per database at start-up and are recorded in `meta/repairs`
+  (`kodehub-store/src/repair.rs`): `hub_membership` removes edges whose member is gone and
+  sets each counter to its real number of edges (the only place edges are counted);
+  `ontology_documents` brings every stored document of every validated collection into line
+  (`Ontology::repair_document`): retired property names move to the current ones, nulls and
+  undescribed properties are dropped, a missing creation stamp is set (the document's own
+  time when it has one, for an edge the time of the node it points at, else now; `created_by`
+  `system`), constant, copy and slug defaults are filled, a work item without a title gets
+  one from its kind and target. A document that still cannot pass (a required value nobody
+  can invent) is left untouched and listed in the repair's summary. A database with no
+  project yet is marked as needing none.
+- **Consequence:** Tests (`kodehub-store/tests/gaps_hub_repair.rs`):
+  `deleting_a_project_takes_its_work_items_out_of_the_hub`,
+  `a_database_with_dangling_memberships_is_repaired_once`,
+  `documents_an_earlier_build_wrote_are_brought_into_line_with_the_ontology`. The owner's
+  database is repaired the first time the new orchestrator starts against it (the deploy
+  step of `make check`); docs/STATUS.md records what the repair reported. The repair drops
+  data the ontology does not describe: that is the rule N-2 states, applied to old rows. The
+  schema level stays `moderate`: raising it to `strict` is safe only when the summary lists
+  no unrepairable document, and is left to the owner.
+
+---
+
+## D-133 A10.2 compared type by type: the test now fails on any unrecorded difference; the differences stay
+- **Context:** The conformance test `every_a10_2_node_edge_and_property_is_defined` compared
+  names, rules and cardinalities only. Compared property by property, the stored ontology
+  differs from the A10.2 tables in about 31 names (D-083) and in several types and most
+  enumerations, among them: `work_items.state`, `deployments.state`, `agent_chats.state`,
+  `use_cases.state`, `requirements.state` and `requirement_versions.state` are open text;
+  `work_items.intent`, `requirement_versions.content` and `deploy_logs.detail` are documents;
+  `test_logs.status` is `pass|fail|error` as text and `duration_ms` a number; contexts,
+  containers, components, code and tests carry an optional `lifecycle` (planned, in_build,
+  ready_for_test, live) where A10.2 has `state active|retired`; `schedules.action` has no
+  `sweep` or `git_export`; `tests.level` is not stored; `secrets.kind` was free text.
+- **Decision:**
+  1. The test now compares every property's type and, for an enumeration, its values, and
+     every node kind A10.2 names at an end of an edge. Each difference must be in the list
+     `TYPE_DIFFERENCES` in `kodehub-core/src/ontology.rs` (23 entries, each with its reason);
+     a difference that is not listed, and a listed one that no longer exists, both fail.
+     There are no edge-end differences.
+  2. `secrets.kind` is now an enumeration (`api_key`, `subscription_token`, `git_token`,
+     `deploy_key`): the write boundary refuses anything else. A10.2's `llm_key` is the two
+     model-credential kinds the credential rules tell apart; there is no `cloud_key` yet.
+  3. The other differences stay. The state vocabularies are the working system's: they are
+     written from many places (queue, review, negotiation, deployment, governance), a
+     survey of the databases at hand showed only part of each vocabulary, and turning them
+     into enumerations from an incomplete list would make the hub refuse its own writes. The
+     renames and the `active|retired` state were already put to the owner in D-083.
+     There is no `sweep` schedule because nothing is swept: a lease or a lock that ran out
+     is expired by its time and is treated as gone when it is next read (claims and locks
+     compare `lease_expires` with now). `git_export` has none because the CLI runs the Git
+     sync (D-116). `tests.level` stays unstored: it is where the test hangs.
+- **Consequence:** The ontology still contradicts A10.2 in the recorded places, and N-2 is
+  not enforced for the values of the open-text state properties: a state the code never
+  intended would be stored. This is disclosed, not closed. The owner's choices: adopt the
+  A10.2 names and enumerations (a migration of stored data and of every reader), or accept
+  the stored vocabulary and amend A10.2 from `TYPE_DIFFERENCES`. Until then the list is the
+  exact statement of the gap, and the test keeps it from growing unnoticed.
+
+---
+
 ## D-132 A submission does not rewrite the manifest; the checkout after acceptance does
 - **Context:** After `submit_change` the checkout's manifest (`.kodehub/manifest.json`) is as
   it was: a file added with `kodehub new-file` is still under `new`, and an edited file still

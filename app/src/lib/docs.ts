@@ -44,11 +44,30 @@ function walk(parent: Node) {
   }
 }
 
+/** Where the hub serves a document image from object storage, and the attribute a cleaned
+ *  document carries its name in. */
+export const IMAGE_ROUTE = "/api/documents/images/";
+export const OBJECT_IMAGE_ATTR = "data-object-image";
+
+/** The name of a stored document image, when `src` points at one: its content hash and type. */
+export function objectImageName(src: string | null | undefined): string | null {
+  if (!src || !src.startsWith(IMAGE_ROUTE)) return null;
+  const name = src.slice(IMAGE_ROUTE.length);
+  return /^[0-9a-f]{64}\.(png|jpg|gif|webp)$/.test(name) ? name : null;
+}
+
 /** Parse document HTML inertly and return only allow-listed markup, ready to insert. */
 export function sanitizeDocHtml(html: string): DocumentFragment {
   // a DOMParser document is inert: nothing in it loads or runs while it is being cleaned
   const doc = new DOMParser().parseFromString(`<!doctype html><body>${html}`, "text/html");
   walk(doc.body);
+  // An image kept in object storage (DOC-11) is served by the hub to a signed-in reader. A
+  // plain <img> request carries no sign-in, so its address is set aside here and the image is
+  // loaded with the session by whoever inserts the fragment (see `objectImageName`).
+  for (const img of [...doc.body.querySelectorAll("img")]) {
+    const name = objectImageName(img.getAttribute("src"));
+    if (name) { img.removeAttribute("src"); img.setAttribute(OBJECT_IMAGE_ATTR, name); }
+  }
   const out = document.createDocumentFragment();
   for (const n of [...doc.body.childNodes]) out.appendChild(document.importNode(n, true));
   return out;

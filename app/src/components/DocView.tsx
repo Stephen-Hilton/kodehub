@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, localId, localKey, type DocChild, type DocView, type Json } from "../lib/api";
-import { authorLabel, sanitizeDocHtml, shortVersion } from "../lib/docs";
+import { authorLabel, OBJECT_IMAGE_ATTR, sanitizeDocHtml, shortVersion } from "../lib/docs";
 import { relTime } from "../lib/health";
 import { useToast } from "./Toasts";
 
@@ -63,7 +63,18 @@ export function Markdown({ html, slot, testid }: {
     let dead = false;
     const blocks = [...el.querySelectorAll("pre > code.language-mermaid")];
     if (blocks.length) void drawMermaid(blocks, () => dead);
-    return () => { dead = true; };
+    // images kept in object storage are read with the session and shown from memory (DOC-11)
+    const urls: string[] = [];
+    for (const img of [...el.querySelectorAll(`img[${OBJECT_IMAGE_ATTR}]`)] as HTMLImageElement[]) {
+      api.documentImage(img.getAttribute(OBJECT_IMAGE_ATTR)!).then((blob) => {
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        if (dead) { URL.revokeObjectURL(url); return; }
+        img.src = url;
+        img.setAttribute("data-loaded", "true");
+      }).catch(() => img.setAttribute("data-loaded", "false"));
+    }
+    return () => { dead = true; urls.forEach((u) => URL.revokeObjectURL(u)); };
   }, [html]);
   return (
     <>
@@ -150,6 +161,24 @@ function Editor({ node, initial, onSaved, onCancel }: { node: string; initial: s
   const [draft, setDraft] = useState(initial);
   const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  // an image goes to object storage; the document holds only the reference to it (DOC-11)
+  const addImage = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const data = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(new Error("the file could not be read"));
+        r.readAsDataURL(file);
+      });
+      const up = await api.uploadDocumentImage(data);
+      const alt = file.name.replace(/\.[^.]*$/, "").replace(/[\[\]()]/g, " ").trim() || "image";
+      setDraft((d) => `${d}${d && !d.endsWith("\n") ? "\n" : ""}\n![${alt}](${up.ref})\n`);
+      toast("success", "Image stored; its reference was added at the end");
+    } catch (e) { toast("error", (e as Error).message); }
+    if (fileRef.current) fileRef.current.value = "";
+  };
   const showPreview = async () => {
     if (preview !== null) { setPreview(null); return; }
     try { setPreview((await api.renderDocument(draft)).html); } catch (e) { toast("error", (e as Error).message); }
@@ -162,6 +191,10 @@ function Editor({ node, initial, onSaved, onCancel }: { node: string; initial: s
         : <div className="doc-preview" data-testid="doc-preview"><Markdown html={preview} slot={() => <span className="faint">(the children appear here)</span>} /></div>}
       <div className="row">
         <button className="btn sm" onClick={showPreview} data-testid="doc-preview-toggle">{preview === null ? "Preview" : "Back to editing"}</button>
+        <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" ref={fileRef} style={{ display: "none" }} data-testid="doc-image-file" name="kh-doc-image"
+          onChange={(e) => void addImage(e.target.files?.[0])} />
+        <button className="btn sm" type="button" disabled={preview !== null} onClick={() => fileRef.current?.click()} data-testid="doc-add-image"
+          title="Store a PNG, JPEG, GIF or WebP image (at most 1 MiB) in object storage and add its reference to the document">Add image</button>
         <span className="faint">Markdown · HTML is removed</span>
         <span className="spacer" />
         <button className="btn sm ghost-btn" onClick={onCancel} data-testid="doc-edit-cancel">Cancel</button>

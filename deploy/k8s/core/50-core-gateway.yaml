@@ -13,6 +13,37 @@ spec:
   selector: { app: core-gateway }
   ports: [{ name: http, port: 7878, targetPort: 7878, nodePort: 30878 }]
 ---
+# A CLI that runs inside the cluster signs in with its pod's own service-account token (build
+# spec C-25). Being inside the cluster makes nobody trusted: the gateway and the orchestrator
+# ask the cluster whether the token is genuine (a TokenReview), and the account must be bound
+# to an agent user. Creating a TokenReview is all this role allows; it reads nothing.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: core-gateway
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kodehub-token-review
+  labels: { kodehub/layer: core }
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kodehub-token-review
+  labels: { kodehub/layer: core }
+subjects:
+  - { kind: ServiceAccount, name: core-gateway, namespace: kodehub }
+  - { kind: ServiceAccount, name: core-orchestrator, namespace: kodehub }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kodehub-token-review }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,7 +56,9 @@ spec:
   template:
     metadata: { labels: { app: core-gateway, kodehub/layer: core } }
     spec:
-      automountServiceAccountToken: false
+      # its own service account, with its token: it is what the gateway presents to the
+      # cluster when it has a caller's service-account token verified
+      serviceAccountName: core-gateway
       containers:
         - name: core-gateway
           image: kodehub/core-gateway:dev
@@ -45,7 +78,7 @@ spec:
               valueFrom: { secretKeyRef: { name: kodehub-secrets, key: worker-token } }
             - { name: KODEHUB_ORCHESTRATOR_URL, value: "http://core-orchestrator:7878" }
             - { name: KODEHUB_WEB_URL, value: "http://core-web:8080" }
-            - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc" }
+            - { name: KODEHUB_ALLOWED_HOSTS, value: "core-gateway,core-gateway.kodehub,core-gateway.kodehub.svc,core-gateway.kodehub.svc.cluster.local" }
             - { name: KODEHUB_UI_ORIGINS, value: "http://127.0.0.1:17878,http://localhost:17878" }
           ports: [{ containerPort: 7878 }]
           readinessProbe: { httpGet: { path: /health, port: 7878 }, periodSeconds: 2, failureThreshold: 60 }

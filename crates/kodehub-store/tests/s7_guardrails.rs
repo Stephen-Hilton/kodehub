@@ -944,3 +944,148 @@ async fn a_blocked_agent_negotiates_and_after_two_rounds_priority_decides() {
         .is_err());
     s.drop_db().await.unwrap();
 }
+
+/// B5.7 for locks: a lock is attached to the identity node, so it is still there, on the same
+/// node, after the node gets a new version. A version node cannot be locked at all.
+#[tokio::test]
+async fn a_lock_stays_on_the_identity_node_across_new_versions() {
+    let h = hub("s7lockver").await;
+    let s = &h.s;
+    let (_, a, sa) = agent(&h, "alpha").await;
+    let (_, b, sb) = agent(&h, "beta").await;
+    let node = s.symbol_id("hash_password").await.unwrap();
+    let v1 = version(&h, "hash_password").await;
+    assert!(v1.starts_with("code_versions/"), "{v1}");
+
+    // a version node is not lockable: locks are on identity nodes only
+    let err = s
+        .lock_nodes(&h.p, &sa, &a, std::slice::from_ref(&v1), None, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Invalid(_)), "{err}");
+    assert!(s.list_locks(&h.p).await.unwrap().is_empty());
+
+    // alpha locks the node, then its own accepted change gives the node a new version
+    let held = claimed(&h, &sa, &a, Some(&node), 50).await;
+    let before = s.list_locks(&h.p).await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["node"], json!(node));
+    change(&h, "hash_password", "// second version", Some(&sa)).await;
+    let v2 = version(&h, "hash_password").await;
+    assert_ne!(v1, v2, "the node has a new version");
+
+    let after = s.list_locks(&h.p).await.unwrap();
+    assert_eq!(after.len(), 1, "the lock survived the new version");
+    assert_eq!(after[0]["node"], json!(node), "…on the identity node");
+    assert_eq!(after[0]["holder"], json!(sa));
+    assert_eq!(after[0]["work_item"], json!(held));
+    assert_eq!(after[0]["locked_at"], before[0]["locked_at"]);
+    // nothing about the lock names a version
+    assert!(
+        !after[0].to_string().contains("code_versions/"),
+        "{}",
+        after[0]
+    );
+    // and it still holds: beta is refused the node whose version changed under the lock
+    let err = s
+        .lock_nodes(&h.p, &sb, &b, std::slice::from_ref(&node), None, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Conflict(_)), "{err}");
+    // a third version, and the lock is still the same one
+    change(&h, "hash_password", "// third version", Some(&sa)).await;
+    assert_ne!(version(&h, "hash_password").await, v2);
+    let last = s.list_locks(&h.p).await.unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0]["node"], json!(node));
+    s.drop_db().await.unwrap();
+}
+
+/// F-2 / H-8: a lock a CLI-wrapped agent holds binds the hub's own agents and people as well.
+/// Their proposals go through the same store call, and it refuses a node another holder has
+/// locked (or whose component or container another holder has locked).
+#[tokio::test]
+async fn a_lock_binds_the_hubs_own_agents_and_people() {
+    let h = hub("s7lockall").await;
+    let s = &h.s;
+    let (_, a, sa) = agent(&h, "alpha").await;
+    let node = s.symbol_id("hash_password").await.unwrap();
+    claimed(&h, &sa, &a, Some(&node), 50).await;
+
+    // a work item the hub's own coding agent (or a person through MCP) is working on
+    let other = item(&h, "code/hash_password", 50).await;
+    // the hub's dispatcher leaves it in the queue while the node is locked by someone else
+    let coding = ["coding".to_string()];
+    assert!(
+        s.claim_next("agents-hub", &coding, 60)
+            .await
+            .unwrap()
+            .is_none(),
+        "the hub's own agents do not start on a locked node"
+    );
+    building(s, &other).await;
+    let v = s
+        .get_node(&version(&h, "hash_password").await)
+        .await
+        .unwrap();
+    let pv = |by: &str| ProposeVersion {
+        symbol: Some("hash_password".into()),
+        signature: v["signature"].as_str().unwrap().into(),
+        body: format!("// not mine\n{}", v["body"].as_str().unwrap()),
+        by: Some(by.into()),
+        ..Default::default()
+    };
+    for by in ["agents/coding", "users/alice"] {
+        let err = s.propose_version(&other, &pv(by)).await.unwrap_err();
+        assert!(matches!(err, StoreError::Conflict(_)), "{by}: {err}");
+        let msg = err.to_string();
+        assert!(msg.contains("is locked") && msg.contains("alpha"), "{msg}");
+    }
+    assert!(
+        s.get_proposal(&other).await.unwrap()["proposals"]
+            .as_object()
+            .is_none_or(|p| p.is_empty()),
+        "nothing was proposed"
+    );
+
+    // a lock on the component above binds its code too
+    release_all(&h).await;
+    let tree = s.tree(None).await.unwrap();
+    let component = tree
+        .ancestors(&node)
+        .into_iter()
+        .find(|n| n.starts_with("components/"))
+        .unwrap();
+    s.lock_nodes(&h.p, &sa, &a, &[component], None, false)
+        .await
+        .unwrap();
+    let err = s
+        .propose_version(&other, &pv("agents/coding"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Conflict(_)), "{err}");
+
+    // the holder's own work is not refused, and once the lock is gone neither is anyone's
+    change(&h, "hash_password", "// the holder's change", Some(&sa)).await;
+    release_all(&h).await;
+    let v = s
+        .get_node(&version(&h, "hash_password").await)
+        .await
+        .unwrap();
+    s.propose_version(
+        &other,
+        &ProposeVersion {
+            symbol: Some("hash_password".into()),
+            signature: v["signature"].as_str().unwrap().into(),
+            body: format!("// free again\n{}", v["body"].as_str().unwrap()),
+            by: Some("agents/coding".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // …and the dispatcher takes the item
+    let w = s.claim_next("agents-hub", &coding, 60).await.unwrap();
+    assert_eq!(w.unwrap()["_key"], json!(other));
+    s.drop_db().await.unwrap();
+}

@@ -89,6 +89,8 @@ pub fn api() -> Router<AppState> {
         .route("/api/documents/revisions", get(docs::revisions))
         .route("/api/documents/status", get(docs::status))
         .route("/api/documents/render", post(docs::render))
+        .route("/api/documents/images", post(docs::upload_image))
+        .route("/api/documents/images/{name}", get(docs::image))
         .route("/api/documents/proposals/decide", post(docs::decide))
         .route("/api/documents/refresh", post(docs::refresh))
         .route("/api/projects/{id}/kickoff", post(identity::kickoff))
@@ -200,6 +202,10 @@ pub fn api() -> Router<AppState> {
             post(sync::export).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
         .route("/api/sync/record", post(sync::record))
+        .route(
+            "/api/sync/changes/{work_item}/decision",
+            post(sync::decide_change),
+        )
         .route(
             "/api/sync/pull",
             post(sync::pull).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
