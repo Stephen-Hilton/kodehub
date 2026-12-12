@@ -107,7 +107,8 @@ export function useKodehub(at: string | null, enabled = true) {
         schedule(["map", "requirements", "timeline", "proposals"]);
         break;
       case "proposal.updated":
-        schedule(["proposals", "map", "requirements", "timeline"]);
+        // an accepted proposal moves the open release's root hash and its test status
+        schedule(["proposals", "map", "requirements", "timeline", "versions"]);
         break;
       case "use_case.changed":
         schedule(["map"]);
@@ -125,7 +126,9 @@ export function useKodehub(at: string | null, enabled = true) {
         schedule(["versions", "timeline", "map"]);
         break;
       case "document.changed":
-        // nothing here holds documents: whoever shows one listens through onKodehubEvent
+        // nothing here holds documents: whoever shows one listens through onKodehubEvent.
+        // A node's document is part of the open release, so its root hash has moved.
+        schedule(["versions"]);
         break;
     }
   });

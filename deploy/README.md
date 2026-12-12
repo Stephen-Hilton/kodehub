@@ -194,3 +194,24 @@ make up                  # all of the above
 
 The smoke test registers a user and a project, and deletes both when it ends (also when it
 fails).
+On a hub nobody has signed up to, the smoke test's account is the first one and so the system
+admin; it still deletes itself, and the hub is left without an account, so the first person
+to sign up afterwards is the admin (D-131).
+
+### A second cluster
+
+The cluster's name and host ports are variables, with the values above as defaults:
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `KODEHUB_KIND_CLUSTER` | `kodehub` | The Kind cluster's name |
+| `KODEHUB_HUB_PORT` | `17878` | Host port of the gateway (API, MCP, web application) |
+| `KODEHUB_ARANGO_HOST_PORT` | `18529` | Host port of ArangoDB |
+| `KODEHUB_STORAGE_HOST_PORT` | `19000` | Host port of the storage service |
+
+A cluster with another name keeps its secrets in `.kode/k8s-secrets-<name>.env`, and its
+manifests are applied with the web application's origin on its own port. `make fresh-up` uses
+this to prove `make up` from nothing: it creates `kodehub-fresh` on ports 27878, 28529 and
+29000, runs `make up` against it, checks that the new hub has no account, and deletes the
+cluster again (`KEEP=1 make fresh-up` keeps it). The cluster named `kodehub` is not touched
+(D-130).

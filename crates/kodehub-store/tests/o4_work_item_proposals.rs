@@ -251,3 +251,122 @@ async fn proposals_are_accepted_all_or_nothing_into_the_release() {
     s.accept_proposal(&d, "test", false).await.unwrap();
     s.drop_db().await.unwrap();
 }
+
+/// D-131 item 2: acceptance is one transaction, and ArangoDB refuses it with a write-write
+/// conflict (error 1200) when another writer holds a document it writes. Here the other
+/// writer is a transaction of the test's own that has written the work item and not yet
+/// committed. While it stays open every attempt is refused, the error surfaces after the
+/// last one and nothing of the acceptance is kept. Once the other writer is done the same
+/// acceptance, made again from the start, goes through, exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_that_meets_another_writer_is_made_again_and_lands_once() {
+    use std::sync::atomic::Ordering;
+    let s = temp_store("o4conflict").await.unwrap();
+    import_dir(&s, &seed_dir()).await.unwrap();
+    let pv = s.current_release().await.unwrap();
+    let vc = s.symbol_id("verify_credentials").await.unwrap();
+    let before = s.tree(None).await.unwrap();
+    let a = work_item(&s, "code/verify_credentials").await;
+    building(&s, &a, &[]).await;
+    propose_body(&s, &a, "verify_credentials", "// conflict", "coder").await;
+    to_ready(&s, &a).await;
+    pass_affected(&s, &a).await;
+    s.submit_review(&a, &[], "lgtm", "reviewer", "engine_reviewer")
+        .await
+        .unwrap();
+    assert!(s.accept_checks(&a).await.unwrap().0.ok());
+    let accepted_versions = || async {
+        s.aql(
+            "FOR e IN @@has_version FILTER e._from == @n AND e.work_item == @w RETURN e.state",
+            json!({"n": vc, "w": a}),
+        )
+        .await
+        .unwrap()
+    };
+    let priority_before = s.work_item(&a).await.unwrap()["priority"].clone();
+    assert_ne!(priority_before, 77);
+    // another writer (the queue, giving the item a new priority): it has written the work
+    // item and holds it until it commits
+    let hold = || async {
+        let trx = s.db.begin(&["work_items"], &[]).await.unwrap();
+        s.db.patch("work_items", &a, &json!({"priority": 77}), Some(&trx))
+            .await
+            .unwrap();
+        trx
+    };
+
+    // 1. the other writer never lets go: every attempt is refused, then the error surfaces
+    let trx = hold().await;
+    let err = s.accept_proposal(&a, "test", false).await.unwrap_err();
+    assert!(
+        kodehub_store::queue::is_conflict(&err),
+        "a write-write conflict, after the last attempt: {err:?}"
+    );
+    assert_eq!(
+        s.accept_conflicts.load(Ordering::Relaxed) as usize,
+        kodehub_store::proposals::ACCEPT_ATTEMPTS - 1,
+        "every attempt but the last was made again"
+    );
+    s.db.abort(&trx).await.unwrap();
+    // all or nothing: the refused acceptance left nothing behind
+    assert_eq!(s.get_proposal(&a).await.unwrap()["state"], "ready");
+    assert_eq!(
+        s.tree(None).await.unwrap().version(&vc),
+        before.version(&vc)
+    );
+    assert_eq!(accepted_versions().await, vec![json!("candidate")]);
+    assert_eq!(s.work_item(&a).await.unwrap()["priority"], priority_before);
+    assert_eq!(s.verify_release(&pv).await.unwrap()["ok"], true);
+
+    // 2. the other writer is at work when the acceptance starts and finishes while it is
+    //    being made: no conflict surfaces
+    let trx = hold().await;
+    let at = s.accept_conflicts.load(Ordering::Relaxed);
+    let accepting = {
+        let (s, a) = (s.clone(), a.clone());
+        tokio::spawn(async move { s.accept_proposal(&a, "test", false).await })
+    };
+    let started = std::time::Instant::now();
+    while s.accept_conflicts.load(Ordering::Relaxed) == at {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the acceptance never met the other writer"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    s.db.commit(&trx).await.unwrap();
+    let checks = accepting.await.unwrap().expect("no conflict surfaces");
+    assert!(checks.ok(), "{checks:?}");
+    let met = s.accept_conflicts.load(Ordering::Relaxed) - at;
+    assert!(
+        (1..kodehub_store::proposals::ACCEPT_ATTEMPTS as u64).contains(&met),
+        "made again {met} time(s)"
+    );
+
+    // accepted exactly once: one accepted version, one `accepted` entry in the history,
+    // the other writer's change is still there, and a second acceptance is refused
+    let p = s.get_proposal(&a).await.unwrap();
+    assert_eq!(p["state"], "accepted", "{p}");
+    assert_eq!(s.work_item(&a).await.unwrap()["priority"], 77);
+    assert_eq!(
+        p["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["state"] == "accepted")
+            .count(),
+        1,
+        "{p}"
+    );
+    assert_eq!(accepted_versions().await, vec![json!("accepted")]);
+    let after = s.tree(None).await.unwrap();
+    assert_ne!(after.version(&vc), before.version(&vc));
+    assert_eq!(after.rev, before.rev + 1, "the tree moved once");
+    let err = s.accept_proposal(&a, "test", false).await.unwrap_err();
+    assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
+    assert_eq!(s.tree(None).await.unwrap().rev, after.rev);
+    // and the release still verifies
+    let v = s.verify_release(&pv).await.unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    s.drop_db().await.unwrap();
+}

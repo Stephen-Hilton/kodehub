@@ -55,6 +55,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 tempfile.workspace = true
 tar.workspace = true
 kodehub-worker.workspace = true
+kodehub-scheduler = { path = "../kodehub-scheduler" }
 tokio-tungstenite = "0.26"
 futures.workspace = true
 uuid.workspace = true

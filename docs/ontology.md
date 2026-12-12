@@ -758,7 +758,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `action` | text | `sys` |  |  |
 | `target` | ref | `sys` |  |  |
 | `at` | time | `sys` |  |  |
-| `actor_class` | text | `sys` |  | added. human, external_agent or containerized_agent. |
+| `actor_class` | text | `sys` |  | added. human, external_agent or containerized_agent (also what the hub does on its own: an acceptance by `internal/orchestrator`, a document by `agents/<project>.documentation`; D-131). |
 | `token` | text | `sys` |  | added. The id of the token used (never the token). |
 | `status` | integer | `sys` |  | added. The HTTP status of the action. |
 | `detail` | document | `sys` |  | added |

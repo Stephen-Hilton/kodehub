@@ -1,16 +1,145 @@
-# Kodehub v0.1 — build status
+# Kodehub — build status
 
-_Last updated by the build agent on 2026-12-11._
+_Last updated by the build agent on 2026-12-11, at the end of build spec step S10._
 
-`make check` is green: fmt, clippy `-D warnings`, unit and integration tests against ArangoDB in
-a local Kind cluster, UI typecheck and unit tests, the Playwright end-to-end suite, and the
-cluster check (image builds, deploy, smoke: health, storage round trip, an end-to-end *Test now*
-through scheduler → orchestrator → build Job → test Jobs, an agent task in its own container,
-and speech transcribed by Whisper in the cluster), and the storage service's S3 path against
-SeaweedFS in the cluster.
+This file says what is built and what shows it. The governing documents are the build spec
+(`docs/Kodehub Build Spec - Tiers, Ontology, Releases and UI.md`), its audit and plan
+(`docs/11-build-spec-audit-and-plan.md`), and the decisions (`docs/decisions.md`, newest
+first, D-076 onwards for the build spec). The v0.1 pilot underneath is described further
+down, as it was written then.
 
-The plan and acceptance criteria are in `docs/09-v0.1-audit-and-plan.md`; every decision is in
-`docs/decisions.md` (D-041 … D-054 for v0.1).
+## What `make check` is
+
+Format, clippy with `-D warnings`, the retired-terms, packaging, layer, no-model and MCP-drift
+checks, unit tests, the integration tests against ArangoDB in the local Kind cluster (each in
+its own database), the server's integration suite twice more (through the gateway, and through
+a forwarding gateway), the web application's typecheck and unit tests, the Playwright suite
+against a real server with its own database, and the cluster check (images built, the core
+deployed, the smoke test: health, a storage round trip, *Test now* through scheduler,
+orchestrator, worker, build Job and test Jobs, an agent task in its own container, speech
+transcribed in the cluster; then the storage service against SeaweedFS). It begins and ends by
+listing the live hub's users and projects and fails if they differ.
+
+**Last run, 2026-12-11, at the end of step S10 (after its second round of fixes): green**
+("make check: all green", exit 0). In that run: the log's 141 Rust result lines add up to 496
+tests passed, none failed and none ignored; 40 web unit tests in 9 files; 34 Playwright tests;
+the MCP drift check found 48 tools identical on both endpoints; the cluster smoke test and the
+SeaweedFS check passed, and the smoke test removed its user and project; the live hub had the
+same 30 users and 33 projects before and after, and its ArangoDB held only `_system` and
+`kodehub` at both ends, so no test database was left. Two earlier runs the same day were not
+green: one failed on a timing test, which was then changed (D-131, item 7), and one failed at
+`live-after` because a test added in this step never dropped its database
+(`lt_o4conflict_*`); that test now drops it, the ten stale test databases were dropped, and
+the check now fails on any test database, old or new (D-130).
+
+## Build spec steps
+
+| Step | Built | Evidence (tests) | Not done, and where that is written |
+| --- | --- | --- | --- |
+| S1 Releases (Part B) | yes | `kodehub-core/src/semver.rs`, `kodehub-store/tests/b1_releases.rs`, `kodehub-server/tests/b1_releases_api.rs`, `kodehub-core/tests/terms_check.rs`, `app/e2e/releases.spec.ts` | Wording of hard rule 1 in `CLAUDE.md` left to the owner (D-081) |
+| S2 Stored, enforced ontology (A10) | yes | `kodehub-core/src/ontology.rs`, `kodehub-store/tests/a10_ontology.rs`, `kodehub-server/tests/a10_ontology_api.rs`, `app/e2e/ontology.spec.ts` | A10.2 property names kept as `spec_name` where the stored name differs (D-083); ArangoDB alone does not refuse every disallowed pair (D-084) |
+| S3 UI review (Part C) | yes | `app/e2e/s3_ui.spec.ts` (17 tests, one per C item), `kodehub-server/tests/s12_ui_review.rs` | D-087 |
+| S4 Documentation (A11, C6) | yes | `kodehub-store/tests/a11_documentation.rs`, `kodehub-server/tests/a11_documentation_api.rs`, `app/e2e/docs.spec.ts` | D-089, D-090 |
+| S5 Packaging, naming, the gateway (A7) | yes | `kodehub-server/tests/s5_gateway.rs`, `s5_object_store.rs`, `kodehub-store/tests/s5_objects.rs`, `kodehub-core/tests/packaging_check.rs`, `app/e2e/object-store.spec.ts`, `make test-gateway` | D-091 to D-095 |
+| S6 The customer-side CLI (A4, A4.1, A4.5, A3.3) | yes | `kodehub-server/tests/s6_workflow.rs`, `s6_cli.rs`, `scripts/check-mcp-drift.sh` | No screen for agent sessions and locks; the TokenReview binding is tested against a stand-in, not the cluster (D-104) |
+| S7 Worker, backup and restore, platforms | yes | `kodehub-server/tests/s7_worker.rs`, `s7_hub_api.rs`, `kodehub-store/tests/s7_backup.rs`, `s7_guardrails.rs`, `app/e2e/s7_ops.spec.ts` | Kind runs Linux containers only; Windows needs a Windows node, macOS results come from outside (D-105 to D-115) |
+| S8 Git sync both ways (A4.2 to A4.4) | yes | `kodehub-server/tests/s8_git_sync.rs`, `s9_git.rs`, `app/e2e/git_sync.spec.ts` | Tested against local bare repositories, not GitHub itself (D-120) |
+| S9 Hosted service layer (A5, A6) | yes | `kodehub-server/tests/s9_forward.rs`, `s9_orchestration_agent.rs`, `s9_delivery.rs`, `kodehub-hosted-ops/tests/s9_modules.rs`, `kodehub-hosted-agent/tests/s9_hosted_agent.rs`, `app/e2e/s9_hosted.spec.ts`, `make test-forward` | Outage reservoir, pricing, licensing limits, marketplace, Kodehub's own backup of a hosted core (D-128) |
+| S10 System test | yes | `kodehub-server/tests/s10_system.rs`, `app/e2e/s10_system.spec.ts`, `make fresh-up`, `make live-before` / `live-after` | The live cluster was not deleted to prove `make up`; a second cluster was used (D-130) |
+| S11 Completeness review, S12 acceptance by use | not yet | | The steps after this one |
+
+## Step S10: the system test
+
+No feature was added. What was done, and what it showed:
+
+- **`make up` from nothing.** `make fresh-up` creates a second Kind cluster (`kodehub-fresh`,
+  host ports 27878, 28529 and 29000), runs the unchanged `make up` against it and deletes it
+  again. Run on 2026-12-11: green in 341 seconds (images, deploy,
+  smoke test, SeaweedFS check), and the new hub had no account and only its built-in project,
+  without an owner. Two earlier attempts failed: the first on the new script's own
+  handling of the second cluster's port (the web application's allowed origin), the second on
+  a real fault, the smoke test not being able to remove its own account from a hub nobody
+  else had signed up to (D-131). The cluster in use (`kodehub`) was not
+  deleted, because it holds the owner's account and projects (D-130).
+- **One test of the whole workflow at the API** (`kodehub-server/tests/s10_system.rs`,
+  `the_whole_workflow_from_sign_up_to_git_and_back`): a hub behind its gateway on its own
+  database, recorded mode, no model credential, the real `kodehub` and `kodehub-worker`
+  programs and a local bare Git repository. In order, each step asserted: sign-up and a
+  personal access token (anonymous and direct-to-orchestrator calls refused); a project with
+  its document and no agent started; a context, container, component, requirement, code and
+  unit test made by hand, release `0.1.0` with its root hash; a work item with a target and
+  acceptance tests (refused without a target; a session not wrapped by the CLI may not claim
+  it); `kodehub agent start -- <a shell script>` with three heartbeats seen at the hub; the
+  script lists the tools on the CLI's local MCP endpoint, calls `intro`, `next_work`, `claim`,
+  `declare_intent`, `lock`, checks the component out as files with a manifest, edits one file,
+  adds a test and calls `submit_change`; the hub reviews (recorded reviewer), runs the tests
+  and accepts, and the root hash changes; a worker (`kodehub-worker serve --once`) runs the
+  release's tests and reports them with its platform; the documentation agent rewrites the
+  three documents the change made stale; the release reports complete, an agent's token may
+  not deploy it, a person deploys it through `dev`, `test` (frozen here, `0.1.1` opens), `qa`,
+  `preprod` and, after approval, `prod`; a proposal on the frozen release is refused; a hotfix
+  opens as `0.1.2`; `kodehub sync push` makes exactly one commit tagged `0.1.0` in the fixed
+  layout and a second push makes none; a commit made in a clone comes back through
+  `kodehub sync pull` as one work item labelled `0.1.0` with no code changed; `kodehub backup`
+  is refused to an agent and, by the admin, restores into an empty second hub where the same
+  person signs in and the counts and root hashes match; and the audit log holds an entry, with
+  the right actor, for each of these steps and no credential.
+  Not in that test: the work item that came back from Git is not carried on to acceptance
+  (that is `s8_git_sync.rs`), and GitHub itself is not involved.
+- **One journey in the browser** (`app/e2e/s10_system.spec.ts`): a new person signs up in the
+  form, creates a project (nothing starts), reads the project page, adds a container, a
+  component and a requirement from the Design graph's menu, sees code arrive, reads the
+  document the documentation agent wrote, rewrites it, sees it marked stale after the code
+  changes, opens every node of the Configuration graph and finds a help icon on each, verifies
+  and deploys the release to `dev` and `test` (frozen), opens a hotfix, opens an agent type,
+  plans the test schedule, sees that backups are the admin's, signs out, is refused with a
+  wrong password and signs in again to find everything as it was. Code is not typed in the
+  app, so the two code changes in that test are proposals made through the API with the
+  person's own session.
+- **The live hub is left alone.** `make check` lists the users and projects of the live
+  database before and after (`scripts/check-live-hub.sh`) and fails on any difference or
+  any `kodehub_e2e_*` or `lt_*` database, new or old (`make sweep-test-dbs` drops those left
+  by a failed run). Playwright's teardown takes the database
+  address from the same file as its configuration (`app/e2e/arango.ts`) and checks that its
+  database is gone.
+- **Defects found and fixed** (D-131): a deployment from nothing could not finish its smoke
+  test, and would have left the smoke test's account as the new hub's admin; an acceptance
+  could fail with a write-write conflict while another writer was busy; the audit log had no
+  entry for an acceptance or a document made by the hub itself; the Configuration graph could
+  show an old root hash; Playwright's teardown looked for the database on the wrong port; the
+  cluster script could address only one cluster.
+
+### Which Playwright file drives which screen or flow
+
+| Screen or flow (step that added it) | Playwright file and test |
+| --- | --- |
+| Sign-up form, sign-out, sign-in, wrong password | `s10_system.spec.ts`; field attributes in `s3_ui.spec.ts` C1.1 |
+| Creating a project in the app; nothing starts; Start build (S3) | `s3_ui.spec.ts` C1.7, `s10_system.spec.ts`, `v01.spec.ts` |
+| Project page: document first, releases newest first, children on demand, speed (S4) | `docs.spec.ts` "the project page is the front page", `s10_system.spec.ts` |
+| Documentation buttons, overlay, editing, preview, sanitising, proposals over a person's text, stale markers, the documentation agent (S4) | `docs.spec.ts` "every documentable node has a documentation button", `s10_system.spec.ts` |
+| Design graph: context menu (child, code, test, requirement, use case, edge, new context), control-click (S3) | `s3_ui.spec.ts` C3.1, `s10_system.spec.ts` |
+| Design graph: node overlays beside the node, off-screen nodes, requirements pill, "path of" pill, find, layout, time slider, status bar, terminal (S3) | `s3_ui.spec.ts` C2.5 (two tests), C3.2, C3.3, C3.4 C3.5 |
+| Use cases as nodes on the Design graph; tabs Design, Requirements, Work, Configuration (S3) | `s3_ui.spec.ts` C2.4, C2.6 |
+| Configuration graph as a property graph around the project node (S3) | `s3_ui.spec.ts` C2.1 C2.2 |
+| Help icon on every setting and every Configuration node (S3) | `s3_ui.spec.ts` C1.5, `s10_system.spec.ts` |
+| Row editors: agent caps, test cadence (S3) | `s3_ui.spec.ts` C1.6 |
+| Settings wording: engagement selector gone, Recorded backend, rework label (S3) | `s3_ui.spec.ts` C1.2, C1.3, C1.4 |
+| Releases: nodes on the Configuration graph, new release with label and saved defaults, order, root hash, verify, freeze, hotfix (S1, S3) | `releases.spec.ts`, `s3_ui.spec.ts` C2.3, `s10_system.spec.ts`, `demo.spec.ts` |
+| Environments: deploy, promote, gate report, frozen on first promotion (S1) | `s10_system.spec.ts`, `demo.spec.ts` |
+| Agent types and their start-up prompt (S3, S4 for `documentation`) | `s3_ui.spec.ts` C2.1 C2.2 and C2.5, `s10_system.spec.ts`, `v01.spec.ts` |
+| Test schedule node and schedule nodes (S3) | `s3_ui.spec.ts` C1.6, `s10_system.spec.ts` |
+| Ontology view (S2) | `ontology.spec.ts` |
+| Object store node; the gateway as the only way in (S5) | `object-store.spec.ts` (three tests) |
+| Backups node: destination, back up now, admin only (S7) | `s7_ops.spec.ts` H-30, `s10_system.spec.ts` |
+| Workers, platforms, the required worker (S7) | `s7_ops.spec.ts` O-7 O-8 |
+| Guardrail settings (S7) | `s7_ops.spec.ts` H-23 H-13 |
+| Rollback from a work card; the stop on the time slider (S7) | `s7_ops.spec.ts` H-19 H-20 |
+| Git sync node: granularity, timer warning, what was pushed and pulled (S8) | `git_sync.spec.ts` (two tests) |
+| Pause all work; release download (S9) | `s9_hosted.spec.ts` |
+| The v0.05 demo end to end; requirement edit to accepted proposal; terminal | `demo.spec.ts` |
+| Agent sessions and locks of CLI-wrapped agents (S6) | No screen exists (D-104); covered at the API by `s6_workflow.rs`, `s6_cli.rs`, `s10_system.rs` |
+
+## The steps in more detail
 
 **Build spec step S1 (Part B, releases)** is built on top of the state described below: the
 project-level snapshot is a *release* (collection `releases`, edge `has_release`, routes
@@ -117,7 +246,8 @@ one small request and does not wait for the graph, not what a slow remote link w
 place: shared collections, project-version trees, proposals on work items, project versions as
 releases with deployments, requirement versions with tags, per-project agent types. The Kind
 database was wiped and re-created by the server (74 collections, one named graph `kodehub`).
-106 Rust tests, 15 UI unit tests and both Playwright specs pass.
+(Written at the time; the counts then were 106 Rust tests, 15 UI unit tests and two Playwright
+files.)
 
 ### Manual pass on the deployed cluster (2026-11-25)
 
@@ -144,6 +274,8 @@ app makes), every step checked:
 
 Git export in the cluster was not exercised by hand (it needs a repository reachable from the
 cluster); `s9_git` covers import, export round trip and restore.
+
+### The v0.1 pilot's own steps (plan `docs/09-v0.1-audit-and-plan.md`; not the build spec steps above)
 
 | Step | Status | Evidence |
 | --- | --- | --- |
@@ -172,3 +304,9 @@ cluster); `s9_git` covers import, export round trip and restore.
 - Hash-only referencing inside code bodies, multi-cluster deployment and IDE-grade editing remain
   out of scope.
 - `docker-compose.yml` is obsolete (everything runs in Kind) but still in the tree.
+- `make up` from nothing is shown in a second cluster (`make fresh-up`), not by deleting the
+  cluster in use (D-130). `make fresh-up` is not part of `make check`.
+- There is no screen for the sessions and locks of CLI-wrapped agents (D-104).
+- Git sync is tested against local bare repositories, not GitHub itself (D-120).
+- A test run that is killed leaves its own `lt_*` database in the cluster's ArangoDB;
+  `make live-after` names it, and it has to be dropped by hand.

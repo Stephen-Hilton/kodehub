@@ -104,6 +104,9 @@ pub fn new_symbol_key(language: Language, display_name: &str) -> String {
     }
 }
 
+/// How many times an acceptance is made before a write-write conflict is reported.
+pub const ACCEPT_ATTEMPTS: usize = 6;
+
 /// Collections written when a proposal is accepted.
 const ACCEPT_WRITE: &[&str] = &[
     "code",
@@ -1002,7 +1005,36 @@ impl Store {
         self.accept_inner(work_item, by, false, true).await
     }
 
+    /// Acceptance is one transaction. When another writer (a person editing the design, the
+    /// queue, a second hub) touched a document it writes, ArangoDB refuses the transaction
+    /// with a write-write conflict and nothing of it is kept; it is then made again from the
+    /// start, on what is in the database now. Every check runs again each time.
     async fn accept_inner(
+        &self,
+        work_item: &str,
+        by: &str,
+        dry_run: bool,
+        bypass_gates: bool,
+    ) -> Result<AcceptChecks> {
+        let mut wait = 10u64;
+        for _ in 0..ACCEPT_ATTEMPTS - 1 {
+            match self.accept_once(work_item, by, dry_run, bypass_gates).await {
+                Err(e) if crate::queue::is_conflict(&e) => {
+                    self.accept_conflicts
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        "work item {work_item}: acceptance met another writer, again: {e}"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    wait = (wait * 2).min(200);
+                }
+                other => return other,
+            }
+        }
+        self.accept_once(work_item, by, dry_run, bypass_gates).await
+    }
+
+    async fn accept_once(
         &self,
         work_item: &str,
         by: &str,

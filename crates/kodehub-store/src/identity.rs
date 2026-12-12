@@ -338,19 +338,28 @@ impl Store {
     /// Delete a person's account and everything that only exists for it: their sessions and
     /// tokens, their agent users, their credentials and settings, their shares and
     /// memberships. Refused while they own a project (delete or hand over the project first)
-    /// and for the system admin. The audit trail keeps what they did.
+    /// and for the system admin while anyone else has an account: a hub with people always
+    /// has its admin. The only account of a hub may go, which leaves the hub as it was before
+    /// its first account: the projects the hub made itself and that account inherited by
+    /// being first (the built-in first project, `created_by` exactly `system`) are without an
+    /// owner again, and the next person to sign up is the admin and inherits them. Every
+    /// other project it owns still refuses the deletion, whoever made it and also when
+    /// nothing says who did (projects written before `created_by` was stamped). The audit
+    /// trail keeps what they did.
     pub async fn delete_user(&self, key: &str) -> Result<()> {
         let u = self.get_user(key).await?;
-        if u["is_admin"] == true {
+        let last = u["is_admin"] == true && self.user_count().await? == 1;
+        if u["is_admin"] == true && !last {
             return Err(StoreError::Conflict(
-                "the system admin's account cannot be deleted".into(),
+                "the system admin's account cannot be deleted while other people have accounts"
+                    .into(),
             ));
         }
         let id = format!("{USERS}/{key}");
         let owned = self
             .g_aql(
-                "FOR p IN @@p FILTER p.owner == @o RETURN p.name",
-                json!({"@p": PROJECTS, "o": id}),
+                "FOR p IN @@p FILTER p.owner == @o FILTER !(@last && p.created_by == @system) RETURN p.name",
+                json!({"@p": PROJECTS, "o": id, "last": last, "system": crate::arango::SYSTEM_ACTOR}),
             )
             .await?;
         if !owned.is_empty() {
@@ -358,6 +367,13 @@ impl Store {
                 "this account still owns {} project(s): delete them or hand them over first",
                 owned.len()
             )));
+        }
+        if last {
+            self.g_aql(
+                "FOR p IN @@p FILTER p.owner == @o AND p.created_by == @system UPDATE p WITH {owner: null} IN @@p OPTIONS {keepNull: false}",
+                json!({"@p": PROJECTS, "o": id, "system": crate::arango::SYSTEM_ACTOR}),
+            )
+            .await?;
         }
         // the agent users that act for this person, with their tokens and shares
         let agents = self

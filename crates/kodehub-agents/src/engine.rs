@@ -1603,6 +1603,20 @@ impl Engine {
             .accept_proposal(cs_key, "orchestrator", false)
             .await?;
         let cs = self.store.get_proposal(cs_key).await?;
+        // the hub accepted this itself (no API call was made): say so in the audit trail
+        if let Err(e) = self
+            .store
+            .audit_hub(
+                "internal/orchestrator",
+                cs["project"].as_str(),
+                "proposal.accepted",
+                json!({"work_item": cs_key, "release": cs["accepted_into"],
+                       "versions": cs["accepted_versions"], "submitted_by": cs["submitted_by"]}),
+            )
+            .await
+        {
+            tracing::warn!("audit of the acceptance of {cs_key} failed: {e}");
+        }
         (self.emit)(
             "proposal.updated",
             json!({"key": cs_key, "state": "merged"}),

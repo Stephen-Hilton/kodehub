@@ -87,6 +87,32 @@ impl Store {
         self.insert_member(AUDIT, &doc, None).await.map(|_| ())
     }
 
+    /// An action the hub took itself, through one of its own agents: its orchestrator
+    /// accepting a change into a release, its documentation agent writing a document. These
+    /// are not API calls, so the API layer has not logged them; without this entry the audit
+    /// trail would not say when a release changed or who wrote a document. `actor` is the
+    /// agent's id (`internal/orchestrator`, `agents/<project>.documentation`).
+    pub async fn audit_hub(
+        &self,
+        actor: &str,
+        project: Option<&str>,
+        action: &str,
+        detail: Value,
+    ) -> Result<()> {
+        let doc = json!({
+            "at": now_iso(),
+            "actor": actor,
+            "actor_class": "containerized_agent",
+            "on_behalf_of": null,
+            "token": null,
+            "project": project,
+            "action": action,
+            "status": 200,
+            "detail": scrub(&detail),
+        });
+        self.insert_member(AUDIT, &doc, None).await.map(|_| ())
+    }
+
     pub async fn list_audit(&self, f: &AuditFilter) -> Result<Vec<Value>> {
         self.g_aql(
             "FOR a IN @@a

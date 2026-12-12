@@ -37,6 +37,7 @@ impl Store {
         Store {
             db: self.db.scoped(project),
             write_lock: self.write_lock.clone(),
+            accept_conflicts: self.accept_conflicts.clone(),
             trees: self.trees.clone(),
             objects: self.objects.clone(),
             decisions: self.decisions.clone(),

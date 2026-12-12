@@ -4,6 +4,141 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-132 A submission does not rewrite the manifest; the checkout after acceptance does
+- **Context:** After `submit_change` the checkout's manifest (`.kodehub/manifest.json`) is as
+  it was: a file added with `kodehub new-file` is still under `new`, and an edited file still
+  carries the hash it was checked out with. The reviewer of step S10 asked for the manifest
+  to be updated after a submit (new entries moved to `files` with their node ids, hashes
+  refreshed) or for proof that a second submit from the same directory works as it is.
+- **Decision:** The manifest is not changed by a submit, because nothing it could record is
+  true yet. A new node exists only once its proposal is accepted (`propose_version`): before
+  that there is no node id to write, and the hub answers "not in the current release" for
+  one. An edited file still differs from the release until acceptance, and its checked-out
+  hash is what keeps a later checkout from overwriting it. A second submit therefore sends
+  the same files again, and the hub keeps one proposal per node and per new name, so nothing
+  is doubled. Two real defects sat behind this and are fixed in `write_checkout`
+  (`kodehub-cli/src/files.rs`):
+  1. After acceptance the next checkout sent the new node, and the CLI wrote a second copy
+     of the file at the hub's path while the agent's own file stayed "new" (or, at the same
+     path, overwrote an edit made since). Now the file that is here becomes that node's file
+     where it is: matched by path, else by being the same item (language and name); it leaves
+     `new`; an edit made since is kept and is a change to the node.
+  2. A file whose edit was accepted kept its old hash, so every later submit sent it again.
+     Now a file the hub reports as identical to what is here takes that hash.
+- **Consequence:** Tests: `a_second_submit_from_the_same_directory_doubles_nothing_and_the_new_file_gets_its_node`
+  (`kodehub-server/tests/s6_cli.rs`, the real CLI against a real hub: partial submit, second
+  submit, one proposal per node and one candidate version, acceptance, then a checkout and a
+  submit that sends nothing), and the unit tests
+  `a_new_file_becomes_its_nodes_file_at_the_checkout_after_it_was_accepted` and
+  `an_edit_the_hub_now_holds_is_not_submitted_again`. `s10_system.rs` now also asserts the
+  one `new` entry after its submit. Not covered by a test of its own: a second submit after a
+  review sent the work back (the item must be claimed again first; from the manifest's side
+  it is the same as the second submit that is tested).
+
+---
+
+## D-131 Defects found by the system test (step S10) and how each was fixed
+- **Context:** Step S10 adds no feature. It runs the whole thing from nothing and writes down
+  what broke. Six things did.
+- **Decision:**
+  1. **A deployment from nothing could not finish its own smoke test.** On a hub nobody has
+     signed up to, the smoke test's account is the first one, so it is the system admin and
+     inherits the hub's built-in first project; it could not delete itself afterwards, and it
+     would have stayed the admin of the owner's new hub. Now the *only* account of a hub can
+     be deleted: the projects the hub made itself and that account inherited by being first
+     (`created_by` exactly `system`, the built-in first project) are without an owner again,
+     and the next person to sign up is the admin and inherits them. The admin of a hub with
+     other people still cannot be deleted, and nobody can while they own any other project
+     (`Store::delete_user`; test `the_only_account_of_a_hub_can_leave_it_as_new`).
+     *Corrected in review:* the first version released every project not `created_by` the
+     account, which included every project with no `created_by` at all (26 of the 33 in the
+     live hub, written before the field was stamped), so a hub's only account could delete
+     itself and leave real work without an owner. The test now covers a project with no
+     `created_by` and one made by somebody else; both refuse the deletion.
+  2. **Acceptance failed with a database error when another writer touched the same
+     documents** (`409/1200 write-write conflict`, shown as a 500). It is one transaction, so
+     nothing was half-written, but the caller got an error for a proposal that was ready. An
+     acceptance refused for that reason is made again from the start, up to six times, with
+     every check run again (`Store::accept_inner`). Found by the Playwright journey, where the
+     documentation agent was writing while a person accepted.
+     `Store::accept_conflicts` counts the acceptances made again; the test
+     `acceptance_that_meets_another_writer_is_made_again_and_lands_once`
+     (`kodehub-store/tests/o4_work_item_proposals.rs`) holds a document the acceptance writes
+     in a second transaction and shows both ends: held throughout, the conflict surfaces after
+     the sixth attempt with nothing written; let go, the acceptance lands exactly once and the
+     release verifies.
+  3. **The audit log had no entry for what the hub does on its own.** The middleware logs
+     every API call, but an acceptance by the hub's engine and a document written by the
+     documentation agent are not API calls. `Store::audit_hub` writes them: action
+     `proposal.accepted` by `internal/orchestrator` and `document.written` by
+     `agents/<project>.documentation`, with `actor_class` `containerized_agent`.
+  4. **The Configuration graph showed an old root hash.** The list of releases was reloaded
+     on release and deployment events only; an accepted proposal or a written document also
+     moves the open release's hash. The app now reloads the list on those events too
+     (`app/src/lib/useKodehub.ts`).
+  5. **Playwright's teardown looked for ArangoDB on the wrong port** when
+     `KODEHUB_ARANGO_URL` was unset (8528 instead of the cluster's 18529), so its database
+     stayed. `app/e2e/arango.ts` is now the one place the address comes from, for the
+     configuration and the teardown; the teardown lists the databases afterwards and fails if
+     its own is still there, and refuses to drop a database not named `kodehub_e2e_*`.
+  6. **`scripts/k8s.sh` could only ever address one cluster** (name and host ports written
+     out in many places), so a second deployment could not be tried without touching the
+     first. Cluster name and ports are now variables with the old values as defaults
+     (`KODEHUB_KIND_CLUSTER`, `KODEHUB_HUB_PORT`, `KODEHUB_ARANGO_HOST_PORT`,
+     `KODEHUB_STORAGE_HOST_PORT`).
+  7. **One existing test's bound was changed**, and this is the only one:
+     `runaway_functions_are_killed_after_ten_seconds` (`kodehub-runner/tests/m2_render_build_run.rs`)
+     required the whole call, build included, to take between 9.5 and 15 seconds. On this
+     machine, with the other tests of the file building at the same moment, the build alone
+     took 5.4 seconds and the run was stopped at 10.003 seconds, so the test failed at 15.4
+     seconds, four times out of four (and passed alone, in 10.6). The limit under test is on
+     the run. The test now requires the run itself to take 9.5 to 12 seconds (tighter than
+     before) and the call without its build to take 9.5 to 15; the time of the build is no
+     longer bounded by this test, and its message prints both times. No code of the runner
+     was changed.
+- **Consequence:** No other test was changed, and none was removed or skipped. One rule
+  changed on purpose (1): "the system admin's
+  account cannot be deleted" is now "… while other people have accounts". What a submission
+  does to the checkout's manifest was first noted here and left; it is decided and fixed in
+  D-132.
+
+---
+
+## D-130 "`make up` from a deleted cluster" is proven in a second cluster; the live hub is never a test's
+- **Context:** S10 criterion 1 says `make up` from a deleted cluster, then `make check`,
+  both green. The Kind cluster `kodehub` on this machine holds the owner's account and
+  projects, and the final acceptance step is a project the owner will keep working in.
+  Deleting that cluster to prove a point would delete them. Criterion 4 says tests leave the
+  live hub's database without new users or projects.
+- **Decision:**
+  - `make fresh-up` (`scripts/fresh-up.sh`) deletes and creates a *second* Kind cluster,
+    `kodehub-fresh`, on its own host ports (27878, 28529, 29000), runs the unchanged
+    `make up` against it (images, deploy, smoke test, SeaweedFS check), asserts that the new
+    hub has no account and only its built-in project without an owner, and deletes that
+    cluster again. It never names the cluster `kodehub` or `arango-platform`.
+  - `make check` runs on the live cluster as before, and now starts with `make live-before`
+    and ends with `make live-after` (`scripts/check-live-hub.sh`): the users and projects of
+    database `kodehub` are listed before and after, and the run fails if one was added or
+    removed, or if any test database (`kodehub_e2e_*`, `lt_*`) is there at the end, whether
+    this run made it or an earlier one did. `make live-before` also stops at once when one is
+    already there, so a stale database costs seconds and not a whole run. `make
+    sweep-test-dbs` (`scripts/check-live-hub.sh sweep`) drops databases with those two
+    prefixes and nothing else; it is run by hand, never by `make check`, so the gate itself
+    still only reads the live ArangoDB.
+  - `make fresh-up` is not part of `make check`: it takes about six minutes and a second
+    cluster's worth of memory. Run it when the deployment scripts or manifests change.
+- **Consequence:** The literal sentence "delete the cluster, then `make check`" was not
+  carried out on the live cluster, on purpose. What is shown instead: a cluster that did not
+  exist comes up green with `make up`, and `make check` is green on the live cluster without
+  changing who or what is in it. `make check` still redeploys the live hub's workloads (it
+  always did); it does not drop its database. A test run that is killed can still leave its
+  own `lt_*` database behind, and so does a test that fails before its last line;
+  `make live-after` then fails and names it, and so does the next `make live-before`, until
+  `make sweep-test-dbs` is run. (Round 2 of S10: one new test never dropped its database, and
+  ten such databases had gathered because only new ones were reported; both are fixed.)
+
+---
+
 ## D-129 ArangoDB is told its memory limit; a heartbeat reads the clock once
 - **Context:** Two faults showed while the suite ran a third time (through a forwarding
   gateway). (1) The cluster's ArangoDB has a 2 Gi container limit, but it sized its caches

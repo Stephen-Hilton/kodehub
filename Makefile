@@ -12,11 +12,12 @@ export KODEHUB_DB ?= kodehub
 -include local.mk
 export KODEHUB_ENV_FILE ?=
 
-.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms packaging layers no-llm mcp-drift test test-unit test-integration test-gateway test-forward app-check ui-test live-test live-agent-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up
+.PHONY: help db db-down build dev ui-build desktop desktop-build seed check fmt lint terms packaging layers no-llm mcp-drift test test-unit test-integration test-gateway test-forward app-check ui-test live-test live-agent-test clean kind-up kind-down images deploy k8s-smoke seaweed-check k8s-check up fresh-up live-before live-after sweep-test-dbs
 
 help:
 	@echo "make up       the core in Kind (API, MCP and the web application through core-gateway on http://127.0.0.1:17878)"
 	@echo "make dev      ArangoDB in Kind + kodehub-server on the host (fast dev loop)"
+	@echo "make fresh-up  prove 'make up' from nothing in a second, throwaway Kind cluster (the hub in use is not touched)"
 	@echo "make kind-down  delete the Kind cluster"
 	@echo "make seed     import examples/auth-poc (server must be running)"
 	@echo "make desktop  Tauri desktop app (with make dev running)"
@@ -54,7 +55,24 @@ k8s-check: images deploy k8s-smoke seaweed-check
 
 # The core in Kind
 up: k8s-check
-	@echo "Kodehub: http://127.0.0.1:17878"
+	@echo "Kodehub: http://127.0.0.1:$${KODEHUB_HUB_PORT:-17878}"
+
+# `make up` from nothing, in a second throwaway Kind cluster on its own ports, so the hub in
+# use is never deleted (plan S10 criterion 1, D-130). Slow: every image is loaded again.
+fresh-up:
+	scripts/fresh-up.sh
+
+# The hub in use is left as it was by the checks: its users, projects and databases are listed
+# before and compared after (plan S10 criterion 4)
+live-before:
+	@scripts/check-live-hub.sh before
+
+live-after:
+	@scripts/check-live-hub.sh after
+
+# Drop the test databases (lt_*, kodehub_e2e_*) a failed or interrupted test run left behind.
+sweep-test-dbs:
+	@scripts/check-live-hub.sh sweep
 
 build:
 	cargo build --bins
@@ -128,7 +146,7 @@ no-llm:
 mcp-drift: build
 	scripts/check-mcp-drift.sh
 
-check: fmt lint terms packaging layers no-llm mcp-drift test app-check ui-test k8s-check
+check: live-before fmt lint terms packaging layers no-llm mcp-drift test app-check ui-test k8s-check live-after
 	@echo "make check: all green"
 
 # Live tests with real Claude Code agents (subscription token chosen by env var NAME).

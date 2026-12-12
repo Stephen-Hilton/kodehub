@@ -1277,6 +1277,7 @@ dependencies = [
  "kodehub-core",
  "kodehub-render",
  "kodehub-runner",
+ "kodehub-scheduler",
  "kodehub-storage",
  "kodehub-store",
  "kodehub-worker",

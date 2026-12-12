@@ -18,6 +18,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use common::*;
+use kodehub_core::model::ProposalState;
 use serde_json::{json, Value};
 
 fn kodehub_bin() -> PathBuf {
@@ -718,6 +719,206 @@ printf '#[test]\nfn check_pw_works() {{\n    assert!(check_password("pw", &hash_
         "{}",
         out(&o)
     );
+    t.stop().await;
+}
+
+/// D-131: a submission does not rewrite the manifest. A file added with `new-file` has no
+/// node until the proposal is accepted, so it stays "new", and a second submit from the same
+/// directory (more work after a partial one, or rework) sends it and the edited file again.
+/// The hub keeps one proposal per node and per new name, so nothing is doubled. Once the
+/// proposal is accepted the next checkout hands the node back and the file that is already
+/// here becomes its file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_submit_from_the_same_directory_doubles_nothing_and_the_new_file_gets_its_node() {
+    let t = server("s6twice").await;
+    let item = queue(&t, "components/password-hashing").await;
+    let project = t.store.project_id().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    configure(home.path(), &t.url, &t.pat, &project);
+    let agent = |item: &str, script: String| {
+        run(kodehub(home.path())
+            .env("SHELL", "/bin/sh")
+            .env("ITEM", item)
+            .args(["agent", "start", "--dir"])
+            .arg(work.path())
+            .arg("--")
+            .arg(script))
+    };
+    let read = |name: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(work.path().join(name)).unwrap()).unwrap()
+    };
+    let dir = "src/authentication/auth-service/password-hashing";
+    let mine = "tests/mine/check_pw_works.rs";
+    let candidates = |t: &TestServer, item: &str| {
+        let (store, item) = (t.store.clone(), item.to_string());
+        async move {
+            store
+                .aql(
+                    "FOR e IN @@has_version FILTER e.work_item == @w COLLECT n = e._from, s = e.state WITH COUNT INTO c SORT n RETURN [n, s, c]",
+                    json!({"w": item}),
+                )
+                .await
+                .unwrap()
+        }
+    };
+
+    // one session: an edit and a new test handed in as partial work, then the test is
+    // written further and everything is submitted again, from the same directory
+    let o = agent(
+        &item,
+        format!(
+            r#"K="$KODEHUB_BIN"
+"$K" tool claim "{{\"work_item\": \"$ITEM\"}}" > /dev/null || exit 1
+"$K" tool lock '{{"nodes": ["components/password-hashing"]}}' > /dev/null || exit 1
+"$K" --json checkout > checkout1.json || exit 1
+sed -i.bak 's/{{/{{\n    let _twice = 1;/' {dir}/check_password.rs && rm {dir}/check_password.rs.bak
+"$K" new-file {mine} --component password-hashing --tests-for code/check_password --verifies r2-hashed-storage || exit 1
+printf '#[test]\nfn check_pw_works() {{\n    assert!(check_password("pw", &hash_password("pw")));\n}}\n' > {mine}
+"$K" submit --work-item "$ITEM" --partial > submit1.json || exit 1
+cp .kodehub/manifest.json manifest1.json
+printf '#[test]\nfn check_pw_works() {{\n    assert!(check_password("pw", &hash_password("pw")));\n    assert!(!check_password("no", &hash_password("pw")));\n}}\n' > {mine}
+"$K" submit --work-item "$ITEM" > submit2.json || exit 1"#
+        ),
+    );
+    assert!(o.status.success(), "{}", out(&o));
+    let first = read("submit1.json");
+    assert_eq!(first["accepted"], true, "{first}");
+    assert_eq!(first["changed"].as_array().unwrap().len(), 2, "{first}");
+    assert_eq!(first["state"], "building");
+    let second = read("submit2.json");
+    assert_eq!(second["accepted"], true, "{second}");
+    assert_eq!(second["questions"], json!([]));
+    assert_eq!(second["state"], "reviewing");
+    // both files went again (neither is in the release yet), to the same two nodes
+    let mut again: Vec<Value> = second["changed"].as_array().unwrap().clone();
+    let mut once: Vec<Value> = first["changed"].as_array().unwrap().clone();
+    again.sort_by_key(|v| v.to_string());
+    once.sort_by_key(|v| v.to_string());
+    assert_eq!(again, once, "{second}");
+    assert!(once.contains(&json!(t.q("code/check_password"))), "{first}");
+    assert!(
+        once.contains(&json!(t.q("tests/check_pw_works"))),
+        "{first}"
+    );
+    // the manifest is as the first submit left it: the new file has no node yet
+    let manifest = kodehub_cli::files::Manifest::load(work.path());
+    assert_eq!(
+        serde_json::to_value(&manifest).unwrap(),
+        read("manifest1.json")
+    );
+    assert_eq!(manifest.files.len(), 4);
+    assert_eq!(manifest.new.keys().collect::<Vec<_>>(), vec![mine]);
+    assert!(
+        t.store
+            .get_node(&t.q("tests/check_pw_works"))
+            .await
+            .is_err(),
+        "a new node exists only once its proposal is accepted"
+    );
+    // one proposal per node, with what was submitted last; one candidate version of the
+    // edited node, not two
+    let p = t
+        .ok("GET", &format!("/api/work-items/{item}/proposal"), None)
+        .await;
+    let proposed = p["proposals"].as_object().unwrap();
+    assert_eq!(proposed.len(), 2, "{p}");
+    let test = proposed.values().find(|x| x["kind"] == "test").unwrap();
+    assert_eq!(test["new"], true);
+    assert_eq!(test["display_name"], "check_pw_works");
+    assert!(test["body"].as_str().unwrap().contains("\"no\""), "{test}");
+    let code = proposed.values().find(|x| x["kind"] != "test").unwrap();
+    assert_eq!(code["node"], json!(t.q("code/check_password")));
+    assert_eq!(
+        candidates(&t, &item).await,
+        vec![json!([t.q("code/check_password"), "candidate", 1])]
+    );
+
+    // the hub's part, by hand: tests pass, a review by somebody else, acceptance
+    let s = &t.store;
+    for to in [ProposalState::Testing, ProposalState::Ready] {
+        s.transition(&item, to, "orchestrator", "").await.unwrap();
+    }
+    let (g, touched) = s.overlay_graph(&item).await.unwrap();
+    let affected = s.affected_tests(&item, &g, &touched).await.unwrap();
+    assert!(
+        affected.iter().any(|a| a.ends_with("check_pw_works")),
+        "{affected:?}"
+    );
+    for a in affected {
+        let sym = g.symbol(&a).unwrap();
+        s.record_test_log(
+            json!({"test": a, "test_version": sym.version, "closure_hash": g.closure_hash(&a).unwrap(),
+                   "status": "pass", "formal": true, "output": "ok"}),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    s.submit_review(&item, &[], "lgtm", "reviewer", "engine_reviewer")
+        .await
+        .unwrap();
+    s.accept_proposal(&item, "test", false).await.unwrap();
+    let node = s.get_node(&t.q("tests/check_pw_works")).await.unwrap();
+    assert_eq!(node["display_name"], "check_pw_works");
+
+    // the first session's leases end, as time would end them
+    for (coll, filter) in [
+        ("agent_sessions", "true"),
+        ("locks", "true"),
+        ("work_items", "d.state == 'claimed'"),
+    ] {
+        s.db.aql_raw(
+            &format!("FOR d IN {coll} FILTER {filter} UPDATE d WITH {{lease_expires: '2000-01-01T00:00:00.000Z'}} IN {coll}"),
+            json!({}),
+        )
+        .await
+        .unwrap();
+    }
+
+    // more work in the same directory: the checkout hands the new node back, the file that
+    // is here is its file, and a submit with no edits writes nothing
+    let next = queue(&t, "components/password-hashing").await;
+    let o = agent(
+        &next,
+        r#"K="$KODEHUB_BIN"
+"$K" tool claim "{\"work_item\": \"$ITEM\"}" > /dev/null || exit 1
+"$K" tool lock '{"nodes": ["components/password-hashing"]}' > /dev/null || exit 1
+"$K" --json checkout > checkout2.json || exit 1
+"$K" submit --work-item "$ITEM" --partial > submit3.json || exit 1
+find . -name '*.rs' | sort > files.txt"#
+            .into(),
+    );
+    assert!(o.status.success(), "{}", out(&o));
+    let checkout = read("checkout2.json");
+    let sent: Vec<&str> = checkout["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["node"].as_str())
+        .collect();
+    assert_eq!(sent, vec![t.q("tests/check_pw_works")], "{checkout}");
+    assert_eq!(checkout["unchanged"].as_array().unwrap().len(), 4);
+    let manifest = kodehub_cli::files::Manifest::load(work.path());
+    assert!(manifest.new.is_empty(), "{manifest:?}");
+    assert_eq!(manifest.files.len(), 5);
+    assert_eq!(manifest.files[mine].node, t.q("tests/check_pw_works"));
+    let files = std::fs::read_to_string(work.path().join("files.txt")).unwrap();
+    assert_eq!(
+        files.lines().count(),
+        5,
+        "no second copy of the test: {files}"
+    );
+    assert!(files.contains(mine));
+    let third = read("submit3.json");
+    assert_eq!(third["accepted"], true, "{third}");
+    assert_eq!(third["changed"], json!([]));
+    assert_eq!(
+        third["unchanged"],
+        json!([]),
+        "no file needed sending: the accepted edit is not an edit any more"
+    );
+    assert!(t.store.work_item(&next).await.unwrap()["proposal"].is_null());
     t.stop().await;
 }
 

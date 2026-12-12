@@ -780,6 +780,27 @@ impl AgentDispatcher {
             match self.engine.document_node(w).await {
                 Ok(result) => {
                     let log = result.get("change_log").cloned().unwrap_or(Value::Null);
+                    // the hub's own documentation agent wrote this (no API call was made)
+                    if result["skipped"] != true {
+                        if let Err(e) = self
+                            .store
+                            .audit_hub(
+                                &format!(
+                                    "agents/{}",
+                                    kodehub_store::arango::qualify(
+                                        &project,
+                                        kodehub_store::docs::DOC_AGENT
+                                    )
+                                ),
+                                Some(&project),
+                                "document.written",
+                                json!({"work_item": key, "node": target}),
+                            )
+                            .await
+                        {
+                            tracing::warn!("audit of the document of {target} failed: {e}");
+                        }
+                    }
                     self.store
                         .complete_work_item(&key, &self.owner, log, result)
                         .await?;

@@ -57,7 +57,11 @@ crates/
   kodehub-worker     deterministic containers: build, test, git import/export, transcribe, agent;
                      and `kodehub-worker serve`, the worker service that takes build and test
                      work through the API (no database or storage credential)
-  kodehub-cli        `kodehub` CLI and `kodehub mcp` (stdio MCP over the same API)
+  kodehub-cli        `kodehub` CLI: configuration, wrapped agents with a heartbeat and a local MCP
+                     endpoint, files in and out, Git sync, backup and restore; `kodehub mcp`
+                     (stdio MCP over the same API)
+  kodehub-hosted-agent  the one program that calls a model: an agent role as a client of the API
+  kodehub-hosted-ops    switches what Kodehub runs for a hosted customer; budget, usage
 app/                 React + TypeScript + Cytoscape UI, Tauri v2 desktop shell
 deploy/              Kind cluster, Kubernetes manifests by layer (core, hosted), images;
                      deploy/README.md lists every container
@@ -66,7 +70,8 @@ examples/auth-poc    seed project (doc 08)
 
 ## Prerequisites
 
-- Docker (ArangoDB 3.12 via `docker compose`)
+- Docker, `kind` and `kubectl` (everything, ArangoDB 3.12 included, runs in a Kind cluster
+  named `kodehub`; `docker-compose.yml` is from v0.05 and is not used)
 - Rust stable, Python ≥ 3.11 with `uv` (or `venv` + pip), Node ≥ 20 (UI build only)
 - The `claude` CLI for agents (Claude Code backend). No API key is needed.
 
@@ -146,8 +151,32 @@ make check      # fmt, clippy, unit + integration tests (ArangoDB in Kind), UI t
                 # Playwright, and the cluster check (images, deploy, end-to-end smoke)
 make ui-test    # Playwright only
 make k8s-check  # images + deploy + smoke only
+make fresh-up   # `make up` from nothing, in a second throwaway Kind cluster (`kodehub-fresh`,
+                # ports 27878/28529/29000) that is deleted again; the hub you use is not touched
 make live-test  # real Claude Code agents (M4 MCP + M5 demo); token chosen by env var NAME
 ```
+
+`make check` runs against the cluster you use, so it is careful with it: every integration test
+has its own database (`lt_…`), Playwright has its own (`kodehub_e2e_…`) and its own server on
+port 7989, and the smoke test deletes the user and project it makes. The run starts by listing
+the hub's users and projects and ends by listing them again; it fails if one was added or
+removed or any test database is left (`make live-before`, `make live-after`; D-130). A test run
+that failed or was interrupted can leave its database; `make sweep-test-dbs` drops those (only
+`lt_…` and `kodehub_e2e_…`), and `make check` refuses to start until it has been run.
+
+The whole thing end to end (build spec step S10; D-130, D-131):
+- `kodehub-server/tests/s10_system.rs`: one test through the gateway, in recorded mode, with
+  the real `kodehub` and `kodehub-worker` programs and a local bare Git repository: sign up
+  and a token; a project (no agent starts); a context, container, component, requirement,
+  code and unit test by hand; a work item; `kodehub agent start -- <a shell script>` with its
+  heartbeat; claim, intent, lock, checkout, edit, `submit_change`; the hub's review, tests and
+  acceptance; a worker's results with their platform; the documentation agent; the release
+  complete, deployed to production through every gate and frozen; a hotfix; backup and
+  restore into an empty hub; `kodehub sync push` (one commit tagged `0.1.0`) and
+  `kodehub sync pull` (a work item, no code changed); and an audit entry for each step.
+- `app/e2e/s10_system.spec.ts`: the same road for a person in the browser, from the sign-up
+  form to a frozen release and a hotfix; `docs/STATUS.md` lists which Playwright file drives
+  which screen.
 
 v0.1 acceptance tests: `kodehub-store/tests/s2_identity.rs`, `s6_queue.rs`;
 `kodehub-server/tests/s2_http_auth.rs`, `s3_c4_model.rs`, `m7_deployments.rs` (S4),

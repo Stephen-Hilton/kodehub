@@ -74,6 +74,15 @@ impl TestServer {
         Self::start_inner(prefix, |_, _| {}, true, false).await
     }
 
+    /// The same, with the state adjusted before the hub starts (the closure is given the
+    /// gateway's address).
+    pub async fn start_behind_gateway_with(
+        prefix: &str,
+        f: impl FnOnce(&mut AppState, &str),
+    ) -> TestServer {
+        Self::start_inner(prefix, f, true, false).await
+    }
+
     /// A hosted core (orchestrator behind its gateway) reached through a second gateway in
     /// forward mode, as from a customer's own cluster. `url` is the forwarding gateway.
     pub async fn start_behind_forward(prefix: &str) -> TestServer {

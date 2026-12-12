@@ -157,7 +157,7 @@ node audit_log audit_log global immutable hub:audit_logs | One audited action. A
   action text sys
   target ref sys
   at time sys
-  actor_class text sys + | human, external_agent or containerized_agent.
+  actor_class text sys + | human, external_agent or containerized_agent (also what the hub does on its own: an acceptance by `internal/orchestrator`, a document by `agents/<project>.documentation`; D-131).
   token text sys + | The id of the token used (never the token).
   status integer sys + | The HTTP status of the action.
   detail document sys +

@@ -203,7 +203,22 @@ async fn runaway_functions_are_killed_after_ten_seconds() {
     let el = t.elapsed().as_secs_f32();
     assert!(out.timed_out, "{out:?}");
     assert!(!out.ok);
-    assert!((9.5..15.0).contains(&el), "took {el}s");
+    // The run itself is what is limited: it is stopped at ten seconds, give or take. The build
+    // before it is not part of the limit, and how long it takes depends on the other tests
+    // building at the same moment, so it is taken out of the total before the total is
+    // bounded (docs/decisions.md D-131).
+    assert!(
+        (9_500..12_000).contains(&out.exec_ms),
+        "the run took {} ms",
+        out.exec_ms
+    );
+    let without_build = el - out.build_ms as f32 / 1000.0;
+    assert!(
+        (9.5..15.0).contains(&without_build),
+        "took {el}s (build {} ms, run {} ms)",
+        out.build_ms,
+        out.exec_ms
+    );
     s.drop_db().await.unwrap();
 }
 

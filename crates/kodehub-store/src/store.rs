@@ -63,6 +63,9 @@ pub struct Store {
     pub db: Arango,
     /// Serialises merges and deployments within this server process (review M6 #3).
     pub write_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// How many times an acceptance in this process met another writer and was made again
+    /// (`Store::accept_inner`, D-131 item 2).
+    pub accept_conflicts: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Version trees by release and revision (ids are qualified, so one cache serves
     /// every project).
     pub trees: TreeCache,
@@ -151,6 +154,7 @@ impl Store {
         Store {
             db: Arango::new(cfg),
             write_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            accept_conflicts: Default::default(),
             trees: Default::default(),
             objects: std::sync::Arc::new(std::sync::RwLock::new(
                 kodehub_storage::StorageClient::from_env_or_local(

@@ -182,6 +182,27 @@ pub fn have(workdir: &Path) -> (BTreeMap<String, String>, String) {
     (out, root)
 }
 
+/// The file added here with `new-file` that a node the hub sends is: the one at the path the
+/// hub names, or else the one that reads as the same item (same language, same name). A node
+/// has no file here before it is accepted, so this is how the two meet afterwards.
+fn added_here(workdir: &Path, m: &Manifest, path: &str, content: &str) -> Option<String> {
+    if m.new.contains_key(path) {
+        return Some(path.to_string());
+    }
+    let language = kodehub_core::nodefile::language_of(path)?;
+    let name = kodehub_core::nodefile::parse(language, content)?.name;
+    m.new
+        .keys()
+        .find(|p| {
+            kodehub_core::nodefile::language_of(p) == Some(language)
+                && std::fs::read_to_string(workdir.join(p))
+                    .ok()
+                    .and_then(|t| kodehub_core::nodefile::parse(language, &t))
+                    .is_some_and(|f| f.name == name)
+        })
+        .cloned()
+}
+
 /// What a checkout wrote.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Written {
@@ -217,12 +238,43 @@ pub fn write_checkout(workdir: &Path, result: &Value) -> Result<Written, String>
             .iter()
             .find(|(_, e)| e.node == node)
             .map(|(p, _)| p.clone());
-        let rel = match known {
+        // a file added here with `new-file` and since accepted comes back as a node: the
+        // file that is here becomes that node's file, where it is, and is new no longer
+        let was_new = match known {
+            Some(_) => None,
+            None => added_here(workdir, &m, path, content),
+        };
+        let rel = match known.or_else(|| was_new.clone()) {
             Some(p) => p,
             None => relative(workdir, Path::new(path))?,
         };
         let full = workdir.join(&rel);
         let hash = file_hash(content);
+        if was_new.is_some() {
+            m.new.remove(&rel);
+            let on_disk = std::fs::read_to_string(&full).unwrap_or_default();
+            if file_hash(&on_disk) != hash {
+                // edited since it was submitted: the edit stays and is a change to the node
+                let base = base_path(workdir, &hash);
+                if let Some(d) = base.parent() {
+                    std::fs::create_dir_all(d).map_err(io)?;
+                }
+                std::fs::write(&base, content).map_err(io)?;
+                set_hint(&full, node);
+                m.files.insert(
+                    rel.clone(),
+                    Entry {
+                        node: node.to_string(),
+                        hash,
+                        version: f["version"].as_str().unwrap_or("").to_string(),
+                        inode: inode_of(&full),
+                        ..Default::default()
+                    },
+                );
+                out.kept.push(rel);
+                continue;
+            }
+        }
         if let (Some(e), Ok(on_disk)) = (m.files.get(&rel), std::fs::read_to_string(&full)) {
             if file_hash(&on_disk) != e.hash && file_hash(&on_disk) != hash {
                 out.kept.push(rel);
@@ -250,6 +302,32 @@ pub fn write_checkout(workdir: &Path, result: &Value) -> Result<Written, String>
             },
         );
         out.written.push(rel);
+    }
+    // A file the hub says it holds exactly as it is here (H-9) is no longer an edit, however
+    // it got that way (an edit submitted from here and since accepted): what is on disk is
+    // the node's file now, so a later submit does not send it again. Which version that is
+    // the hub did not say.
+    for node in result["unchanged"].as_array().into_iter().flatten() {
+        let Some((rel, e)) = m
+            .files
+            .iter_mut()
+            .find(|(_, e)| Some(e.node.as_str()) == node.as_str())
+        else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(workdir.join(rel)) else {
+            continue;
+        };
+        let hash = file_hash(&text);
+        if hash != e.hash {
+            let base = base_path(workdir, &hash);
+            if let Some(d) = base.parent() {
+                std::fs::create_dir_all(d).map_err(io)?;
+            }
+            std::fs::write(&base, &text).map_err(io)?;
+            e.hash = hash;
+            e.version.clear();
+        }
     }
     m.save(workdir).map_err(io)?;
     Ok(out)
@@ -751,6 +829,123 @@ mod tests {
             Path::new("src/core/api/auth/login.rs")
         )
         .is_err());
+    }
+
+    #[test]
+    fn an_edit_the_hub_now_holds_is_not_submitted_again() {
+        let d = checked_out();
+        let file = d.path().join("src/core/api/math/double.rs");
+        let edited = DOUBLE.replace("* 2", "* 2 // checked");
+        std::fs::write(&file, &edited).unwrap();
+        assert_eq!(collect(d.path(), &[]).unwrap().files.len(), 1);
+        // submitted and accepted: at the next checkout the hub has what is here. The other
+        // file was edited too and the hub does not have that, so it sends its own and the
+        // edit is kept and still to be submitted
+        let login = d.path().join("src/core/api/auth/login.rs");
+        std::fs::write(&login, LOGIN.replace("audit(user, ok);", "")).unwrap();
+        let (have, _) = have(d.path());
+        assert_eq!(have["code/p.double"], file_hash(&edited));
+        let w = write_checkout(
+            d.path(),
+            &json!({"files": [{"node": "code/p.login", "path": "src/core/api/auth/login.rs", "hash": file_hash(LOGIN), "version": "code_versions/p.v2", "content": LOGIN}],
+                    "unchanged": ["code/p.double"]}),
+        )
+        .unwrap();
+        assert_eq!(w.kept, vec!["src/core/api/auth/login.rs".to_string()]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+        let m = Manifest::load(d.path());
+        assert_eq!(
+            m.files["src/core/api/math/double.rs"].hash,
+            file_hash(&edited)
+        );
+        assert_eq!(m.files["src/core/api/auth/login.rs"].hash, file_hash(LOGIN));
+        let c = collect(d.path(), &[]).unwrap();
+        assert_eq!(c.unchanged, vec!["code/p.double".to_string()]);
+        assert_eq!(c.files.len(), 1, "{c:?}");
+        assert_eq!(c.files[0]["node"], "code/p.login");
+    }
+
+    #[test]
+    fn a_new_file_becomes_its_nodes_file_at_the_checkout_after_it_was_accepted() {
+        const TEST_V1: &str = "#[test]\nfn double_works() {\n    assert_eq!(double(2), 4);\n}\n";
+        const TEST_V2: &str = "#[test]\nfn double_works() {\n    assert_eq!(double(2), 4);\n    assert_eq!(double(0), 0);\n}\n";
+        const OTHER: &str = "#[test]\nfn login_works() {\n    assert!(login(\"a\", \"b\"));\n}\n";
+        let hub = |content: &str| {
+            json!({"files": [{"node": "tests/p.double_works", "path": "tests/core/api/math/double_works.rs",
+                              "hash": file_hash(content), "version": "test_versions/p.t1", "content": content}],
+                   "unchanged": ["code/p.double", "code/p.login"]})
+        };
+        let add = |d: &Path, rel: &str, text: &str| {
+            new_file(d, Path::new(rel), "math", &["code/p.double".into()], &[]).unwrap();
+            std::fs::write(d.join(rel), text).unwrap();
+        };
+        // submitted any number of times before it is accepted, it is sent as new each time:
+        // it has no node yet, and the hub keeps one proposal per name
+        let d = checked_out();
+        add(d.path(), "tests/mine/doubles.rs", TEST_V1);
+        add(d.path(), "tests/mine/logins.rs", OTHER);
+        for _ in 0..2 {
+            let c = collect(d.path(), &[]).unwrap();
+            assert!(c.questions.is_empty(), "{c:?}");
+            assert_eq!(c.files.len(), 2);
+            assert!(c
+                .files
+                .iter()
+                .all(|f| f["component"] == "math" && f["node"].is_null()));
+        }
+        // accepted: the next checkout sends the node. The file that is here is its file, in
+        // the place the agent chose, and nothing is written a second time
+        let w = write_checkout(d.path(), &hub(TEST_V1)).unwrap();
+        assert_eq!(w.written, vec!["tests/mine/doubles.rs".to_string()]);
+        assert!(!d
+            .path()
+            .join("tests/core/api/math/double_works.rs")
+            .exists());
+        let m = Manifest::load(d.path());
+        assert_eq!(
+            m.files["tests/mine/doubles.rs"].node,
+            "tests/p.double_works"
+        );
+        assert_eq!(m.files["tests/mine/doubles.rs"].hash, file_hash(TEST_V1));
+        assert_eq!(
+            m.new.keys().collect::<Vec<_>>(),
+            vec!["tests/mine/logins.rs"],
+            "the other new file is still new"
+        );
+        let c = collect(d.path(), &[]).unwrap();
+        assert_eq!(c.files.len(), 1, "only the file that is still new: {c:?}");
+        assert_eq!(c.files[0]["path"], "tests/mine/logins.rs");
+        assert!(c.unchanged.contains(&"tests/p.double_works".to_string()));
+        // an edit made to it afterwards is a change to that node, not a second new node
+        std::fs::write(d.path().join("tests/mine/doubles.rs"), TEST_V2).unwrap();
+        let c = collect(d.path(), &["tests/mine/doubles.rs".to_string()]).unwrap();
+        assert_eq!(c.files.len(), 1);
+        assert_eq!(c.files[0]["node"], "tests/p.double_works");
+
+        // edited after it was submitted and before the checkout: the edit is kept, and it is
+        // a change to the node (at the hub's own path too, where it would be overwritten)
+        for rel in [
+            "tests/mine/doubles.rs",
+            "tests/core/api/math/double_works.rs",
+        ] {
+            let d = checked_out();
+            add(d.path(), rel, TEST_V2);
+            let w = write_checkout(d.path(), &hub(TEST_V1)).unwrap();
+            assert_eq!(w.kept, vec![rel.to_string()]);
+            assert!(w.written.is_empty());
+            assert_eq!(
+                std::fs::read_to_string(d.path().join(rel)).unwrap(),
+                TEST_V2
+            );
+            let m = Manifest::load(d.path());
+            assert!(m.new.is_empty());
+            assert_eq!(m.files[rel].node, "tests/p.double_works");
+            let c = collect(d.path(), &[]).unwrap();
+            assert!(c.questions.is_empty(), "{c:?}");
+            assert_eq!(c.files.len(), 1);
+            assert_eq!(c.files[0]["node"], "tests/p.double_works");
+            assert_eq!(c.files[0]["content"], TEST_V2);
+        }
     }
 
     #[test]

@@ -182,8 +182,9 @@ The UI review was applied once already (decision "D-065 UI review of Dec 1", top
 | Topic | Today | Status |
 | --- | --- | --- |
 | Integration tests use their own databases | `store/src/testutil.rs::temp_store` creates `lt_<prefix>_<uuid>` and drops it | ✅ |
-| Playwright uses its own database | `app/playwright.config.ts` starts a host server on port 7989 with database `kodehub_e2e_<time>`, dropped in `e2e/teardown.ts` | ✅ (but the teardown's default ArangoDB URL is `127.0.0.1:8528`, which is wrong when the variable is unset: the Kind cluster's ArangoDB is on `127.0.0.1:18529`. Fix owned by S10, criterion 4) |
-| In-cluster smoke | `scripts/k8s.sh smoke` signs up a new `smoke<time>` user and a `smoke` project in the **live** hub database on every run and leaves them there | ⚠️ pollution |
+| Playwright uses its own database | `app/playwright.config.ts` starts a host server on port 7989 with database `kodehub_e2e_<time>`, dropped in `e2e/teardown.ts` | ✅ (S10: the address comes from `app/e2e/arango.ts` for both, default `127.0.0.1:18529`; the teardown lists the databases and fails if its own is left) |
+| In-cluster smoke | `scripts/k8s.sh smoke` signs up a `smoke<time>` user and a `smoke` project in the hub it is pointed at, and deletes both again (S5); on a hub nobody has signed up to it is the first account and can still remove itself (S10, D-131) | ✅ |
+| The live hub is not a test's | `make check` lists the live hub's users and projects before and after and fails on a difference or a left-over test database (`scripts/check-live-hub.sh`, S10, D-130) | ✅ |
 | `make deploy` | Restarts the workloads; never drops the live database | ✅ |
 
 ## 2. Architecture decisions for the layering
@@ -700,6 +701,21 @@ hub).
 What it does not do is in D-128.
 
 ### S10 — System test hardening
+
+**Status: built** (decisions D-130 and D-131). By criterion:
+1. `make fresh-up` (`scripts/fresh-up.sh`): `make up` against a second Kind cluster that did
+   not exist, green, then that cluster is deleted; `make check` green on the live cluster.
+   The live cluster itself was not deleted, on purpose (D-130).
+2. `app/e2e/s10_system.spec.ts` (one person's road from the sign-up form to a frozen release
+   and a hotfix) on top of the per-step files; the table of screens and flows against
+   Playwright files is in `docs/STATUS.md`. No screen exists for agent sessions and locks
+   (open since S6, D-104), so there is nothing to drive there.
+3. `kodehub-server/tests/s10_system.rs`, `the_whole_workflow_from_sign_up_to_git_and_back`,
+   steps (a) to (n) in order, plus a hotfix and a backup restored into an empty hub.
+4. `scripts/check-live-hub.sh` as `make live-before` and `make live-after`, the first and
+   last steps of `make check`; `app/e2e/arango.ts` and `app/e2e/teardown.ts`.
+5. `README.md`, `docs/STATUS.md`.
+Defects found and fixed on the way are listed in D-131.
 
 No new features. **Accept:**
 1. `make up` from a deleted cluster, then `make check`, both green.

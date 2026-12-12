@@ -2,6 +2,7 @@ import { defineConfig } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ARANGO_PASSWORD, ARANGO_URL, E2E_DB_PREFIX } from "./e2e/arango";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -13,7 +14,9 @@ const home = path.join(repo, ".kode", "e2e");
 fs.mkdirSync(home, { recursive: true });
 // the doc 08 demo keeps a human approval of each plan (v0.1 default: agents proceed)
 fs.writeFileSync(path.join(home, "config.toml"), '[agents]\nbackend = "recorded"\nhuman_approves_plans = true\n');
-const db = process.env.KODEHUB_E2E_DB ?? `kodehub_e2e_${Date.now()}`;
+const db = process.env.KODEHUB_E2E_DB ?? `${E2E_DB_PREFIX}${Date.now()}`;
+// never the hub's own database: the run creates users and projects and drops its database
+if (!db.startsWith(E2E_DB_PREFIX)) throw new Error(`KODEHUB_E2E_DB must start with ${E2E_DB_PREFIX} (got ${db})`);
 process.env.KODEHUB_E2E_DB = db;
 // The hub runs as it is deployed (build spec A7): core-gateway is the entry point (7989),
 // the orchestrator behind it (7988) serves only what came through the gateway, and objects go
@@ -31,11 +34,8 @@ const objects = path.join(home, `objects-${db}`);
 process.env.KODEHUB_E2E_OBJECTS = objects;
 const bin = (name: string) => path.join(repo, "target/debug", name);
 const base = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
-const arango = {
-  KODEHUB_DB: db,
-  ...(process.env.KODEHUB_ARANGO_URL ? { KODEHUB_ARANGO_URL: process.env.KODEHUB_ARANGO_URL } : {}),
-  ...(process.env.KODEHUB_ARANGO_PASSWORD ? { KODEHUB_ARANGO_PASSWORD: process.env.KODEHUB_ARANGO_PASSWORD } : {}),
-};
+// the same address the teardown drops the database at (e2e/arango.ts), always passed on
+const arango = { KODEHUB_DB: db, KODEHUB_ARANGO_URL: ARANGO_URL, KODEHUB_ARANGO_PASSWORD: ARANGO_PASSWORD };
 
 export default defineConfig({
   testDir: "./e2e",
