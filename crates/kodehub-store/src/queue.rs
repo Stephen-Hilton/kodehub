@@ -306,6 +306,7 @@ impl Store {
         let ops = self.ops_state().await?;
         let mut stopped: BTreeMap<String, bool> = BTreeMap::new();
         let mut runs: BTreeMap<String, crate::ops::HubRuns> = BTreeMap::new();
+        let mut locked: Option<Vec<Value>> = None;
         for w in self.claimable(agent_types, 50).await? {
             let project = w["project"].as_str().unwrap_or_default().to_string();
             let t = w["agent_type"].as_str().unwrap_or_default().to_string();
@@ -380,6 +381,34 @@ impl Store {
                         .map(|(_, n)| *n)
                         .sum();
                     if !reclaim && all >= hard {
+                        continue;
+                    }
+                }
+            }
+            // the hub's own code-writing agents do not start on a node another agent session
+            // has locked (F-2, H-8): the item waits in the queue until the lock is gone
+            if matches!(t.as_str(), "coding" | "test_author") {
+                if let Some(target) = w["target"].as_str() {
+                    if locked.is_none() {
+                        locked = Some(
+                            self.g_aql(
+                                "FOR l IN @@l FILTER l.lease_expires > @now
+                                   RETURN [l.node, l.holder]",
+                                json!({"@l": crate::workflow::LOCKS, "now": now_iso()}),
+                            )
+                            .await?,
+                        );
+                    }
+                    let theirs = locked.as_deref().unwrap_or_default().iter().any(|l| {
+                        l[0].as_str().is_some_and(|n| {
+                            n == target || {
+                                // a target given without its project prefix
+                                let (c, k) = target.split_once('/').unwrap_or(("", target));
+                                n == format!("{c}/{project}.{k}")
+                            }
+                        }) && l[1] != w["submitted_by"]
+                    });
+                    if theirs {
                         continue;
                     }
                 }

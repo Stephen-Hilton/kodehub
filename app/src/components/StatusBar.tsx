@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, localKey, type Json } from "../lib/api";
+import { PROJECT_SETTINGS } from "../lib/settingsMeta";
+import { Help } from "./Help";
 import { Bot, Rocket, TerminalIcon } from "./icons";
 
 /** Shown while no new work is claimed: paused by the setting, or stopped at the budget. */
@@ -22,12 +24,43 @@ function ClaimingBadge() {
   );
 }
 
-export function StatusBar({ environment, setEnvironment, environments, settings, onSetToken, onSetBackend, onReleases, onTerminal, terminalOpen, health }: {
-  environment: string; setEnvironment: (e: string) => void; environments: Json[]; settings: Json;
-  onSetToken: (name: string) => void; onSetBackend: (b: string) => void; onReleases: () => void; onTerminal: () => void; terminalOpen: boolean; health: Json;
+/** The agent backend new work in this project runs on, as the engine decides it: the
+ *  project's layered `agent_backend` setting when one is set at any layer, otherwise the
+ *  hub-wide default. It is shown here and changed in one place only, the project node of the
+ *  Configuration graph, so the two can never disagree (C1.3). */
+export function effectiveBackend(resolved: Json, hubDefault: string | undefined): { value: string; source: string } {
+  const r = resolved?.agent_backend;
+  if (r && r.source && r.source !== "default" && typeof r.value === "string") return { value: r.value, source: String(r.source) };
+  return { value: hubDefault ?? r?.value ?? "claude_code", source: "the installation's default" };
+}
+
+/** The same names the Configuration graph uses for the backends. */
+export const backendLabel = (value: string) =>
+  PROJECT_SETTINGS.find((d) => d.key === "agent_backend")?.options?.find((o) => o.value === value)?.label ?? value;
+
+function useProjectSettings(project: string | null): Json {
+  const [resolved, setResolved] = useState<Json>(null);
+  useEffect(() => {
+    setResolved(null);
+    if (!project) return;
+    let live = true;
+    const look = () => api.scopeSettings(`project:${project}`).then((v) => { if (live) setResolved(v?.resolved ?? null); }).catch(() => {});
+    look();
+    const t = setInterval(look, 3000);
+    return () => { live = false; clearInterval(t); };
+  }, [project]);
+  return resolved;
+}
+
+export function StatusBar({ environment, setEnvironment, environments, settings, project, admin, onSetToken, onConfigure, onReleases, onTerminal, terminalOpen, health }: {
+  environment: string; setEnvironment: (e: string) => void; environments: Json[]; settings: Json; project: string | null; admin: boolean;
+  onSetToken: (name: string) => void; onConfigure: () => void; onReleases: () => void; onTerminal: () => void; terminalOpen: boolean; health: Json;
 }) {
   const ag = settings?.agents ?? {};
   const vars: string[] = ag.available_token_vars ?? [];
+  const resolved = useProjectSettings(project);
+  const backend = effectiveBackend(resolved, ag.backend);
+  const model = resolved?.agent_model?.value ?? ag.model;
   return (
     <footer className="statusbar" data-testid="status-bar">
       <div className="status-item">
@@ -40,16 +73,19 @@ export function StatusBar({ environment, setEnvironment, environments, settings,
           ))}
         </select>
       </div>
-      <div className="status-item" title="Which agent backend runs new work">
+      <div className="status-item" data-testid="backend-status">
         <Bot size={13} />
-        <select className="select" value={ag.backend ?? "claude_code"} onChange={(e) => onSetBackend(e.target.value)} data-testid="backend-select">
-          <option value="claude_code">Claude Code</option>
-          <option value="api">Messages API{ag.api_key_configured ? "" : " (no key)"}</option>
-          <option value="recorded">Recorded (demo)</option>
-        </select>
+        <span className="faint">Agent backend</span>
+        <button className="btn sm ghost-btn" onClick={onConfigure} data-testid="backend-effective" data-backend={backend.value}
+          title="Change it on the project node of the Configuration graph">{backendLabel(backend.value)}</button>
+        <Help testid="help-backend-status">
+          <span className="help-p">How this project's agents reach a model right now: {backendLabel(backend.value)}, from {backend.source}.</span>
+          <span className="help-p">Claude Code runs the official claude CLI. API calls the Anthropic Messages API with an API key from Credentials. Recorded calls no model at all: agents replay saved answers (the demo and the automated tests use it), so no real work is done.</span>
+          <span className="help-p">This only shows the value. Change it in Configuration, on the project node, under Agent backend; that setting is the one the agents follow.</span>
+        </Help>
       </div>
-      {(ag.backend ?? "claude_code") === "claude_code" && (
-        <div className="status-item" title="Long-lived Claude Code token for headless agents — Kodehub stores only the variable name">
+      {admin && backend.value === "claude_code" && (
+        <div className="status-item" title="Long-lived Claude Code token for headless agents, for the whole installation — Kodehub stores only the variable name. Only the system admin can change it.">
           <span className="faint">Agent login</span>
           <select className="select" value={ag.token_env ?? ""} onChange={(e) => onSetToken(e.target.value)} data-testid="token-select">
             <option value="">claude login (default)</option>
@@ -57,7 +93,7 @@ export function StatusBar({ environment, setEnvironment, environments, settings,
           </select>
         </div>
       )}
-      <span className="faint mono" style={{ fontSize: 11 }}>{ag.model}</span>
+      <span className="faint mono" style={{ fontSize: 11 }} data-testid="model-effective">{model}</span>
       <ClaimingBadge />
       <span className="spacer" />
       <span className="faint" style={{ fontSize: 11.5 }}>ArangoDB {health?.db?.version ?? "…"} · {health?.db?.database}</span>

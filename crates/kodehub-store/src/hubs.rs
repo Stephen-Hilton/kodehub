@@ -119,6 +119,128 @@ pub async fn bootstrap_hubs(db: &Arango) -> Result<()> {
     Ok(())
 }
 
+/// Take the `has_member` edges of removed member nodes away and bring each hub's counter down
+/// by the number of its edges that went (N-14, N-19). `keys` are the keys of the removed
+/// documents of `coll`. Returns how many edges were removed.
+pub async fn drop_member_edges(db: &Arango, coll: &str, keys: &[String]) -> Result<u64> {
+    let mut removed = 0;
+    for chunk in keys.chunks(1000) {
+        let hubs = db
+            .aql_raw(
+                "FOR k IN @keys
+                   LET e = DOCUMENT(@@hm, CONCAT(@c, '.', k))
+                   FILTER e != null
+                   REMOVE e IN @@hm
+                   RETURN OLD._from",
+                json!({"keys": chunk, "c": coll, "@hm": HAS_MEMBER}),
+            )
+            .await?;
+        removed += hubs.len() as u64;
+        let mut per_hub = std::collections::BTreeMap::<String, i64>::new();
+        for h in hubs.iter().filter_map(Value::as_str) {
+            *per_hub.entry(h.to_string()).or_default() += 1;
+        }
+        for (hub, n) in per_hub {
+            retry_conflicts(
+                db,
+                "LET h = DOCUMENT(@hub)
+                 FILTER h != null
+                 UPDATE h WITH {member_count: h.member_count - @n} IN @@hubs
+                 RETURN 1",
+                json!({"hub": hub, "n": n, "@hubs": HUBS}),
+            )
+            .await?;
+        }
+    }
+    Ok(removed)
+}
+
+/// Remove every document of `coll` the AQL condition `filter` (over `d`) selects. When `coll`
+/// holds hub members, their `has_member` edges go too and the hubs' counters follow, so a
+/// bulk removal never leaves a dangling membership or a wrong `member_count`.
+pub async fn remove_where(db: &Arango, coll: &str, filter: &str, mut bind: Value) -> Result<u64> {
+    bind["@c"] = json!(coll);
+    let keys: Vec<String> = db
+        .aql_raw(
+            &format!("FOR d IN @@c FILTER {filter} REMOVE d IN @@c RETURN OLD._key"),
+            bind,
+        )
+        .await?
+        .iter()
+        .filter_map(|k| k.as_str().map(str::to_string))
+        .collect();
+    if ontology().hub_kind_of(coll).is_some() {
+        drop_member_edges(db, coll, &keys).await?;
+    }
+    Ok(keys.len() as u64)
+}
+
+/// One-time repair of a database written before bulk removals kept hub membership (G1):
+/// `has_member` edges whose member no longer exists are removed, and every hub's counter is set
+/// to the number of edges it really has. This is the only place that counts edges; it runs
+/// once per database (see `repair`).
+pub async fn repair_membership(db: &Arango) -> Result<u64> {
+    let gone = db
+        .aql_raw(
+            "FOR e IN @@hm FILTER DOCUMENT(e._to) == null REMOVE e IN @@hm RETURN 1",
+            json!({"@hm": HAS_MEMBER}),
+        )
+        .await?
+        .len() as u64;
+    let counts = db
+        .aql_raw(
+            "FOR h IN @@hubs
+               LET n = LENGTH(FOR e IN @@hm FILTER e._from == h._id RETURN 1)
+               FILTER h.member_count != n
+               RETURN {key: h._key, n}",
+            json!({"@hubs": HUBS, "@hm": HAS_MEMBER}),
+        )
+        .await?;
+    for c in counts {
+        // the number goes in as a bind value: a computed one is not stored as an integer
+        db.aql_raw(
+            "UPDATE @k WITH {member_count: @n} IN @@hubs",
+            json!({"k": c["key"], "n": c["n"].as_i64().unwrap_or(0), "@hubs": HUBS}),
+        )
+        .await?;
+    }
+    Ok(gone)
+}
+
+tokio::task_local! {
+    /// The hub named for the member node being created in this task: (member collection,
+    /// hub key). Only an insert into that collection uses it (N-15).
+    static NEW_MEMBER_HUB: (String, String);
+}
+
+/// Run `fut`, which creates one node of `coll` (a user, org, remote agent or project), with
+/// `hub` as the hub the new node joins. `None` leaves the default: the top hub of its kind
+/// (N-15: "the top hub if none is named when it is created"). The hub is checked first, so a
+/// hub that does not exist or holds another kind refuses the creation before anything is
+/// written.
+pub async fn creating_in_hub<T, F>(store: &Store, coll: &str, hub: Option<&str>, fut: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let Some(hub) = hub.map(str::trim).filter(|h| !h.is_empty()) else {
+        return fut.await;
+    };
+    let kind = ontology().hub_kind_of(coll).ok_or_else(|| {
+        StoreError::Invalid(format!("`{coll}` nodes are not members of a hub"))
+    })?;
+    let hd = store.get_hub(hub).await?;
+    if hd["kind"] != kind.hub.as_str() {
+        return Err(StoreError::Invalid(format!(
+            "hub `{hub}` holds {}, not `{}` nodes",
+            hd["kind"].as_str().unwrap_or("?"),
+            kind.member_type
+        )));
+    }
+    NEW_MEMBER_HUB
+        .scope((coll.to_string(), hub.to_string()), fut)
+        .await
+}
+
 impl Store {
     // ------------------------------------------------------------------ membership
 
@@ -129,6 +251,12 @@ impl Store {
         let kind = ontology().hub_kind_of(coll).ok_or_else(|| {
             StoreError::Invalid(format!("`{coll}` nodes are not members of a hub"))
         })?;
+        // a hub named for the node being created by this task (N-15)
+        let named = NEW_MEMBER_HUB
+            .try_with(|(c, h)| (c == coll).then(|| h.clone()))
+            .ok()
+            .flatten();
+        let hub = hub.or(named.as_deref());
         let hub_key = match hub {
             Some(h) => {
                 let hd = self.get_hub(h).await?;

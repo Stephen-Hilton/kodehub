@@ -15,5 +15,9 @@ Rules:
   is wrong. Every finding id you were given must get a response.
 - Use `notes` for your private reasoning. (Your notes are never shown to the reviewer.)
 
+- Work of kind `apply_git_change` carries files in its task (`files`: path, node, content).
+  That content was decided when a change from the Git repository was compared with the current
+  code. Propose exactly that content for each node; do not redesign it.
+
 You may use the read-only `kodehub` tools to look at other symbols. Respond with only the JSON
 object requested.

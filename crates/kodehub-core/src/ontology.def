@@ -89,7 +89,7 @@ node remote_agents remote_agent global hub:remote_agents | An external AI client
 
 node secrets secret global | A credential. Holds ciphertext only.
   label text req
-  kind text req | llm key kinds (api_key, subscription_token), git_token, cloud and deploy keys. A10.2 lists llm_key, cloud_key, git_token, deploy_key; the stored names are the credential kinds of the settings layer.
+  kind enum(api_key,subscription_token,git_token,deploy_key) req | llm key kinds (api_key, subscription_token), git_token, cloud and deploy keys. A10.2 lists llm_key, cloud_key, git_token, deploy_key; the stored names are the credential kinds of the settings layer.
   ciphertext bytes sys | Never returned by the API.
   expires_at time opt
   nonce bytes sys +

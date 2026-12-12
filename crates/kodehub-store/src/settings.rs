@@ -214,6 +214,12 @@ pub fn registry() -> Vec<SettingDef> {
             description: "Model for agents (per-type overrides in agent types).",
         },
         SettingDef {
+            key: "agent_compute",
+            default: || json!({}),
+            per_actor: false,
+            description: "Compute for the agents this installation runs, per agent type: a level (`small`, `medium`, `large`, `xlarge`) or exact amounts (`{\"cpu\": \"2\", \"memory\": \"4Gi\"}`). The key `default` applies to every type with none of its own. Empty: the small default.",
+        },
+        SettingDef {
             key: "documentation_depth",
             default: || json!("components"),
             per_actor: false,
@@ -636,6 +642,17 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             Some("claude_code" | "api" | "recorded") => Ok(()),
             _ => bad("must be claude_code, api or recorded"),
         },
+        "agent_compute" => match v.as_object() {
+            Some(m) => {
+                for (role, level) in m {
+                    if let Err(e) = compute_resources(level) {
+                        return bad(&format!("{role}: {e}"));
+                    }
+                }
+                Ok(())
+            }
+            None => bad("must map agent types (or `default`) to a compute level"),
+        },
         "agent_caps" => match v.as_object() {
             Some(m) if m.values().all(|x| x.as_u64().is_some()) => Ok(()),
             _ => bad("must map agent types to non-negative integers"),
@@ -671,6 +688,79 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             _ => bad("must be a non-empty list of {name, max_releases}"),
         },
         _ => Ok(()),
+    }
+}
+
+/// Compute levels an agent type can be given (F-3): name, CPU, memory.
+pub const COMPUTE_LEVELS: &[(&str, &str, &str)] = &[
+    ("small", "500m", "512Mi"),
+    ("medium", "1", "2Gi"),
+    ("large", "2", "4Gi"),
+    ("xlarge", "4", "8Gi"),
+];
+
+fn quantity(v: &Value, units: &[&str]) -> Option<String> {
+    let text = match v {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let digits = text
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .to_string();
+    let unit = &text[digits.len()..];
+    let number_ok = !digits.is_empty()
+        && digits.parse::<f64>().is_ok_and(|n| n > 0.0)
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+    (number_ok && units.contains(&unit)).then_some(text)
+}
+
+/// A compute level as the Kubernetes `resources` of an agent's container: one of the named
+/// levels, or exact amounts `{"cpu": "2", "memory": "4Gi"}` ("any compute level they want").
+/// The request equals the limit, so the agent gets what was chosen and no more.
+pub fn compute_resources(level: &Value) -> std::result::Result<Value, String> {
+    let (cpu, memory) = match level {
+        Value::String(name) => COMPUTE_LEVELS
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, c, m)| (c.to_string(), m.to_string()))
+            .ok_or_else(|| {
+                format!(
+                    "`{name}` is not a compute level ({}); or give {{\"cpu\": …, \"memory\": …}}",
+                    COMPUTE_LEVELS.iter().map(|l| l.0).collect::<Vec<_>>().join(", ")
+                )
+            })?,
+        Value::Object(o) => {
+            if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "cpu" | "memory")) {
+                return Err(format!("`{k}` is not part of a compute level (cpu, memory)"));
+            }
+            let cpu = o
+                .get("cpu")
+                .and_then(|v| quantity(v, &["", "m"]))
+                .ok_or("cpu is a number of cores such as 2 or 500m")?;
+            let memory = o
+                .get("memory")
+                .and_then(|v| quantity(v, &["Mi", "Gi", "M", "G"]))
+                .ok_or("memory is an amount such as 512Mi or 4Gi")?;
+            (cpu, memory)
+        }
+        _ => return Err("a compute level is a name or {cpu, memory}".into()),
+    };
+    Ok(json!({"requests": {"cpu": cpu, "memory": memory},
+              "limits": {"cpu": cpu, "memory": memory}}))
+}
+
+impl Store {
+    /// The compute an agent type runs with in a project (F-3): its own level in the
+    /// `agent_compute` setting, else the `default` level there, else `None` (the small
+    /// default of every job).
+    pub async fn agent_compute(&self, project: &str, agent_type: &str) -> Result<Option<Value>> {
+        let all = self.setting(project, "agent_compute").await?;
+        let level = match all.get(agent_type).or_else(|| all.get("default")) {
+            Some(l) if !l.is_null() => l,
+            _ => return Ok(None),
+        };
+        compute_resources(level).map(Some).map_err(StoreError::Invalid)
     }
 }
 
@@ -801,5 +891,34 @@ mod tests {
         assert_eq!(d("test_cadence")["component_hours"], json!(2));
         assert_eq!(d("test_cadence")["project_hours"], json!(24));
         assert_eq!(d("blind_review"), json!(true));
+    }
+
+    #[test]
+    fn compute_levels() {
+        assert_eq!(
+            compute_resources(&json!("large")).unwrap(),
+            json!({"requests": {"cpu": "2", "memory": "4Gi"}, "limits": {"cpu": "2", "memory": "4Gi"}})
+        );
+        assert_eq!(
+            compute_resources(&json!({"cpu": "750m", "memory": "3Gi"})).unwrap()["limits"],
+            json!({"cpu": "750m", "memory": "3Gi"})
+        );
+        assert_eq!(
+            compute_resources(&json!({"cpu": 8, "memory": "32Gi"})).unwrap()["requests"]["cpu"],
+            "8"
+        );
+        for bad in [
+            json!("huge"),
+            json!({"cpu": "2"}),
+            json!({"cpu": "0", "memory": "1Gi"}),
+            json!({"cpu": "2", "memory": "lots"}),
+            json!({"cpu": "2", "memory": "1Gi", "gpu": 1}),
+            json!(4),
+        ] {
+            assert!(compute_resources(&bad).is_err(), "{bad}");
+        }
+        assert!(validate_value("agent_compute", &json!({"coding": "large", "default": "small"})).is_ok());
+        assert!(validate_value("agent_compute", &json!({"coding": "enormous"})).is_err());
+        assert!(validate_value("agent_compute", &json!("large")).is_err());
     }
 }

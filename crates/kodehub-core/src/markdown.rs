@@ -22,6 +22,52 @@ const CHILD_TOKEN: &str = "KHDOCCHILD";
 /// Elements whose content is removed with them when a body is written.
 const DANGEROUS: &[&str] = &["script", "style", "iframe"];
 
+/// How a document names an image kept in object storage (DOC-11): `![alt](object:<name>)`,
+/// where `<name>` is what uploading the image returned.
+pub const OBJECT_SCHEME: &str = "object:";
+
+/// Where the hub serves a document image from object storage. A rendered document points
+/// here; the reader must be signed in to load it.
+pub const IMAGE_ROUTE: &str = "/api/documents/images/";
+
+/// Image types a document may hold, as (file extension, media type).
+pub const IMAGE_TYPES: &[(&str, &str)] = &[
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+];
+
+/// True for the name of a stored document image: the content hash and the type's extension.
+pub fn valid_image_name(name: &str) -> bool {
+    match name.split_once('.') {
+        Some((hash, ext)) => {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && IMAGE_TYPES.iter().any(|(e, _)| *e == ext)
+        }
+        None => false,
+    }
+}
+
+/// The media type of image bytes, by their leading bytes (never by what the uploader says).
+pub fn sniff_image(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    let kind = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        "png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "jpg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "gif"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        return None;
+    };
+    IMAGE_TYPES.iter().copied().find(|(e, _)| *e == kind)
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
@@ -176,15 +222,41 @@ fn cleaner() -> ammonia::Builder<'static> {
 /// parent never carries a copy of its children (DOC-13).
 pub fn render(markdown: &str) -> String {
     let marked = mark_directives(&markdown.replace("\r\n", "\n"));
-    let events = Parser::new_ext(&marked, options()).filter(|e| {
-        !matches!(
-            e,
-            Event::Html(_)
-                | Event::InlineHtml(_)
-                | Event::Start(Tag::HtmlBlock)
-                | Event::End(TagEnd::HtmlBlock)
-        )
-    });
+    let events = Parser::new_ext(&marked, options())
+        .filter(|e| {
+            !matches!(
+                e,
+                Event::Html(_)
+                    | Event::InlineHtml(_)
+                    | Event::Start(Tag::HtmlBlock)
+                    | Event::End(TagEnd::HtmlBlock)
+            )
+        })
+        .map(|e| match e {
+            // an image kept in object storage is a reference, not a web address (DOC-11):
+            // it is served by the hub, and a reference that names no stored image shows
+            // nothing
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) if dest_url.starts_with(OBJECT_SCHEME) => {
+                let name = &dest_url[OBJECT_SCHEME.len()..];
+                let dest = if valid_image_name(name) {
+                    format!("{IMAGE_ROUTE}{name}")
+                } else {
+                    String::new()
+                };
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url: dest.into(),
+                    title,
+                    id,
+                })
+            }
+            other => other,
+        });
     let mut html = String::new();
     pulldown_cmark::html::push_html(&mut html, events);
     let clean = cleaner().clean(&html).to_string();
@@ -319,5 +391,40 @@ mod tests {
             revision_hash("body", Some("component_versions/x"), Some("{}"))
         );
         assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn an_object_reference_becomes_an_image_served_by_the_hub() {
+        let name = format!("{}.png", "ab".repeat(32));
+        let html = render(&format!("![diagram](object:{name})"));
+        assert!(
+            html.contains(&format!("src=\"{IMAGE_ROUTE}{name}\"")),
+            "{html}"
+        );
+        assert!(html.contains("alt=\"diagram\""), "{html}");
+        // a reference that names no stored image points nowhere
+        for bad in ["object:../../etc/passwd", "object:abc.png", "object:"] {
+            let html = render(&format!("![x]({bad})"));
+            assert!(!html.contains("object:") && !html.contains("etc/passwd"), "{html}");
+            assert!(!html.contains(IMAGE_ROUTE), "{html}");
+        }
+        // a web address is still a link the browser loads
+        let html = render("![logo](https://example.com/logo.png)");
+        assert!(html.contains("src=\"https://example.com/logo.png\""), "{html}");
+        // the body keeps the reference as written
+        assert!(sanitize_source(&format!("![d](object:{name})")).contains("object:"));
+    }
+
+    #[test]
+    fn image_types_are_read_from_the_bytes() {
+        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\n...."), Some(("png", "image/png")));
+        assert_eq!(sniff_image(&[0xff, 0xd8, 0xff, 0xe0]), Some(("jpg", "image/jpeg")));
+        assert_eq!(sniff_image(b"GIF89a.."), Some(("gif", "image/gif")));
+        assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8 "), Some(("webp", "image/webp")));
+        assert_eq!(sniff_image(b"<svg onload=alert(1)>"), None);
+        assert_eq!(sniff_image(b"<html>"), None);
+        assert!(valid_image_name(&format!("{}.webp", "0f".repeat(32))));
+        assert!(!valid_image_name(&format!("{}.svg", "0f".repeat(32))));
+        assert!(!valid_image_name(&format!("{}.png", "0F".repeat(32))));
     }
 }

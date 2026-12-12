@@ -70,7 +70,15 @@ async fn session(mut socket: WebSocket, server_url: String) {
             return;
         }
     };
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let Some(shell) = pick_shell(std::env::var("SHELL").ok().as_deref()) else {
+        let _ = socket
+            .send(Message::Text(
+                "terminal unavailable: this installation has no shell (/bin/sh is missing)\r\n"
+                    .into(),
+            ))
+            .await;
+        return;
+    };
     let mut cmd = CommandBuilder::new(shell);
     cmd.arg("-l");
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -143,4 +151,30 @@ async fn session(mut socket: WebSocket, server_url: String) {
         }
     }
     let _ = child.kill();
+}
+
+/// The shell the terminal runs: the one `SHELL` names when it exists, else the first of zsh,
+/// bash and sh this machine has. (The cluster image has no zsh and sets no `SHELL`.)
+pub fn pick_shell(preferred: Option<&str>) -> Option<String> {
+    preferred
+        .into_iter()
+        .chain(["/bin/zsh", "/bin/bash", "/bin/sh"])
+        .find(|s| !s.is_empty() && std::path::Path::new(s).is_file())
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_shell;
+
+    #[test]
+    fn the_terminal_falls_back_to_a_shell_that_exists() {
+        // every Unix this runs on has /bin/sh
+        assert_eq!(pick_shell(Some("/bin/sh")).as_deref(), Some("/bin/sh"));
+        let fallback = pick_shell(Some("/no/such/shell")).expect("a shell");
+        assert!(std::path::Path::new(&fallback).is_file(), "{fallback}");
+        assert_ne!(fallback, "/no/such/shell");
+        assert!(pick_shell(None).is_some());
+        assert!(pick_shell(Some("")).is_some());
+    }
 }

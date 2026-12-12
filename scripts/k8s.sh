@@ -295,7 +295,15 @@ print("\n".join(bad))')
   $K apply --dry-run=server -f "$HOSTED/" >/dev/null || { echo "the hosted layer does not apply on top of the core" >&2; fail=1; }
   bad=$($K -n $NS get deployments,statefulsets,daemonsets,configmaps,services -l kodehub/layer=hosted -o name)
   [ -z "$bad" ] || { echo "Local applied hosted files: $bad" >&2; fail=1; }
-  [ $fail = 0 ] && echo "layers: every workload is named and labelled by its layer; the hosted layer applies (dry run) and none of its files is deployed"
+  # the hosted layer's own program runs in the cluster from its image (it prints the menu of
+  # modules; with no operator account it switches nothing). The Deployment itself needs the
+  # operator's account of a hosted customer and is not part of Local (D-139).
+  local menu
+  menu=$($K -n $NS run "hosted-ops-smoke-$$-$RANDOM" --rm -i --quiet --restart=Never --image=kodehub/hosted-ops:dev \
+    --image-pull-policy=Never --labels="app=hosted-ops,kodehub/layer=hosted,kodehub/role=smoke" \
+    --command -- hosted-ops modules </dev/null 2>/dev/null || true)
+  case "$menu" in *core*testing*|*testing*core*) ;; *) echo "hosted-ops did not run in the cluster: $menu" >&2; fail=1 ;; esac
+  [ $fail = 0 ] && echo "layers: every workload is named and labelled by its layer; the hosted layer applies (dry run), its program runs from its image, and none of its files is deployed"
   return $fail
 }
 
@@ -330,6 +338,73 @@ print(code('http://core-orchestrator:7878/api/me'), code('http://core-orchestrat
 ")
   [ "$out" = "401 401 401 200" ] || { echo "in-cluster access (orchestrator without/with a session, gateway without/with): got '$out', want '401 401 401 200'" >&2; fail=1; }
   [ $fail = 0 ] && echo "gateway: the only entry point; unauthenticated calls stop there; the orchestrator serves only the gateway"
+  return $fail
+}
+
+# Build spec C-25 on the running cluster: a CLI inside a pod finds the gateway by itself and
+# signs in with the pod's own service-account token, once a person bound that account to an
+# agent user. An account nobody bound is refused. Also what a person does in the web
+# application that only works when the image is right: the terminal opens a shell, and the
+# example loads by its relative path.
+in_cluster_cli() {
+  local fail=0 api=$HUB tok="$1" proj="$2" sa="core-cli-smoke-$$" agent out code
+  local H=(-H "Authorization: Bearer $tok" -H "x-kodehub-project: $proj" -H 'content-type: application/json')
+  $K -n $NS create serviceaccount "$sa" >/dev/null
+  $K -n $NS label serviceaccount "$sa" kodehub/layer=core >/dev/null
+  cli_pod() { # name, then the command
+    local name="$1"; shift
+    $K -n $NS run "$name" --rm -i --quiet --restart=Never --image=kodehub/core-orchestrator:dev \
+      --image-pull-policy=Never --labels="app=core-worker,kodehub/layer=core,kodehub/role=smoke" \
+      --overrides="{\"spec\":{\"serviceAccountName\":\"$sa\"}}" \
+      --env="KODEHUB_PROJECT=$proj" --env="KODEHUB_HOME=/tmp/kode" --command -- "$@" </dev/null 2>&1
+  }
+  # nobody bound the account yet: the cluster vouches for the token, the hub knows no agent
+  out=$(cli_pod "core-cli-smoke-a-$$" kodehub requirements || true)
+  case "$out" in *401*|*"invalid or expired"*|*"sign in"*) ;; *) echo "an unbound service account was not refused: $out" >&2; fail=1 ;; esac
+  agent=$(curl -sf -X POST "${H[@]}" -d '{"name":"cluster-cli"}' $api/api/agent-users | python3 -c 'import sys,json;print(json.load(sys.stdin)["key"])')
+  curl -sf -X PUT "${H[@]}" -d "{\"service_account\":\"system:serviceaccount:$NS:$sa\"}" "$api/api/agent-users/$agent/service-account" >/dev/null \
+    || { echo "the service account could not be bound to an agent user" >&2; fail=1; }
+  out=$(cli_pod "core-cli-smoke-b-$$" kodehub requirements || true)
+  case "$out" in *R1*) ;; *) echo "the CLI inside the cluster did not sign in with its service account: $out" >&2; fail=1 ;; esac
+  $K -n $NS delete serviceaccount "$sa" >/dev/null 2>&1 || true
+  # the terminal: a WebSocket through the gateway, a shell behind it that runs a command
+  out=$(python3 - "$api" "$tok" <<'PY' || true
+import base64, json, os, socket, struct, sys, time
+from urllib.parse import urlparse
+u = urlparse(sys.argv[1]); tok = sys.argv[2]
+s = socket.create_connection((u.hostname, u.port), timeout=20)
+key = base64.b64encode(os.urandom(16)).decode()
+s.sendall(("GET /api/terminal?token=%s HTTP/1.1\r\nHost: %s:%d\r\nOrigin: http://%s:%d\r\n"
+           "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+           "Sec-WebSocket-Version: 13\r\n\r\n" % (tok, u.hostname, u.port, u.hostname, u.port, key)).encode())
+head = b""
+while b"\r\n\r\n" not in head:
+    c = s.recv(4096)
+    if not c: break
+    head += c
+status = head.split(b"\r\n")[0].decode(errors="replace")
+if " 101 " not in status:
+    print("no upgrade: " + status); sys.exit(0)
+def send(text):
+    p = text.encode(); m = os.urandom(4)
+    h = bytes([0x81]) + (bytes([0x80 | len(p)]) if len(p) < 126 else bytes([0x80 | 126]) + struct.pack(">H", len(p)))
+    s.sendall(h + m + bytes(b ^ m[i % 4] for i, b in enumerate(p)))
+time.sleep(1)
+send(json.dumps({"type": "input", "data": "echo kh-term-$((6*7))\n"}))
+seen = head.split(b"\r\n\r\n", 1)[1]; end = time.time() + 20
+s.settimeout(2)
+while time.time() < end and b"kh-term-42" not in seen:
+    try:
+        c = s.recv(4096)
+        if not c: break
+        seen += c
+    except socket.timeout:
+        pass
+print("shell ok" if b"kh-term-42" in seen else "no shell: " + seen[-200:].decode(errors="replace"))
+PY
+)
+  [ "$out" = "shell ok" ] || { echo "the terminal in the cluster: $out" >&2; fail=1; }
+  [ $fail = 0 ] && echo "in-cluster CLI: refused until its service account is bound to an agent user, then signed in by the cluster's token review; the terminal opens a shell"
   return $fail
 }
 
@@ -450,7 +525,10 @@ e2e() {
   trap smoke_cleanup EXIT
   gateway "$tok"
   ops "$tok" "$proj"
-  curl -sf -X POST "${H[@]}" -d '{"path":"/app/examples/auth-poc"}' $api/api/seed >/dev/null
+  # the example by the relative path the web application asks for ("Load example")
+  curl -sf -X POST "${H[@]}" -d '{"path":"examples/auth-poc"}' $api/api/seed >/dev/null \
+    || { echo "the example project did not load by its relative path" >&2; return 1; }
+  in_cluster_cli "$tok" "$proj"
   # the project is new: it has no work yet (a deleted project's work goes with it, so an
   # earlier smoke project with the same id has left nothing behind)
   [ "$(curl -sf "${H[@]}" "$api/api/work-items" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)))')" = 0 ] \

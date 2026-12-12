@@ -87,8 +87,9 @@ function DocButtons({ cy, targets, status, onOpen }: {
       for (const t of targets) {
         const n = cy.getElementById(t.id);
         if (n.empty()) continue;
+        // every node keeps its button, however small it is drawn (with many releases the
+        // fitted graph is small): the document is one click from the graph (C6.8, DOC-9)
         const bb = n.renderedBoundingBox({ includeLabels: false, includeOverlays: false });
-        if (bb.x2 - bb.x1 < 40) continue;
         out.push({ ...t, left: bb.x2 - 4, top: bb.y1 + 2 });
       }
       setPlaced(out);
@@ -166,7 +167,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     const nodes: CNode[] = [];
     const edges: CEdge[] = [];
     const add = (n: CNode, from?: string, label?: string, kind?: string) => { nodes.push(n); if (from) edges.push({ source: from, target: n.id, label, kind }); };
-    add({ id: "project", kind: "project", label: "Project", sub: s ? `${PROJECT_SETTINGS.length} settings` : "" });
+    add({ id: "project", kind: "project", label: "Project", sub: s ? `${PROJECT_SETTINGS.filter((d) => d.key !== "test_budget_pct").length} settings` : "" });
     for (const a of agents) {
       const cap = caps[a.name] ?? (a.name.startsWith("custom:") ? 1 : undefined);
       add({ id: `agent:${a.name}`, kind: "agent", label: a.name.replace(/^custom:/, ""), sub: `${a.builtin ? "" : "custom · "}cap ${cap ?? 1}`, ref: a }, "project", "agent type");
@@ -694,13 +695,19 @@ function ObjectStoreBody({ state, admin, onChanged }: { state: { chosen: Json; l
             : <>In use now: <b>{objectStoreName(live?.store)}</b>{live?.bucket ? <> · bucket <span className="mono">{live.bucket}</span></> : null}</>}
         </p>
         <div className="setting-row">
-          <div className="setting-label">Keep objects in</div>
+          <div className="setting-label">Keep objects in <Help testid="help-object-store-select"><span className="help-p">Where built artifacts, large files, document images and backups go from now on. Default: this hub's own disk, which needs nothing else. Choose the object store in this cluster (SeaweedFS) when the hub's disk is too small or objects should survive the hub's volume; choose your own S3 bucket to keep them outside the cluster. Nothing already stored is moved.</span></Help></div>
           <select className="input" value={store} disabled={!admin || busy} onChange={(e) => setStore(e.target.value)} name="kh-object-store" data-testid="object-store-select">
             {OBJECT_STORES.map((o) => <option key={o.value} value={o.value} disabled={!offered(o.value)}>{o.label}{offered(o.value) ? "" : " (not deployed)"}</option>)}
           </select>
         </div>
         {store === "s3" && (
           <div className="col" style={{ gap: 6, marginTop: 8 }} data-testid="object-store-s3">
+            <div className="row faint" style={{ gap: 14, flexWrap: "wrap" }}>
+              <span>Endpoint <Help testid="help-object-store-url"><span className="help-p">The address of the S3 service, such as https://s3.eu-west-1.amazonaws.com, or the address of any S3-compatible store (MinIO, SeaweedFS, Cloudflare R2). No default: it is required for your own bucket. It is checked when you save.</span></Help></span>
+              <span>Bucket <Help testid="help-object-store-bucket"><span className="help-p">The bucket objects are written to. It must exist already and the keys must be allowed to read, write and delete in it. No default. Use a bucket of its own for Kodehub: every object's name starts with the project it belongs to.</span></Help></span>
+              <span>Region <Help testid="help-object-store-region"><span className="help-p">The region requests are signed for. Default when left empty: us-east-1, which most S3-compatible stores also accept. Set it to the bucket's own region for Amazon S3 (for example eu-west-1), or requests are refused.</span></Help></span>
+              <span>Keys <Help testid="help-object-store-keys"><span className="help-p">The access key and the secret key of an account that may use the bucket. The secret key is stored encrypted and never shown again; leave its field empty to keep the stored one while you change something else. Change both when the keys are rotated.</span></Help></span>
+            </div>
             <input className="input" placeholder="Endpoint URL, such as https://s3.eu-west-1.amazonaws.com" value={url} disabled={!admin || busy} onChange={(e) => setUrl(e.target.value)} name="kh-s3-url" autoComplete="off" data-testid="object-store-url" />
             <div className="row">
               <input className="input" placeholder="Bucket" value={bucket} disabled={!admin || busy} onChange={(e) => setBucket(e.target.value)} name="kh-s3-bucket" autoComplete="off" data-testid="object-store-bucket" />
@@ -759,7 +766,7 @@ function GitBody({ s, editable, onSave, onClear }: { s: Json; editable: boolean;
       </Help></div>
       <div className="pop-body" data-testid="git">
         <div className="setting-row" data-testid="setting-git_sync_granularity">
-          <div className="setting-label">Sync to Git</div>
+          <div className="setting-label">Sync to Git <Help testid="help-git_sync_granularity"><span className="help-p">How much work makes one Git commit. Default: every release, patches included, once the release is frozen, built and all its tests and use cases pass. Choose major or minor releases for a quieter history; choose a context or a container to see finished parts in Git before the release is done. The timer is not recommended.</span></Help></div>
           <select className="input" value={level} disabled={!editable} onChange={(e) => onSave("git_sync_granularity", e.target.value)} name="kh-git-sync-granularity" autoComplete="off" data-testid="input-git_sync_granularity">
             {GIT_SYNC_LEVELS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
@@ -768,7 +775,7 @@ function GitBody({ s, editable, onSave, onClear }: { s: Json; editable: boolean;
           <>
             <p data-testid="git-sync-timer-warning" style={{ color: "#fbbf24", margin: "8px 0" }}>Not recommended. Timer commits are not named releases or features, and say little about the work. Choose a release, a context or a container instead.</p>
             <div className="setting-row" data-testid="setting-git_sync_timer_minutes">
-              <div className="setting-label">Every (minutes)</div>
+              <div className="setting-label">Every (minutes) <Help testid="help-git_sync_timer_minutes"><span className="help-p">How often the timer commits what changed since its last run. Default: 15, which is also the minimum; the value goes in steps of 15 (15, 30, 45 …). Raise it when the commits are too many to read. It applies only while Sync to Git is set to the timer.</span></Help></div>
               <div className="row">
                 <input className={`input ${badMinutes ? "invalid" : ""}`} inputMode="numeric" style={{ width: 70 }} value={draftMinutes} disabled={!editable} onChange={(e) => setDraftMinutes(e.target.value)} name="kh-git-sync-minutes" autoComplete="off" data-testid="input-git_sync_timer_minutes" />
                 <button className="btn sm" disabled={!editable || badMinutes || m === minutes} onClick={() => onSave("git_sync_timer_minutes", m)} data-testid="save-git_sync_timer_minutes">Save</button>
@@ -777,7 +784,8 @@ function GitBody({ s, editable, onSave, onClear }: { s: Json; editable: boolean;
             {badMinutes && <p className="faint" data-testid="git-sync-timer-error" style={{ color: "#f87171" }}>15-minute steps, and 15 is the minimum: 15, 30, 45, …</p>}
           </>
         )}
-        <div className="cascade-label" style={{ marginTop: 10 }}>Repository</div>
+        <div className="cascade-label" style={{ marginTop: 10 }}>Repository <Help testid="help-git_sync_remote"><span className="help-p">The address of the Git repository the CLI pushes to and pulls from, such as https://github.com/you/repo.git or git@github.com:you/repo.git. Default: empty, and then nothing is synced. No password or token goes here: the CLI uses the Git credentials of the machine it runs on. Change it when the repository moves.</span></Help>
+          <span style={{ marginLeft: 12 }}>Branch <Help testid="help-git_sync_branch"><span className="help-p">The branch of that repository Kodehub's commits go to, and where commits made in Git are looked for. Default: main. Change it only when the repository keeps its released code on another branch; Kodehub has one stream and uses one branch.</span></Help></span></div>
         <div className="row">
           <input className={`input ${urlProblem ? "invalid" : ""}`} placeholder="https://github.com/you/repo.git" value={url} disabled={!editable} onChange={(e) => setUrl(e.target.value)} name="kh-git-sync-remote" autoComplete="off" data-testid="input-git_sync_remote" />
           <input className="input" style={{ width: 90 }} placeholder="main" value={branch} disabled={!editable} onChange={(e) => setBranch(e.target.value)} name="kh-git-sync-branch" autoComplete="off" data-testid="input-git_sync_branch" />
@@ -832,6 +840,11 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
             <button className="btn sm ghost-btn" onClick={() => api.deleteCredential(c.id).then(load)}>Remove</button></div>
         ))}
         <form className="cred-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (secret) save(); }}>
+          <div className="row faint" style={{ gap: 14 }}>
+            <span>Kind <Help testid="help-credential-kind"><span className="help-p">What the secret is. An Anthropic API key is what agents use to call the model (organizations and their projects accept only this). A Claude subscription token is personal: your account only, your own projects only, and only ever given to the Claude Code CLI. A Git access token lets agents' containers reach a private repository. Default: API key.</span></Help></span>
+            <span>Kept on <Help testid="help-credential-scope"><span className="help-p">Which layer holds the secret. Default: this project, so only this project's agents use it. Choose my account to use one secret for every project you own; a credential on the project wins over one on your account. A subscription token is always kept on your account.</span></Help></span>
+            <span>Secret <Help testid="help-credential-secret"><span className="help-p">Paste the key or token itself. It is encrypted before it is stored, never shown again (only its last characters, to recognise it), never logged and never written to the graph in plain text. To change it, store a new one of the same kind in the same place; Remove deletes it.</span></Help></span>
+          </div>
           <div className="row">
             <select className="input" value={kind} name="kh-cred-kind" onChange={(e) => { setKind(e.target.value); if (e.target.value === "subscription_token") setWhere("user"); }}>
               <option value="api_key">Anthropic API key</option>
@@ -986,11 +999,16 @@ function ReleasesBody({ versions, onChanged }: { versions: Release[]; onChanged?
   const { busy, act, toast } = useAct(onChanged);
   const [name, setName] = useState("");
   const [nums, setNums] = useState<{ major: string; minor: string; patch: string }>({ major: "", minor: "", patch: "" });
+  const [pre, setPre] = useState("");
+  const [build, setBuild] = useState("");
   const num = (v: string) => (/^\d+$/.test(v.trim()) ? Number(v.trim()) : undefined);
-  const given = { major: num(nums.major), minor: num(nums.minor), patch: num(nums.patch) };
+  // a suffix is dot-separated words of letters, digits and hyphens (semantic versioning)
+  const suffixOk = (v: string) => !v.trim() || /^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/.test(v.trim());
+  const given = { major: num(nums.major), minor: num(nums.minor), patch: num(nums.patch), prerelease: pre.trim() || undefined, build_metadata: build.trim() || undefined };
   // what the server will fill in and save (it decides; this is the preview)
   const next = nextLabel(versions, given);
-  const taken = versions.some((v) => v.label.split("+")[0] === next);
+  const taken = versions.some((v) => v.label.split("+")[0] === next.split("+")[0]);
+  const badSuffix = !suffixOk(pre) || !suffixOk(build);
   return (
     <>
       <div className="pop-head"><b>Releases</b><Help testid="help-releases"><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. It is open while work goes into it, and frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. An open release whose tests have not all passed is the candidate release. A fix to a frozen release is a hotfix: a new release based on it. Numbers you leave empty are filled from the previous release: the same major and minor, patch plus one.</span></Help></div>
@@ -1010,13 +1028,21 @@ function ReleasesBody({ versions, onChanged }: { versions: Release[]; onChanged?
           ))}
           <input className="input" placeholder="Name (optional)" value={name} onChange={(e) => setName(e.target.value)} data-testid="release-name" name="kh-release-name" autoComplete="off" />
         </div>
+        <div className="row" style={{ marginTop: 6, gap: 6 }}>
+          <input className={`input ${suffixOk(pre) ? "" : "invalid"}`} style={{ width: 150 }} placeholder="Pre-release (optional)" title="A pre-release suffix such as beta.1, rc.2 or a: 1.2.3-beta.1 comes before 1.2.3"
+            value={pre} onChange={(e) => setPre(e.target.value)} data-testid="release-prerelease" name="kh-release-prerelease" autoComplete="off" />
+          <input className={`input ${suffixOk(build) ? "" : "invalid"}`} style={{ width: 170 }} placeholder="Build metadata (optional)" title="Build metadata such as win64 or 20261211: shown after a plus sign and ignored when releases are ordered"
+            value={build} onChange={(e) => setBuild(e.target.value)} data-testid="release-build" name="kh-release-build" autoComplete="off" />
+          <Help testid="help-release-suffix"><span className="help-p">Both are optional. A pre-release suffix marks a release that comes before the plain one: 1.2.3-beta.1 and the short 1.2.3-a both sort before 1.2.3. Build metadata, after a plus sign, says which build it is (1.2.3+win64) and plays no part in the order. Each is words of letters, digits and hyphens, separated by dots. Default: neither.</span></Help>
+        </div>
+        {badSuffix && <p className="faint" style={{ color: "#f87171", margin: "6px 0 0" }} data-testid="release-suffix-error">Letters, digits and hyphens, in parts separated by dots: beta.1, rc-2, a.</p>}
         <div className="row" style={{ marginTop: 8 }}>
           <span style={{ flex: 1 }}>Next release: <b className="mono" data-testid="next-release-label">{next}</b>{taken && <span className="faint"> · already used</span>}</span>
-          <button className="btn sm primary" disabled={busy === "new" || taken} data-testid="cut-release" title="Open a new release from the current one; new work goes into it"
+          <button className="btn sm primary" disabled={busy === "new" || taken || badSuffix} data-testid="cut-release" title="Open a new release from the current one; new work goes into it"
             onClick={() => act("new", async () => {
               const r = await api.newRelease({ ...given, name: name.trim() || undefined });
               toast("success", `Opened release ${r.label} — new work goes into it`);
-              setName(""); setNums({ major: "", minor: "", patch: "" });
+              setName(""); setNums({ major: "", minor: "", patch: "" }); setPre(""); setBuild("");
             })}>New release</button>
         </div>
       </div>
@@ -1036,6 +1062,8 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: R
   const first = envs[0]?.name;
   const cur = versions.find((x) => x.current);
   const notPassed = detail?.tests_not_passed?.length ?? 0;
+  const [relabel, setRelabel] = useState<string | null>(null);
+  useEffect(() => { setRelabel(null); }, [live._key]);
   return (
     <>
       <div className="pop-head"><b>Release {live.label}</b>{live.name && <span className="faint">{live.name}</span>}
@@ -1058,6 +1086,19 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: R
           </div>
         )}
         <div className="faint" style={{ marginTop: 4 }}>Root hash <span className="mono" data-testid="release-root-hash" title={live.root_hash}>{(live.root_hash ?? "").slice(0, 16)}…</span></div>
+        {live.state === "open" && relabel !== null && (
+          <form className="row" style={{ marginTop: 8 }} data-testid="relabel-form" onSubmit={(e) => {
+            e.preventDefault();
+            const to = relabel.trim();
+            if (!to || to === live.label) { setRelabel(null); return; }
+            act("relabel", async () => { const r = await api.relabelRelease(live._id, to); toast("success", `Release ${live.label} is now ${r.label}`); setRelabel(null); });
+          }}>
+            <input className="input mono" style={{ flex: 1 }} autoFocus value={relabel} onChange={(e) => setRelabel(e.target.value)} placeholder="1.2.3, 1.2.3-beta.1+win64 or 1.2.3a"
+              data-testid="relabel-input" name="kh-release-relabel" autoComplete="off" />
+            <button className="btn sm primary" disabled={!!busy || !relabel.trim()} data-testid="relabel-save">Save label</button>
+            <Help testid="help-relabel"><span className="help-p">The whole label of this release: major.minor.patch, with an optional pre-release suffix after a hyphen and build metadata after a plus sign, such as 1.2.3-beta.1+win64. The short 1.2.3a is read as 1.2.3-a. Only an open release can be relabelled, and a label is used once in a project. A frozen release keeps its label for good.</span></Help>
+          </form>
+        )}
         <GateReport gate={gate} />
         {diff && (
           <div className="diff-list" style={{ marginTop: 8 }} data-testid="release-diff">
@@ -1077,6 +1118,7 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: R
           })}>Deploy to {first}</button>
         )}
         {live.state === "open" && !live.current && <button className="btn sm ghost-btn" disabled={!!busy} onClick={() => act("cur", async () => { await api.makeCurrent(live._id); toast("success", `New work goes into ${live.label}`); })}>Make current</button>}
+        {live.state === "open" && relabel === null && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`relabel-${live.label}`} title="Change this open release's label, pre-release suffix or build metadata" onClick={() => setRelabel(live.label)}>Relabel</button>}
         {live.state === "open" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`freeze-${live.label}`} onClick={() => act("freeze", async () => { await api.freezeRelease(live._id, "frozen by hand"); toast("success", `${live.label} is frozen`); })}>Freeze</button>}
         {live.state === "frozen" && <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`hotfix-${live.label}`} onClick={() => act("hotfix", async () => { const r = await api.hotfix(live._id); toast("success", `Opened hotfix ${r.label} from ${live.label}`); })}>Hotfix</button>}
         <button className="btn sm ghost-btn" disabled={!!busy} data-testid={`verify-${live.label}`} title="Recompute the root hash from everything in the release and compare"

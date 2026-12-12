@@ -80,7 +80,7 @@ pub fn actions_schema() -> Value {
                     "type": "object",
                     "properties": {
                         "type": {"type": "string", "enum": [
-                            "create_nodes", "enqueue", "propose_requirement_change", "set_philosophy",
+                            "create_nodes", "enqueue", "git_decision", "propose_requirement_change", "set_philosophy",
                             "write_tests", "schedule", "external_blocker",
                             "use_case_verdict", "import_mapping", "note"
                         ]}

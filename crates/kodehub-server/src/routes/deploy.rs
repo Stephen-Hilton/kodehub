@@ -42,6 +42,71 @@ fn refuse_sys_fields(body: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The properties of a release a caller may write (build spec B4.6, H-17).
+const RELEASE_FIELDS: &[&str] = &[
+    "name",
+    "major",
+    "minor",
+    "patch",
+    "prerelease",
+    "build_metadata",
+    "version",
+];
+
+/// A body with a property a release does not have is refused, not silently ignored (N-2).
+fn refuse_unknown_fields(body: &Value, also: &[&str]) -> Result<(), ApiError> {
+    let Some(o) = body.as_object() else {
+        return Err(ApiError::bad_request("a release is given as an object"));
+    };
+    if let Some(k) = o
+        .keys()
+        .find(|k| !RELEASE_FIELDS.contains(&k.as_str()) && !also.contains(&k.as_str()))
+    {
+        return Err(ApiError::bad_request(format!(
+            "`{k}` is not a property of a release. A release takes: {}{}",
+            RELEASE_FIELDS.join(", "),
+            also.iter().map(|a| format!(", {a}")).collect::<String>(),
+        )));
+    }
+    Ok(())
+}
+
+/// `version` is the whole label as text: `1.2.3`, `1.2.3-beta.1+win`, or the short form
+/// `1.2.3a` (read as the pre-release `a`, D-077). It is taken apart into the stored label
+/// properties here and is not stored itself. Returns whether the body named one.
+fn label_from_version(body: &mut Value) -> Result<bool, ApiError> {
+    let Some(o) = body.as_object_mut() else {
+        return Ok(false);
+    };
+    let Some(v) = o.remove("version") else {
+        return Ok(false);
+    };
+    let Some(text) = v.as_str() else {
+        return Err(ApiError::bad_request(
+            "`version` of a release is text such as 1.2.3 or 1.2.3-beta.1",
+        ));
+    };
+    if let Some(k) = ["major", "minor", "patch", "prerelease", "build_metadata"]
+        .iter()
+        .find(|k| o.contains_key(**k))
+    {
+        return Err(ApiError::bad_request(format!(
+            "give either `version` or the separate label properties, not both (`{k}`)"
+        )));
+    }
+    let l = kodehub_core::semver::ReleaseLabel::parse(text).map_err(ApiError::bad_request)?;
+    o.insert("major".into(), json!(l.major));
+    o.insert("minor".into(), json!(l.minor));
+    o.insert("patch".into(), json!(l.patch));
+    if let Some(p) = l.prerelease {
+        o.insert("prerelease".into(), json!(p));
+    }
+    if let Some(b) = l.build_metadata {
+        o.insert("build_metadata".into(), json!(b));
+    }
+    Ok(true)
+}
+
 /// Every release, newest first by semantic-versioning order, with where it runs.
 pub async fn list_releases(State(s): State<AppState>) -> ApiResult<Vec<Value>> {
     Ok(Json(s.store.releases_overview().await?))
@@ -70,8 +135,10 @@ pub async fn create_release(
     Extension(who): Extension<Principal>,
     body: Option<Json<Value>>,
 ) -> ApiResult<Value> {
-    let raw = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let mut raw = body.map(|b| b.0).unwrap_or_else(|| json!({}));
     refuse_sys_fields(&raw)?;
+    refuse_unknown_fields(&raw, &["based_on", "make_current"])?;
+    label_from_version(&mut raw)?;
     let mut b: NewReleaseBody =
         serde_json::from_value(raw).map_err(|e| ApiError::bad_request(e.to_string()))?;
     b.release.based_on = Some(match &b.release.based_on {
@@ -99,7 +166,17 @@ pub async fn patch_release(
     Path(k): Path<String>,
     Json(patch): Json<Value>,
 ) -> ApiResult<Value> {
+    let mut patch = patch;
     refuse_sys_fields(&patch)?;
+    refuse_unknown_fields(&patch, &[])?;
+    if label_from_version(&mut patch)? {
+        // a whole label replaces the old one: a suffix the new label leaves out is removed
+        for k in ["prerelease", "build_metadata"] {
+            if patch.get(k).is_none() {
+                patch[k] = Value::Null;
+            }
+        }
+    }
     let id = s.store.resolve_release(&k).await?;
     s.store.update_release(&id, &patch, &who.id()).await?;
     s.events

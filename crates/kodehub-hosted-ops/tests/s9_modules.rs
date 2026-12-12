@@ -434,6 +434,56 @@ async fn usage_is_metered_per_module_and_the_budget_cap_stops_new_claims() {
         ],
     );
     assert!(!ok);
+
+    // …and so is the compute each role runs with: a named level, or any amounts (F-3)
+    assert_eq!(t.store.agent_compute(&pid, "coding").await.unwrap(), None);
+    let (ok, out) = ops(
+        &t,
+        &["compute", "--project", &pid, "--role", "coding", "--level", "large"],
+    );
+    assert!(ok, "{out}");
+    let (ok, out) = ops(
+        &t,
+        &["compute", "--project", &pid, "--role", "review", "--cpu", "3", "--memory", "6Gi"],
+    );
+    assert!(ok, "{out}");
+    let (ok, out) = ops(
+        &t,
+        &["compute", "--project", &pid, "--role", "default", "--level", "small"],
+    );
+    assert!(ok, "{out}");
+    assert_eq!(
+        t.store.agent_compute(&pid, "coding").await.unwrap(),
+        Some(json!({"requests": {"cpu": "2", "memory": "4Gi"},
+                    "limits": {"cpu": "2", "memory": "4Gi"}}))
+    );
+    assert_eq!(
+        t.store.agent_compute(&pid, "review").await.unwrap().unwrap()["limits"],
+        json!({"cpu": "3", "memory": "6Gi"})
+    );
+    // a role with no level of its own takes the default level
+    assert_eq!(
+        t.store.agent_compute(&pid, "planning").await.unwrap().unwrap()["requests"],
+        json!({"cpu": "500m", "memory": "512Mi"})
+    );
+    // back to the default; a level that does not exist and a role that is not one are refused
+    let (ok, out) = ops(
+        &t,
+        &["compute", "--project", &pid, "--role", "coding", "--level", "none"],
+    );
+    assert!(ok, "{out}");
+    assert_eq!(
+        t.store.agent_compute(&pid, "coding").await.unwrap().unwrap()["requests"]["cpu"],
+        "500m"
+    );
+    for bad in [
+        vec!["compute", "--project", &pid, "--role", "coding", "--level", "enormous"],
+        vec!["compute", "--project", &pid, "--role", "sysadmin", "--level", "large"],
+        vec!["compute", "--project", &pid, "--role", "coding", "--cpu", "2"],
+    ] {
+        let (ok, out) = ops(&t, &bad);
+        assert!(!ok, "{bad:?}: {out}");
+    }
     t.stop().await;
 }
 

@@ -382,6 +382,7 @@ impl EnvironmentAgent<'_> {
                     credential.expose().to_string(),
                 )],
                 name: format!("deploy-{env}-{}", &id[..8]),
+                resources: None,
             })
             .await;
         let result: Option<Value> = match storage.get(kodehub_storage::BUCKET, &output_key).await {

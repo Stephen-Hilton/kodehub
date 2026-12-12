@@ -299,17 +299,19 @@ pub async fn remove_orphaned_project_rows(db: &Arango) -> Result<u64> {
         crate::governance::NOTIFICATIONS,
         crate::workflow::LOCKS,
     ] {
-        let n = db
+        let known: Vec<Value> = db
             .aql_raw(
-                "LET known = (FOR p IN @@projects RETURN p._key)
-                 LET gone = (FOR d IN @@c
-                               FILTER IS_STRING(d.project) AND d.project != '' AND d.project NOT IN known
-                               REMOVE d IN @@c RETURN 1)
-                 RETURN LENGTH(gone)",
-                json!({"@c": c, "@projects": crate::schema::PROJECTS}),
+                "FOR p IN @@projects RETURN p._key",
+                json!({"@projects": crate::schema::PROJECTS}),
             )
             .await?;
-        removed += n.first().and_then(Value::as_u64).unwrap_or(0);
+        removed += crate::hubs::remove_where(
+            db,
+            c,
+            "IS_STRING(d.project) AND d.project != '' AND d.project NOT IN @known",
+            json!({"known": known}),
+        )
+        .await?;
     }
     Ok(removed)
 }

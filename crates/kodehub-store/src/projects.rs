@@ -317,12 +317,9 @@ impl Store {
             crate::workflow::LOCKS,
             crate::gitsync::GIT_SYNC,
         ] {
-            self.db
-                .aql_raw(
-                    "FOR d IN @@c FILTER d.project == @p REMOVE d IN @@c",
-                    json!({"@c": c, "p": id}),
-                )
-                .await?;
+            // work items are hub members: their membership edges and the hub's counter go
+            // with them (N-14, N-19)
+            crate::hubs::remove_where(&self.db, c, "d.project == @p", json!({"p": id})).await?;
         }
         self.leave_hub(&format!("{PROJECTS}/{id}")).await?;
         self.db

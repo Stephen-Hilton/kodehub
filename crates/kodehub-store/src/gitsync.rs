@@ -38,6 +38,8 @@ const PUSH_HISTORY: usize = 500;
 /// The agent type that decides what to do with a change made in Git.
 pub const GIT_CHANGE_AGENT: &str = "architect";
 pub const GIT_CHANGE_KIND: &str = "git_change";
+/// The kind of the coding work item an applied or adapted change from Git becomes.
+pub const GIT_APPLY_KIND: &str = "apply_git_change";
 
 fn coll_of(id: &str) -> &str {
     id.split_once('/').map(|x| x.0).unwrap_or("")
@@ -861,6 +863,166 @@ impl Store {
 
     // ------------------------------------------------------------------ pull
 
+    /// The tests that exercise any of `nodes` (`tested_with`), plus the nodes that are tests
+    /// themselves: what must pass before a change to those nodes is accepted.
+    pub async fn tests_of(&self, nodes: &[String]) -> Result<Vec<String>> {
+        let mut out: BTreeSet<String> = nodes
+            .iter()
+            .filter(|n| coll_of(n) == "tests")
+            .cloned()
+            .collect();
+        let rows = self
+            .aql(
+                "FOR e IN @@tested_with FILTER e._from IN @nodes RETURN DISTINCT e._to",
+                json!({"nodes": nodes}),
+            )
+            .await?;
+        out.extend(rows.iter().filter_map(|v| v.as_str().map(str::to_string)));
+        Ok(out.into_iter().collect())
+    }
+
+    /// The decision on a change found in Git (C-20): **apply** it as it came, **adapt** it to
+    /// what the code looks like now, or **reject** it. Made by whoever holds the `git_change`
+    /// work item: the hub's architect agent (its `git_decision` action), a CLI-wrapped agent
+    /// or a person (`POST /api/sync/changes/{work_item}/decision`).
+    ///
+    /// Nothing is written into the tree here. Apply and adapt queue one ordinary coding work
+    /// item (kind `apply_git_change`) that names the nodes, carries the files and names the
+    /// tests that must pass; it goes through the usual gates (lock, review, formal tests) like
+    /// any other change, and only its acceptance changes the code. For adapt, `files` gives
+    /// the adapted content of the files that differ from what came from Git. Reject records
+    /// why and queues nothing.
+    pub async fn decide_git_change(
+        &self,
+        project: &str,
+        work_item: &str,
+        decision: &str,
+        reason: &str,
+        files: &[Value],
+        by: &str,
+    ) -> Result<Value> {
+        let key = crate::key_of(work_item).to_string();
+        let w = self.work_item(&key).await?;
+        if w["project"] != json!(project) {
+            return Err(StoreError::NotFound(format!("work item {key}")));
+        }
+        if w["kind"] != GIT_CHANGE_KIND {
+            return Err(StoreError::Invalid(format!(
+                "work item {key} is not a change from Git"
+            )));
+        }
+        if !matches!(decision, "apply" | "adapt" | "reject") {
+            return Err(StoreError::Invalid(
+                "the decision on a change from Git is apply, adapt or reject".into(),
+            ));
+        }
+        if w["git"]["decision"].is_object() {
+            return Err(StoreError::Conflict(format!(
+                "work item {key} was already decided: {}",
+                w["git"]["decision"]["decision"].as_str().unwrap_or("?")
+            )));
+        }
+        let reason = reason.trim();
+        if decision != "apply" && reason.is_empty() {
+            return Err(StoreError::Invalid(format!(
+                "say why the change is {}",
+                if decision == "adapt" { "adapted" } else { "rejected" }
+            )));
+        }
+        let mut record = json!({"decision": decision, "reason": reason, "by": by, "at": now_iso()});
+        let mut queued = Value::Null;
+        if decision != "reject" {
+            // the files as they came from Git, with the adapted content where one is given
+            let mut carried: Vec<Value> = Vec::new();
+            for f in w["task"]["files"].as_array().cloned().unwrap_or_default() {
+                let path = f["path"].as_str().unwrap_or("");
+                let adapted = files.iter().find(|a| a["path"].as_str() == Some(path));
+                let mut entry = json!({"path": path, "action": f["action"], "node": f["node"],
+                                       "component": f["component"], "content": f["content"]});
+                if let Some(a) = adapted {
+                    if decision != "adapt" {
+                        return Err(StoreError::Invalid(format!(
+                            "{path}: content is given only when the change is adapted"
+                        )));
+                    }
+                    let Some(text) = a["content"].as_str() else {
+                        return Err(StoreError::Invalid(format!(
+                            "{path}: an adapted file gives its `content`"
+                        )));
+                    };
+                    entry["content"] = json!(text);
+                    entry["adapted"] = json!(true);
+                }
+                carried.push(entry);
+            }
+            if let Some(a) = files.iter().find(|a| {
+                !carried.iter().any(|c| c["path"] == a["path"])
+            }) {
+                return Err(StoreError::Invalid(format!(
+                    "{} is not a file of this change",
+                    a["path"].as_str().unwrap_or("?")
+                )));
+            }
+            if decision == "adapt" && !carried.iter().any(|c| c["adapted"] == true) {
+                return Err(StoreError::Invalid(
+                    "an adapted change gives the adapted content of at least one file (`files`)"
+                        .into(),
+                ));
+            }
+            let nodes: Vec<String> = carried
+                .iter()
+                .filter_map(|c| c["node"].as_str().map(str::to_string))
+                .collect();
+            let acceptance = self.for_project(project).tests_of(&nodes).await?;
+            let target = match nodes.as_slice() {
+                [one] => one.clone(),
+                _ => crate::c4::project_node_of(project),
+            };
+            let label = w["based_on_release"].as_str().unwrap_or("").to_string();
+            let item = self
+                .enqueue(&NewWorkItem {
+                    project: project.into(),
+                    agent_type: "coding".into(),
+                    kind: GIT_APPLY_KIND.into(),
+                    target: Some(target),
+                    acceptance_tests: acceptance,
+                    priority: w["priority"].as_i64().unwrap_or(crate::queue::PRIORITY_NORMAL),
+                    title: Some(format!(
+                        "{} Git change {} (made against release {label})",
+                        if decision == "adapt" { "Adapt" } else { "Apply" },
+                        &w["git"]["commit"].as_str().unwrap_or("")
+                            [..w["git"]["commit"].as_str().unwrap_or("").len().min(8)],
+                    )),
+                    requested_by: Some(by.to_string()),
+                    task: json!({
+                        "source": "git", "git_change": key, "decision": decision,
+                        "reason": reason, "based_on_release": label, "git": w["task"]["git"],
+                        "files": carried,
+                        "note": "Make each node named in `files` read as the content given \
+                                 there (a `deleted` file retires its node, an `added` file is \
+                                 a new node in its component). The content was decided when \
+                                 the change from Git was compared with the current code; do \
+                                 not redesign it. The acceptance tests must pass.",
+                    }),
+                    ..Default::default()
+                })
+                .await?;
+            let ik = item["_key"].as_str().unwrap_or_default().to_string();
+            self.patch_work_item(
+                &ik,
+                json!({"based_on_release": label, "git": w["git"]}),
+            )
+            .await?;
+            record["work_item"] = json!(ik);
+            queued = json!(ik);
+        }
+        let mut git = w["git"].clone();
+        git["decision"] = record.clone();
+        self.patch_work_item(&key, json!({"git": git})).await?;
+        Ok(json!({"work_item": key, "decision": decision, "reason": reason,
+                  "queued": queued, "based_on_release": w["based_on_release"]}))
+    }
+
     /// A commit found in Git becomes a **work item**, labelled with the exact release it was
     /// made against (C-20). Nothing else is written: no version, no edge into the tree. The
     /// hub's code is what it was until the item goes through the usual gates.
@@ -996,12 +1158,21 @@ impl Store {
         let git = json!({"commit": commit, "parent": b["parent"], "author": b["author"],
                          "message": b["message"], "committed_at": b["committed_at"],
                          "remote": b["remote"].as_str().map(redact_url), "branch": b["branch"]});
+        // what the item is about and what decides it is done (H-6): the one node the commit
+        // touches (the project when it touches several), and the tests of every node touched
+        let node_list: Vec<String> = nodes.iter().cloned().collect();
+        let acceptance = self.tests_of(&node_list).await?;
+        let target = match node_list.as_slice() {
+            [one] => one.clone(),
+            _ => crate::c4::project_node_of(project),
+        };
         let w = self
             .enqueue(&NewWorkItem {
                 project: project.into(),
                 agent_type: GIT_CHANGE_AGENT.into(),
                 kind: GIT_CHANGE_KIND.into(),
-                target: Some(crate::c4::project_node_of(project)),
+                target: Some(target),
+                acceptance_tests: acceptance,
                 priority: crate::queue::PRIORITY_NORMAL,
                 title: Some(title),
                 requested_by: Some(by.to_string()),

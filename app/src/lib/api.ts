@@ -412,6 +412,8 @@ export const api = {
   /** Numbers left out are filled by the server from the previous release (patch plus one). */
   newRelease: (r: { name?: string; major?: number; minor?: number; patch?: number; prerelease?: string; build_metadata?: string; based_on?: string }) =>
     call<Release>("POST", "/api/releases", r),
+  /** Change an open release's whole label (`1.2.3-beta.1+win64`, or the short `1.2.3a`). */
+  relabelRelease: (id: string, version: string) => call<Release>("PATCH", `/api/releases/${releaseKey(id)}`, { version }),
   verifyRelease: (id: string) => call<Json>("GET", `/api/releases/${releaseKey(id)}/verify`),
   freezeRelease: (id: string, reason: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/freeze`, { reason }),
   makeCurrent: (id: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/current`),

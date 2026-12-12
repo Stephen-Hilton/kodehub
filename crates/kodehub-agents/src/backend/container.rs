@@ -85,6 +85,11 @@ impl AgentBackend for ContainerBackend {
                 env,
                 secret_env,
                 name: format!("{}-{}", role.replace([':', '_'], "-"), id),
+                // the compute level the customer chose for this role (F-3)
+                resources: match &task.project {
+                    Some(p) => self.store.agent_compute(p, &role).await.unwrap_or(None),
+                    None => None,
+                },
             })
             .await;
         let answer = self.store.agent_task_result(&id).await;

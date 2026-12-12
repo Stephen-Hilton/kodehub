@@ -542,6 +542,7 @@ button.chip { cursor: pointer; }
 .connect-banner .input { width: 240px; height: 26px; }
 .start-build { position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 6; padding: 8px 12px; display: flex; gap: 10px; align-items: center; font-size: 12px; max-width: calc(100% - 24px); border-color: rgba(52, 211, 153, 0.45); }
 .start-build .help-pop { top: auto; bottom: 22px; }
+.statusbar .help-pop { top: auto; bottom: 24px; }
 
 /* ---------------------------------------------------------------- Configuration graph (UI review §2) */
 .config-screen { overflow: hidden; }

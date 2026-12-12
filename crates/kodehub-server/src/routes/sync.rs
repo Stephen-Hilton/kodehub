@@ -77,3 +77,74 @@ pub async fn pull(
     }
     Ok(Json(out))
 }
+
+#[derive(serde::Deserialize)]
+pub struct GitDecision {
+    /// `apply`, `adapt` or `reject`.
+    pub decision: String,
+    #[serde(default)]
+    pub reason: String,
+    /// For `adapt`: `[{path, content}]`, what each differing file should read now.
+    #[serde(default)]
+    pub files: Vec<Value>,
+}
+
+/// Decide a change found in Git: apply it, adapt it or reject it (C-20). Apply and adapt queue
+/// coding work that goes through the usual gates; the `git_change` item itself is then done.
+pub async fn decide_change(
+    State(s): State<AppState>,
+    Extension(p): Extension<ProjectCtx>,
+    Extension(who): Extension<Principal>,
+    axum::extract::Path(work_item): axum::extract::Path<String>,
+    Json(b): Json<GitDecision>,
+) -> ApiResult<Value> {
+    if p.permission < kodehub_store::identity::Permission::Write {
+        return Err(crate::error::ApiError::forbidden(
+            "`write` access is required",
+        ));
+    }
+    let key = kodehub_store::key_of(&work_item).to_string();
+    let w = s.store.work_item(&key).await?;
+    // an item another agent holds is that agent's to decide
+    let mine = who
+        .session
+        .as_ref()
+        .map(|x| format!("{}/{x}", kodehub_store::workflow::AGENT_SESSIONS));
+    if w["state"] == "claimed" && w["owner"].as_str() != mine.as_deref() {
+        return Err(kodehub_store::StoreError::Conflict(format!(
+            "work item {key} is claimed by {}: its holder decides it",
+            w["owner"].as_str().unwrap_or("another agent")
+        ))
+        .into());
+    }
+    let out = s
+        .store
+        .decide_git_change(&p.id, &key, &b.decision, &b.reason, &b.files, &who.id())
+        .await?;
+    let result = json!({"git_decision": out, "change_log": b.reason});
+    match (&mine, w["state"].as_str()) {
+        (Some(owner), Some("claimed")) => {
+            s.store
+                .complete_work_item(&key, owner, json!(b.reason), result)
+                .await?;
+        }
+        _ => {
+            // decided by a person (or an agent that did not claim it): nothing is left to do
+            s.store
+                .patch_work_item(
+                    &key,
+                    json!({"state": "done", "done_at": kodehub_core::model::now_iso(),
+                           "done_with": who.id(), "result": result}),
+                )
+                .await?;
+        }
+    }
+    s.events.emit("work.updated", json!({"work_item": key}));
+    if let Some(q) = out["queued"].as_str() {
+        s.events.emit(
+            "work_item.queued",
+            json!({"work_item": q, "kind": kodehub_store::gitsync::GIT_APPLY_KIND}),
+        );
+    }
+    Ok(Json(out))
+}

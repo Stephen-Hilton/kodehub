@@ -173,6 +173,12 @@ pub async fn bootstrap_registry(db: &Arango) -> Result<()> {
             "removed rows of deleted projects from the shared collections"
         );
     }
+    // documents and hub memberships earlier builds left out of line with the ontology: each
+    // repair runs once per database (G1, G8)
+    let repairs = crate::repair::run_once(db).await?;
+    if !repairs.is_empty() {
+        tracing::info!(repairs = %serde_json::Value::Object(repairs), "repaired the database");
+    }
     Ok(())
 }
 

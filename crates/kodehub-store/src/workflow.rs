@@ -794,6 +794,54 @@ impl Store {
             .any(|l| Self::holds(l, session) && up.iter().any(|n| l["node"] == json!(n)))
     }
 
+    /// A lock binds everyone who writes through the hub, not only CLI-wrapped agents (F-2,
+    /// H-8): a proposed version of `node` is refused while another holder has a live lock on
+    /// the node or on something that contains it. The work item's own session (the one that
+    /// claimed it or handed it in) and a session a negotiation let in are not "another".
+    pub(crate) async fn refuse_locked_by_another(
+        &self,
+        tree: &TreeIndex,
+        node: &str,
+        work_item: &Value,
+    ) -> Result<()> {
+        let project = self.db.require_project()?;
+        let locks = self.list_locks(&project).await?;
+        if locks.is_empty() {
+            return Ok(());
+        }
+        let up = tree.ancestors(node);
+        let mine: Vec<&str> = ["owner", "submitted_by"]
+            .iter()
+            .filter_map(|k| work_item[*k].as_str())
+            .collect();
+        for l in locks
+            .iter()
+            .filter(|l| up.iter().any(|n| l["node"] == json!(n)))
+        {
+            if mine.iter().any(|s| Self::holds(l, s)) {
+                continue;
+            }
+            return Err(StoreError::Conflict(format!(
+                "{node} is locked: {} holds {} (session {}) until {}{}. Nothing may change it \
+                 until the lock is released or its lease runs out; open a negotiation about \
+                 the node to ask what the holder is doing",
+                l["agent_name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .or(l["agent"].as_str())
+                    .unwrap_or("another agent"),
+                l["node"].as_str().unwrap_or(""),
+                l["holder"].as_str().unwrap_or(""),
+                l["lease_expires"].as_str().unwrap_or("?"),
+                l["work_item"]
+                    .as_str()
+                    .map(|w| format!(" for work item {w}"))
+                    .unwrap_or_default(),
+            )));
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------------------ checkout
 
     /// A code or test node of the current release as a file: path, content, hash.
@@ -1041,6 +1089,14 @@ impl Store {
             );
         }
         if proposals.is_empty() && existing.is_empty() {
+            if w["agent_type"] == crate::docs::DOC_AGENT {
+                // documentation work has no files: the document itself is the hand-in (DOC-8)
+                return Err(StoreError::Invalid(format!(
+                    "work item {wi} is documentation work: it is finished by writing the \
+                     document of {} with `write_document`, not by submitting files",
+                    w["target"].as_str().unwrap_or("its node")
+                )));
+            }
             // nothing changed: nothing is written (C-8)
             return Ok(
                 json!({"accepted": true, "changed": [], "unchanged": unchanged,

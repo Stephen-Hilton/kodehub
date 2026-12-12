@@ -37,6 +37,9 @@ pub struct Register {
     pub password: String,
     #[serde(default)]
     pub display_name: String,
+    /// The hub of users the new user joins; the top hub when left out (N-15).
+    #[serde(default)]
+    pub hub: Option<String>,
 }
 
 pub async fn status(State(s): State<AppState>) -> ApiResult<Value> {
@@ -58,10 +61,14 @@ pub async fn register(State(s): State<AppState>, Json(b): Json<Register>) -> Api
     if st["open_registration"] != true {
         return Err(forbid("registration is closed; ask an admin"));
     }
-    let user = s
-        .store
-        .register_user(&b.username, &b.password, &b.display_name)
-        .await?;
+    let user = kodehub_store::hubs::creating_in_hub(
+        &s.store,
+        "users",
+        b.hub.as_deref(),
+        s.store
+            .register_user(&b.username, &b.password, &b.display_name),
+    )
+    .await?;
     let (token, _) = s.store.login(&b.username, &b.password).await?;
     Ok(Json(json!({"token": token, "user": user})))
 }
@@ -106,9 +113,20 @@ pub async fn me(State(s): State<AppState>, Extension(p): Extension<Principal>) -
     } else {
         vec![]
     };
+    // the caller's time zone, found by walking up: the user, its hubs, the cluster (N-5,
+    // N-17). The web application shows exact times in it.
+    let time_zone = if p.is_human() {
+        s.store
+            .resolve_inherited(&p.id(), "time_zone")
+            .await
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     Ok(Json(json!({
         "principal": p, "human": p.is_human(), "user": user,
         "actor_class": kodehub_store::audit::actor_class(&p), "orgs": orgs,
+        "time_zone": time_zone,
     })))
 }
 
@@ -157,6 +175,9 @@ pub struct NewProject {
     /// Owner org (default: the caller).
     #[serde(default)]
     pub org: Option<String>,
+    /// The hub of projects it joins; the top hub when left out (N-15).
+    #[serde(default)]
+    pub hub: Option<String>,
     /// Users to share with: `{user: permission}`.
     #[serde(default)]
     pub share_users: std::collections::BTreeMap<String, String>,
@@ -182,10 +203,14 @@ pub async fn create_project(
     Json(b): Json<NewProject>,
 ) -> ApiResult<Value> {
     human(&p)?;
-    let created = s
-        .store
-        .create_owned_project(&p, &b.name, &b.description, b.org.as_deref())
-        .await?;
+    let created = kodehub_store::hubs::creating_in_hub(
+        &s.store,
+        "projects",
+        b.hub.as_deref(),
+        s.store
+            .create_owned_project(&p, &b.name, &b.description, b.org.as_deref()),
+    )
+    .await?;
     let id = created["id"].as_str().unwrap_or_default().to_string();
     for (u, perm) in &b.share_users {
         s.store
@@ -483,6 +508,9 @@ pub async fn list_orgs(
 #[derive(Deserialize)]
 pub struct NewOrg {
     pub name: String,
+    /// The hub of orgs it joins; the top hub when left out (N-15).
+    #[serde(default)]
+    pub hub: Option<String>,
 }
 
 pub async fn create_org(
@@ -491,7 +519,15 @@ pub async fn create_org(
     Json(b): Json<NewOrg>,
 ) -> ApiResult<Value> {
     human(&p)?;
-    Ok(Json(s.store.create_org(&p, &b.name).await?))
+    Ok(Json(
+        kodehub_store::hubs::creating_in_hub(
+            &s.store,
+            "orgs",
+            b.hub.as_deref(),
+            s.store.create_org(&p, &b.name),
+        )
+        .await?,
+    ))
 }
 
 pub async fn org_members(
@@ -556,6 +592,9 @@ pub struct NewAgent {
     /// (build spec O-4, O-8).
     #[serde(default)]
     pub worker: bool,
+    /// The hub of remote agents it joins; the top hub when left out (N-15).
+    #[serde(default)]
+    pub hub: Option<String>,
 }
 
 pub async fn create_agent_user(
@@ -564,10 +603,13 @@ pub async fn create_agent_user(
     Json(b): Json<NewAgent>,
 ) -> ApiResult<Value> {
     human(&p)?;
-    let mut created = s
-        .store
-        .create_agent_user(&p, &b.name, b.org.as_deref())
-        .await?;
+    let mut created = kodehub_store::hubs::creating_in_hub(
+        &s.store,
+        "remote_agents",
+        b.hub.as_deref(),
+        s.store.create_agent_user(&p, &b.name, b.org.as_deref()),
+    )
+    .await?;
     if b.worker {
         let key = created["key"].as_str().unwrap_or_default().to_string();
         let acts_for = created["acts_for"].clone();

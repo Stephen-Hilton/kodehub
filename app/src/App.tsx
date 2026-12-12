@@ -346,7 +346,7 @@ function Shell({ me }: { me: Json }) {
         onLive={() => { setAt(null); setCompareAt(null); }} />
       <StatusBar environment={environment} setEnvironment={setEnvironment} environments={data.environments} settings={data.settings} health={health}
         onSetToken={(t) => api.patchAgents({ token_env: t }).then(() => toast("success", t ? `New agent work will use ${t}` : "Agents will use the claude CLI login")).catch((e) => toast("error", e.message))}
-        onSetBackend={(b) => api.patchAgents({ backend: b }).then(() => toast("success", `Agent backend: ${b}`)).catch((e) => toast("error", e.message))}
+        project={project} admin={!!me?.principal?.is_admin} onConfigure={() => setScreen("configuration")}
         onReleases={() => setScreen("configuration")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
       {terminalOpen && <TerminalDock onClose={() => setTerminalOpen(false)} resizer={null} />}
       {editor && editor.key && editor.key !== selectedReq && <ReqHighlight k={editor.key} set={setSelectedReq} />}

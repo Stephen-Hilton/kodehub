@@ -30,6 +30,7 @@ pub mod proposals;
 pub mod queries;
 pub mod queue;
 pub mod releases;
+pub mod repair;
 pub mod rollback;
 pub mod schedules;
 pub mod schema;

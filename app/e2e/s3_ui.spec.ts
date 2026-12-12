@@ -1135,7 +1135,11 @@ test("C3.4 C3.5 find, layout, time slider, status bar and terminal are kept; peo
   await expect(bar.getByTestId("env-select")).toHaveValue("dev");
   await bar.getByTestId("env-select").selectOption("test");
   await expect(bar.getByTestId("env-select")).toHaveValue("test");
-  await expect(bar.getByTestId("backend-select")).toHaveValue("recorded");
+  // the backend is shown, not chosen, here: one place sets it (the project node of the
+  // Configuration graph), and the bar uses the same names
+  await expect(bar.getByTestId("backend-select")).toHaveCount(0);
+  await expect(bar.getByTestId("backend-effective")).toHaveAttribute("data-backend", "recorded");
+  await expect(bar.getByTestId("backend-effective")).toHaveText("Recorded (demo and tests)");
   await expect(bar.getByTestId("open-releases")).toBeVisible();
   // the terminal opens from the bar and runs a command
   await bar.getByTestId("toggle-terminal").click();

@@ -149,6 +149,67 @@ impl Store {
         Ok(node)
     }
 
+    /// DOC-5 and DOC-8 for an agent outside the hub (a customer's remote agent, a CLI-wrapped
+    /// agent): may it write the document of `node`? The agent that wrote the code never
+    /// documents it. Returns:
+    /// - `Ok(Ok(Some(item)))`: yes, and its session holds the claimed documentation work item
+    ///   `item` for this node, which the write completes;
+    /// - `Ok(Ok(None))`: yes (an agent doing documentation with no work item for the node);
+    /// - `Ok(Err(why))`: no. It holds a claimed work item that is not documentation work (it
+    ///   is the coding agent right now), or it wrote the node's current version.
+    pub async fn remote_document_author(
+        &self,
+        who: &crate::Principal,
+        node: &str,
+    ) -> Result<std::result::Result<Option<String>, String>> {
+        let node = self.doc_node(node)?;
+        let project = self.db.require_project()?;
+        if let Some(session) = who.session.as_ref() {
+            let session = format!("{}/{session}", crate::workflow::AGENT_SESSIONS);
+            let held = self
+                .g_aql(
+                    "FOR w IN @@w FILTER w.project == @p AND w.owner == @s AND w.state == 'claimed'
+                       RETURN {key: w._key, agent_type: w.agent_type, kind: w.kind, target: w.target}",
+                    json!({"@w": WORK_ITEMS, "p": project, "s": session}),
+                )
+                .await?;
+            let is_doc = |w: &Value| w["agent_type"] == DOC_AGENT;
+            if let Some(w) = held.iter().find(|w| {
+                is_doc(w)
+                    && w["target"]
+                        .as_str()
+                        .and_then(|t| self.doc_node(t).ok())
+                        .is_some_and(|t| t == node)
+            }) {
+                return Ok(Ok(w["key"].as_str().map(str::to_string)));
+            }
+            if let Some(w) = held.iter().find(|w| !is_doc(w)) {
+                return Ok(Err(format!(
+                    "this agent session holds the {} work item {}: node documents are written \
+                     by a documentation agent, never by the agent that changes the code \
+                     (DOC-5). Hand the work in; a separate agent started with the \
+                     documentation profile takes the `document_node` item that follows",
+                    w["agent_type"].as_str().unwrap_or("coding"),
+                    w["key"].as_str().unwrap_or("?"),
+                )));
+            }
+        }
+        if matches!(coll_of(&node), "code") {
+            if let Some(v) = self.tree(None).await?.version(&node) {
+                let vdoc = self.get_node(v).await?;
+                if vdoc["created_by"] == json!(who.id()) {
+                    return Ok(Err(format!(
+                        "{} wrote the current version of {node}: node documents are never \
+                         written by the agent that wrote the code (DOC-5). A separate agent \
+                         with the documentation profile writes it",
+                        who.id()
+                    )));
+                }
+            }
+        }
+        Ok(Ok(None))
+    }
+
     pub(crate) async fn doc_by_id(&self, doc_id: &str) -> Result<Option<Value>> {
         match self.db.get("docs", crate::key_of(doc_id), None).await {
             Ok(d) => Ok(Some(d)),
@@ -383,7 +444,21 @@ impl Store {
                 if let Some(p) = t.parent.get(node) {
                     parents.push(p.clone());
                     if *p == project_node {
-                        parents.push(t.root.clone());
+                        // every open release that holds the context summarizes it, not only
+                        // the current one (DOC-6); a frozen release's document never changes
+                        for r in self.list_releases().await? {
+                            let Some(rid) = r["_id"].as_str() else {
+                                continue;
+                            };
+                            if r["state"] == "frozen" {
+                                continue;
+                            }
+                            if rid == t.root
+                                || self.tree(Some(rid)).await?.parent.get(node) == Some(p)
+                            {
+                                parents.push(rid.to_string());
+                            }
+                        }
                     }
                 }
             }

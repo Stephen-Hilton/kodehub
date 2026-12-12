@@ -67,6 +67,22 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ReleaseCmd,
     },
+    /// Build targets of a compiled container or component: show N | set N linux,macos | clear N
+    BuildTargets {
+        #[command(subcommand)]
+        cmd: BuildTargetsCmd,
+    },
+    /// Inherited properties (color, language, time_zone, rate_limit): show ID | set ID PROP VALUE | clear ID PROP
+    Inherited {
+        #[command(subcommand)]
+        cmd: InheritedCmd,
+    },
+    /// Hubs and their defaults: list | new PARENT NAME | members HUB | move MEMBER HUB |
+    /// defaults HUB JSON | cluster-defaults JSON (changes need the system admin)
+    Hub {
+        #[command(subcommand)]
+        cmd: HubCmd,
+    },
     /// Deploy a release into an environment (production waits for a human approval
     /// in the app).
     Deploy { release: String, env: String },
@@ -305,7 +321,21 @@ enum ConfigCmd {
 enum AgentCmd {
     /// Start any agent harness with any shell command and wrap it:
     /// kodehub agent start -- clauded 2
+    ///
+    /// The agent talks to Kodehub through a local MCP endpoint the CLI serves. Claude Code is
+    /// given it by itself (`--mcp-config` is added to the command, also when the command is
+    /// a shell function or alias that runs `claude`). Any other harness: say how it takes an
+    /// MCP server with --mcp-args, or read KODEHUB_MCP_URL / KODEHUB_MCP_TOKEN /
+    /// KODEHUB_MCP_CONFIG from the environment.
     Start {
+        /// How the harness is told about the Kodehub tools: auto (default), claude or none.
+        #[arg(long, default_value = "auto")]
+        harness: String,
+        /// Arguments added to the command for a harness that is not Claude Code. `{config}`
+        /// is the MCP config file, `{url}` the endpoint, `{token}` its loopback token:
+        /// --mcp-args '--mcp-url {url} --mcp-token {token}'
+        #[arg(long)]
+        mcp_args: Option<String>,
         /// Where the agent works and checked-out files go (default: the current directory).
         #[arg(long)]
         dir: Option<std::path::PathBuf>,
@@ -347,10 +377,95 @@ enum ProfileCmd {
 }
 
 #[derive(Subcommand)]
+enum BuildTargetsCmd {
+    /// The platforms a container or component is built for, and where the value comes from.
+    Show { node: String },
+    /// Declare them: kodehub build-targets set components/api linux,macos
+    Set {
+        node: String,
+        /// Comma-separated: linux, macos, windows.
+        targets: String,
+    },
+    /// Remove the node's own list, so it takes its container's again.
+    Clear { node: String },
+}
+
+#[derive(Subcommand)]
+enum InheritedCmd {
+    /// Every inherited property of a node with its value and where it comes from. The id is
+    /// collection/key: a node of the open project, or users/…, remote_agents/…, orgs/…,
+    /// projects/….
+    Show { id: String },
+    /// Set one explicitly: kodehub inherited set containers/auth-service color blue
+    Set {
+        id: String,
+        property: String,
+        /// Text, or JSON for a number or a list.
+        value: String,
+    },
+    /// Clear the node's own value, so it inherits again.
+    Clear { id: String, property: String },
+}
+
+#[derive(Subcommand)]
+enum HubCmd {
+    /// The cluster and every hub: parent, defaults, member count.
+    List {
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// A child hub: kodehub hub new users Sales --defaults '{"time_zone":"Europe/Paris"}'
+    New {
+        parent: String,
+        name: String,
+        #[arg(long)]
+        description: Option<String>,
+        /// JSON: values for the members' inherited properties.
+        #[arg(long)]
+        defaults: Option<String>,
+    },
+    /// The members of a hub of orgs, users, remote agents or projects.
+    Members { hub: String },
+    /// Move a node into another hub of its kind: kodehub hub move users/bob users.sales
+    Move { member: String, hub: String },
+    /// Replace a hub's defaults: kodehub hub defaults users.sales '{"time_zone":"UTC"}'
+    Defaults { hub: String, defaults: String },
+    /// Replace the installation-wide defaults: kodehub hub cluster-defaults '{"time_zone":"UTC"}'
+    ClusterDefaults { defaults: String },
+}
+
+/// A node id of the open project, or of an account-level node (which has its own route).
+fn account_node(id: &str) -> bool {
+    ["users/", "remote_agents/", "orgs/", "projects/"]
+        .iter()
+        .any(|p| id.starts_with(p))
+}
+
+/// A command-line value as JSON when it reads as JSON (a number, a list), else as text.
+fn value_arg(v: &str) -> Value {
+    match serde_json::from_str::<Value>(v) {
+        Ok(j) if !j.is_string() => j,
+        _ => json!(v),
+    }
+}
+
+fn json_arg(what: &str, v: &str) -> anyhow::Result<Value> {
+    let j: Value =
+        serde_json::from_str(v).map_err(|e| anyhow::anyhow!("{what} must be JSON: {e}"))?;
+    if !j.is_object() {
+        anyhow::bail!("{what} must be a JSON object, such as '{{\"time_zone\":\"UTC\"}}'");
+    }
+    Ok(j)
+}
+
+#[derive(Subcommand)]
 enum ReleaseCmd {
     /// Open a new release from the current one and make it current. Numbers left out are
     /// filled from the previous release (patch plus one).
     New {
+        /// The whole label as text instead of the separate numbers: 1.2.3, 1.2.3-beta.1+win,
+        /// or 1.2.3a (read as the pre-release `a`).
+        version: Option<String>,
         #[arg(long)]
         name: Option<String>,
         #[arg(long)]
@@ -610,15 +725,27 @@ async fn real_main() -> anyhow::Result<()> {
         Cmd::Config { .. } | Cmd::McpTools | Cmd::NewFile { .. } | Cmd::MoveFile { .. } => {}
         Cmd::Agent { cmd } => match cmd {
             AgentCmd::Signal { .. } => {}
-            AgentCmd::Start { dir, name, command } => {
+            AgentCmd::Start {
+                harness,
+                mcp_args,
+                dir,
+                name,
+                command,
+            } => {
                 if c.token.is_none() {
                     anyhow::bail!(
                         "no credential: run `kodehub config set --hub <address> --token-stdin --project <project>` first"
                     );
                 }
+                let harness = match mcp_args {
+                    Some(a) => kodehub_cli::agent::Harness::Args(a),
+                    None => kodehub_cli::agent::Harness::parse(&harness)
+                        .map_err(|e| anyhow::anyhow!(e))?,
+                };
                 let code = kodehub_cli::agent::start(
                     c,
                     kodehub_cli::agent::StartOptions {
+                        harness,
                         command: kodehub_cli::agent::command_line(&command),
                         workdir: match dir {
                             Some(d) => d,
@@ -880,6 +1007,7 @@ async fn real_main() -> anyhow::Result<()> {
         Cmd::Proposals { open } => pretty(&c.tool("list_proposals", &json!({"open": open})).await?),
         Cmd::Release { cmd } => match cmd {
             ReleaseCmd::New {
+                version,
                 name,
                 major,
                 minor,
@@ -890,6 +1018,7 @@ async fn real_main() -> anyhow::Result<()> {
                 // only what was given is sent: the server fills the rest
                 let mut args = serde_json::Map::new();
                 for (k, v) in [
+                    ("version", json!(version)),
                     ("name", json!(name)),
                     ("major", json!(major)),
                     ("minor", json!(minor)),
@@ -918,6 +1047,94 @@ async fn real_main() -> anyhow::Result<()> {
             ReleaseCmd::Diff { from, to } => pretty(
                 &c.call("GET", &format!("/api/releases/{from}/diff/{to}"), None)
                     .await?,
+            ),
+        },
+        Cmd::BuildTargets { cmd } => match cmd {
+            BuildTargetsCmd::Show { node } => {
+                pretty(&c.tool("get_build_targets", &json!({"node": node})).await?)
+            }
+            BuildTargetsCmd::Set { node, targets } => {
+                let list: Vec<&str> = targets
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                pretty(
+                    &c.tool(
+                        "set_build_targets",
+                        &json!({"node": node, "build_targets": list}),
+                    )
+                    .await?,
+                )
+            }
+            BuildTargetsCmd::Clear { node } => {
+                pretty(&c.tool("set_build_targets", &json!({"node": node})).await?)
+            }
+        },
+        Cmd::Inherited { cmd } => {
+            let get = |id: &str| -> (&'static str, &'static str) {
+                if account_node(id) {
+                    ("get_account_inherited", "set_account_inherited")
+                } else {
+                    ("get_inherited", "set_inherited")
+                }
+            };
+            match cmd {
+                InheritedCmd::Show { id } => pretty(&c.tool(get(&id).0, &json!({"id": id})).await?),
+                InheritedCmd::Set {
+                    id,
+                    property,
+                    value,
+                } => pretty(
+                    &c.tool(
+                        get(&id).1,
+                        &json!({"id": id, "property": property, "value": value_arg(&value)}),
+                    )
+                    .await?,
+                ),
+                InheritedCmd::Clear { id, property } => pretty(
+                    &c.tool(get(&id).1, &json!({"id": id, "property": property}))
+                        .await?,
+                ),
+            }
+        }
+        Cmd::Hub { cmd } => match cmd {
+            HubCmd::List { kind } => pretty(&c.tool("list_hubs", &json!({"kind": kind})).await?),
+            HubCmd::New {
+                parent,
+                name,
+                description,
+                defaults,
+            } => {
+                let mut args = json!({"parent": parent, "name": name});
+                if let Some(d) = description {
+                    args["description"] = json!(d);
+                }
+                if let Some(d) = defaults {
+                    args["defaults"] = json_arg("--defaults", &d)?;
+                }
+                pretty(&c.tool("create_hub", &args).await?)
+            }
+            HubCmd::Members { hub } => {
+                pretty(&c.tool("list_hub_members", &json!({"hub": hub})).await?)
+            }
+            HubCmd::Move { member, hub } => pretty(
+                &c.tool("move_hub_member", &json!({"hub": hub, "member": member}))
+                    .await?,
+            ),
+            HubCmd::Defaults { hub, defaults } => pretty(
+                &c.tool(
+                    "update_hub",
+                    &json!({"hub": hub, "defaults": json_arg("defaults", &defaults)?}),
+                )
+                .await?,
+            ),
+            HubCmd::ClusterDefaults { defaults } => pretty(
+                &c.tool(
+                    "set_cluster_defaults",
+                    &json!({"defaults": json_arg("defaults", &defaults)?}),
+                )
+                .await?,
             ),
         },
         Cmd::Deploy { release, env } => pretty(

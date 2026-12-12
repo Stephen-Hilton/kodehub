@@ -121,6 +121,48 @@ async fn author(s: &AppState, who: &Principal) -> Result<(String, bool), ApiErro
     }
 }
 
+/// DOC-5 for an agent outside the hub: the agent that wrote the code does not document it.
+/// Returns the documentation work item the write completes, when the caller's session holds
+/// one for this node.
+async fn remote_author_check(
+    s: &AppState,
+    who: &Principal,
+    node: &str,
+) -> Result<Option<String>, ApiError> {
+    if !who.is_remote_agent() {
+        return Ok(None);
+    }
+    s.store
+        .remote_document_author(who, node)
+        .await?
+        .map_err(ApiError::forbidden)
+}
+
+/// A documentation work item a CLI-wrapped agent claimed is done once its document is
+/// written: nothing else has to close it (DOC-8).
+async fn finish_document_item(
+    s: &AppState,
+    who: &Principal,
+    item: Option<String>,
+    written: &Value,
+) -> Result<(), ApiError> {
+    let (Some(item), Some(session)) = (item, who.session.as_ref()) else {
+        return Ok(());
+    };
+    let owner = format!("{}/{session}", kodehub_store::workflow::AGENT_SESSIONS);
+    s.store
+        .complete_work_item(
+            &item,
+            &owner,
+            json!({"summary": format!("wrote the document of {}", written["node"].as_str().unwrap_or("the node"))}),
+            json!({"document": written["id"], "version": written["version"],
+                   "proposal": written.get("proposed").cloned().unwrap_or(Value::Null)}),
+        )
+        .await?;
+    s.events.emit("work.updated", json!({"work_item": item}));
+    Ok(())
+}
+
 fn write_of(b: WriteBody, by: String, human: bool) -> (String, DocWrite) {
     (
         b.node,
@@ -142,8 +184,13 @@ pub async fn create(
     Json(b): Json<WriteBody>,
 ) -> ApiResult<Value> {
     let (by, human) = author(&s, &who).await?;
+    let item = remote_author_check(&s, &who, &b.node).await?;
     let (node, w) = write_of(b, by, human);
-    let v = s.store.create_document(&node, &w).await?;
+    let mut v = s.store.create_document(&node, &w).await?;
+    finish_document_item(&s, &who, item.clone(), &v).await?;
+    if let Some(i) = item {
+        v["completed_work_item"] = json!(i);
+    }
     s.events
         .emit("document.changed", json!({"node": v["node"]}));
     Ok(Json(v))
@@ -156,8 +203,13 @@ pub async fn put(
     Json(b): Json<WriteBody>,
 ) -> ApiResult<Value> {
     let (by, human) = author(&s, &who).await?;
+    let item = remote_author_check(&s, &who, &b.node).await?;
     let (node, w) = write_of(b, by, human);
-    let v = s.store.write_document(&node, &w).await?;
+    let mut v = s.store.write_document(&node, &w).await?;
+    finish_document_item(&s, &who, item.clone(), &v).await?;
+    if let Some(i) = item {
+        v["completed_work_item"] = json!(i);
+    }
     s.events
         .emit("document.changed", json!({"node": v["node"]}));
     Ok(Json(v))
@@ -227,4 +279,48 @@ pub async fn refresh(
     Ok(Json(json!({
         "queued": queued.iter().map(|w| json!({"work_item": w["_key"], "node": w["target"]})).collect::<Vec<_>>(),
     })))
+}
+
+#[derive(Deserialize)]
+pub struct ImageBody {
+    /// The image bytes, base64. PNG, JPEG, GIF or WebP; the type is read from the bytes.
+    pub data: String,
+}
+
+/// Upload an image for the project's documents into object storage (DOC-11). The answer
+/// carries the reference to put in a document: `![alt](object:<name>)`.
+pub async fn upload_image(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Json(b): Json<ImageBody>,
+) -> ApiResult<Value> {
+    use base64::Engine as _;
+    // whoever may write a document may add its pictures
+    author(&s, &who).await?;
+    let raw = b.data.split_once("base64,").map(|x| x.1).unwrap_or(&b.data);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw.trim())
+        .map_err(|e| ApiError::bad_request(format!("`data` is not base64: {e}")))?;
+    Ok(Json(s.store.put_document_image(bytes).await?))
+}
+
+/// A document image, from object storage. Its name is its content hash, so it never changes.
+pub async fn image(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let (bytes, media) = s.store.document_image(&name).await?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, media),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
