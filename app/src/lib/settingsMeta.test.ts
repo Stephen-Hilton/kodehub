@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cadenceRows, cadenceValue, capError, gitRemoteProblem, numberError, withCap, withCompute, COMPUTE_LEVELS, NOT_SHOWN, PROJECT_SETTINGS, SHOWN_ON_OTHER_NODES } from "./settingsMeta";
+import { cadenceRows, cadenceValue, capError, gitRemoteProblem, hubRoleOf, hubRunsAgent, numberError, withCap, withCompute, withHubRole, COMPUTE_LEVELS, HUB_AGENT_ROLES, NOT_SHOWN, PROJECT_SETTINGS, SHOWN_ON_OTHER_NODES } from "./settingsMeta";
 
 describe("setting explanations (build spec C1.3 to C1.5, C1.7)", () => {
   it("every row says what it does and what its default is", () => {
@@ -100,5 +100,35 @@ describe("compute levels of an agent type (build spec F-3)", () => {
     expect(withCompute({ coding: { cpu: "3", memory: "6Gi" } }, "coding", "medium")).toEqual({ coding: "medium" });
     expect(COMPUTE_LEVELS.map((l) => l.value)).toEqual(["small", "medium", "large", "xlarge"]);
     expect(SHOWN_ON_OTHER_NODES.agent_compute).toContain("agent type");
+  });
+});
+
+describe("who does an agent role's work (hub_runs.agent_roles)", () => {
+  it("by default this installation's agents take every role", () => {
+    for (const v of [undefined, null, {}, { agent_roles: null }, { testing: true, build_release: true, agent_roles: null }]) {
+      for (const r of HUB_AGENT_ROLES) expect(hubRunsAgent(v, r), `${JSON.stringify(v)} ${r}`).toBe(true);
+    }
+    expect(hubRunsAgent({ agent_roles: [] }, "coding")).toBe(false);
+    expect(hubRunsAgent({ agent_roles: ["review"] }, "review")).toBe(true);
+  });
+  it("custom types and the import agent go with planning; other types are not handed over", () => {
+    expect(hubRoleOf("custom:policy")).toBe("planning");
+    expect(hubRoleOf("import")).toBe("planning");
+    expect(hubRoleOf("coding")).toBe("coding");
+    expect(hubRoleOf("sysadmin")).toBeNull();
+    expect(hubRunsAgent({ agent_roles: ["coding"] }, "custom:policy")).toBe(false);
+    expect(hubRunsAgent({ agent_roles: [] }, "sysadmin")).toBe(true);
+  });
+  it("handing a role over and taking it back keeps the rest of the setting", () => {
+    const mine = withHubRole({ testing: false, build_release: true, agent_roles: null }, "coding", false);
+    expect(mine).toEqual({ testing: false, build_release: true, agent_roles: HUB_AGENT_ROLES.filter((r) => r !== "coding") });
+    expect(hubRunsAgent(mine, "coding")).toBe(false);
+    expect(hubRunsAgent(mine, "review")).toBe(true);
+    const both = withHubRole(mine, "test_author", false);
+    expect(both.agent_roles).toEqual(HUB_AGENT_ROLES.filter((r) => r !== "coding" && r !== "test_author"));
+    // back again: all eight is stored as null, the default
+    expect(withHubRole(withHubRole(both, "coding", true), "test_author", true)).toEqual({ testing: false, build_release: true, agent_roles: null });
+    expect(withHubRole(undefined, "custom:policy", false).agent_roles).toEqual(HUB_AGENT_ROLES.filter((r) => r !== "planning"));
+    expect(withHubRole({ agent_roles: [] }, "sysadmin", true)).toEqual({ agent_roles: [] });
   });
 });

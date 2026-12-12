@@ -207,6 +207,18 @@ pub async fn create_node(
 ) -> ApiResult<Value> {
     client_write(&c, &doc)?;
     let v = s.store.insert_node(&c, doc).await?;
+    // a context hangs from the project node (N-20): it is placed as it is made, so it has a
+    // version and is in the open release like one added on the Design graph. A container or
+    // a component is placed by the `contains` edge from its parent, which the caller adds;
+    // until then the invariant check reports it.
+    if c == "contexts" {
+        if let Some(id) = v["_id"].as_str() {
+            let project = s.store.project_node()?;
+            s.store
+                .insert_edge("contains", &project, id, json!({}))
+                .await?;
+        }
+    }
     s.events
         .emit("node.changed", json!({"id": v["_id"], "change": "created"}));
     Ok(Json(v))

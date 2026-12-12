@@ -691,7 +691,68 @@ impl Store {
         let id = self.db.qid(id)?;
         Self::inh_prop_check(&id, prop)?;
         let chain = self.inheritance_chain(&id).await?;
+        if id.starts_with("agents/") && prop == "model" {
+            return self.pick_agent_model(&chain).await;
+        }
         Ok(Self::pick(&chain, prop))
+    }
+
+    /// The model an agent type runs on and where the value comes from (N-5, A10.2
+    /// `agents.model`, D-143). One resolver, used by the inherited-property API and by the
+    /// engine that starts the agent, so what is reported is what runs:
+    /// 1. the agent type's own `model`;
+    /// 2. the model setting when someone set it on the project, its organization or its
+    ///    owner (`agent_model`; `documentation_model` for the documentation agent);
+    /// 3. a default on the hub chain or the cluster;
+    /// 4. for the documentation agent, the setting's built-in default.
+    ///
+    /// Otherwise the value is null: nobody chose, and the role runs on the model it is built
+    /// with (`via: "role"`).
+    pub async fn agent_model(&self, role: &str) -> Result<Value> {
+        let doc = self.agent(role).await?;
+        let id = doc["_id"].as_str().unwrap_or_default().to_string();
+        let chain = self.inheritance_chain(&id).await?;
+        self.pick_agent_model(&chain).await
+    }
+
+    async fn pick_agent_model(&self, chain: &[(&'static str, Value)]) -> Result<Value> {
+        let text = |v: &Value| v.as_str().is_some_and(|m| !m.trim().is_empty());
+        let own = Self::pick(&chain[..chain.len().min(1)], "model");
+        if text(&own["value"]) {
+            return Ok(own);
+        }
+        let agent = &chain[0].1;
+        let is_doc = agent["name"] == crate::docs::DOC_AGENT;
+        let key = if is_doc {
+            "documentation_model"
+        } else {
+            "agent_model"
+        };
+        let project = self.db.require_project()?;
+        let setting = self
+            .resolve_settings(&project, None)
+            .await?
+            .get(key)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let from_setting = |layer: &Value| {
+            json!({"property": "model", "value": setting["value"], "inherited": true,
+                   "source": format!("settings/{key}"), "via": "setting", "layer": layer})
+        };
+        if text(&setting["value"]) && setting["source"] != "default" {
+            return Ok(from_setting(&setting["source"]));
+        }
+        let rest = Self::pick(&chain[chain.len().min(1)..], "model");
+        if text(&rest["value"]) {
+            return Ok(rest);
+        }
+        if is_doc && text(&setting["value"]) {
+            return Ok(from_setting(&json!("default")));
+        }
+        Ok(
+            json!({"property": "model", "value": null, "inherited": false, "source": null,
+                  "via": "role"}),
+        )
     }
 
     /// Every inherited property of a node: `{id, type, properties: {<name>: {...}}}`.
@@ -707,7 +768,12 @@ impl Store {
         let chain = self.inheritance_chain(&id).await?;
         let mut props = serde_json::Map::new();
         for p in o.inherited_props(coll) {
-            props.insert(p.name.clone(), Self::pick(&chain, &p.name));
+            let v = if coll == "agents" && p.name == "model" {
+                self.pick_agent_model(&chain).await?
+            } else {
+                Self::pick(&chain, &p.name)
+            };
+            props.insert(p.name.clone(), v);
         }
         Ok(json!({"id": id, "type": o.label_of(coll), "properties": props}))
     }

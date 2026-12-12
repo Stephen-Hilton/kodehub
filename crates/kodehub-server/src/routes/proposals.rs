@@ -90,7 +90,8 @@ pub async fn open(
             &b.title,
             &b.intent,
             &b.requirements,
-            b.by.as_deref().unwrap_or("human"),
+            // who asked for it (N-8): the signed-in caller, not a word that names nobody
+            &b.by.clone().unwrap_or_else(|| who.id()),
         )
         .await?;
     updated(&s, &v);
@@ -419,6 +420,7 @@ pub async fn manual_edit(
     State(s): State<AppState>,
     headers: axum::http::HeaderMap,
     Extension(p): Extension<ProjectCtx>,
+    Extension(who): Extension<Principal>,
     Json(b): Json<ManualEditBody>,
 ) -> ApiResult<Value> {
     crate::require_ui(&s, &headers)?;
@@ -447,7 +449,7 @@ pub async fn manual_edit(
             kind: "manual_edit".into(),
             target: Some(node),
             task: json!({"note": format!("Hand edit of {name} from the text view")}),
-            requested_by: Some("human".into()),
+            requested_by: Some(who.id()),
             ..Default::default()
         })
         .await?;
@@ -462,7 +464,7 @@ pub async fn manual_edit(
             &format!("Manual edit: {name}"),
             &format!("Hand edit of {name} from the text view."),
             &reqs,
-            "human",
+            &who.id(),
         )
         .await?;
     s.store

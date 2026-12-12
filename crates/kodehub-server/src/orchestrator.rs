@@ -699,12 +699,20 @@ impl Orchestrator {
             .as_str()
             .unwrap_or_else(|| kodehub_store::releases::host_platform());
         let platform = self.store.platform_if_targeted(&members, ran_on).await?;
+        // how large the stored artifact is (A10.2 `builds.size_bytes`): asked of the object
+        // store, never taken from the worker's report
+        let size_bytes = self
+            .storage
+            .size(kodehub_storage::BUCKET, akey)
+            .await
+            .unwrap_or_default();
         self.store
             .record_build(
                 bkey,
                 &target,
                 json!({"status": "ok", "storage_key": akey, "tests": manifest["tests"].as_array().map(|a| a.len()),
                        "toolchain": manifest["toolchain"], "path": akey, "platform": platform,
+                       "size_bytes": size_bytes,
                        "worker": by.id, "worker_name": by.name}),
                 &members,
                 None,

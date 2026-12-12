@@ -172,6 +172,15 @@ function Shell({ me }: { me: Json }) {
   const loadDocStatus = useCallback(() => api.documentStatus().then(setDocStatus).catch(() => {}), []);
   useEffect(() => { if (mapSeen && project) loadDocStatus(); }, [mapSeen, project, data.map, loadDocStatus]);
   useEffect(() => onKodehubEvent((e) => { if (e.type === "document.changed" && mapSeen) loadDocStatus(); }), [mapSeen, loadDocStatus]);
+  // live locks, drawn on the nodes they are on (H-8): read while the Design graph is shown
+  const [nodeLocks, setNodeLocks] = useState<Record<string, Json>>({});
+  useEffect(() => {
+    if (!project || screen !== "map") return;
+    const load = () => api.locks().then((ls) => setNodeLocks(Object.fromEntries(ls.map((l: Json) => [l.node, l])))).catch(() => {});
+    load();
+    const t = window.setInterval(load, 5000);
+    return () => window.clearInterval(t);
+  }, [project, screen]);
   const openDocPage = useCallback((node: string, release?: string | null) => {
     setBadge(null); setSelected(null);
     window.location.hash = docHash(node, release);
@@ -306,7 +315,7 @@ function Shell({ me }: { me: Json }) {
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
             <SystemMap data={data.map} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
-              <NodeBadges cy={cy} docs={at ? undefined : docStatus} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
+              <NodeBadges cy={cy} docs={at ? undefined : docStatus} locks={at ? undefined : nodeLocks} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
                 onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f.node ? { ...f, ...anchorOf(f.node.id) } : f); }}
                 onConnectChange={setConnecting} />}
@@ -396,13 +405,15 @@ function Shell({ me }: { me: Json }) {
         project={project} admin={!!me?.principal?.is_admin} onConfigure={() => setScreen("configuration")}
         onReleases={() => setScreen("configuration")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
       {terminalOpen && <TerminalDock onClose={() => setTerminalOpen(false)} resizer={null} />}
-      {editor && editor.key && editor.key !== selectedReq && <ReqHighlight k={editor.key} set={setSelectedReq} />}
+      {editor && editor.key && <ReqHighlight k={editor.key} set={setSelectedReq} />}
       {editor && <RequirementEditor reqKey={editor.key} tags={data.tags} focusEdgeCase={editor.edge} anchor={editor.anchor} onClose={() => setEditor(null)} />}
     </div>
   );
 }
 
-/** While a requirement is open in the editor, light its path on the map. */
+/** When a requirement is opened in the editor, light its path on the map: once, when it opens.
+ *  Clearing the pill (×, Escape) while the editor stays open leaves it cleared (C3.3); opening
+ *  another requirement lights that one. */
 function ReqHighlight({ k, set }: { k: string; set: (k: string) => void }) {
   useEffect(() => { set(k); }, [k, set]);
   return null;

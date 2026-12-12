@@ -1410,6 +1410,71 @@ async fn a_finished_context_syncs_while_an_unfinished_one_waits() {
     t.stop().await;
 }
 
+/// C-15, C-16: a sync at container granularity also writes the README of the context the
+/// container sits in, so every folder it makes has its README and the top README's
+/// "explore the code" links lead to files that are in the repository.
+#[tokio::test]
+async fn a_container_sync_carries_the_readme_of_its_context() {
+    let t = seeded("s8cr").await;
+    let c = cli(&t);
+    let r = Remote::new();
+    set_project(&t, "git_sync_granularity", json!("container")).await;
+    pass_all_but(&t, &[]).await;
+    let plan = kodehub_cli::sync::plan(&c).await.unwrap();
+    assert_eq!(plan["push"][0]["kind"], "container", "{plan}");
+    let out = kodehub_cli::sync::push(&c, &r.opts(), &r.work)
+        .await
+        .unwrap();
+    assert!(out["pushed"][0]["commit"].is_string(), "{out}");
+    let tree = r.tree();
+    for path in [
+        "README.md",
+        "src/authentication/README.md",
+        "src/authentication/auth-service/README.md",
+    ] {
+        assert!(tree.contains_key(path), "{path} is missing: {tree:?}");
+    }
+    // every link of the top README into the repository leads to a file that is there
+    let top = r.file("README.md");
+    assert!(top.contains("](src/authentication/README.md)"), "{top}");
+    let mut links = 0;
+    for part in top.split("](").skip(1) {
+        let target = part.split(')').next().unwrap_or_default();
+        if target.starts_with("src/") || target.starts_with("docs/") {
+            links += 1;
+            assert!(
+                tree.contains_key(target),
+                "README.md links to {target}, which is not in the repository: {tree:?}"
+            );
+        }
+    }
+    assert!(links >= 1, "{top}");
+    // every folder under src/ that the sync made has its README (C-15)
+    let folders: std::collections::BTreeSet<String> = tree
+        .keys()
+        .filter(|p| p.starts_with("src/"))
+        .filter_map(|p| p.rsplit_once('/').map(|x| x.0.to_string()))
+        .flat_map(|d| {
+            let parts: Vec<&str> = d.split('/').collect();
+            (2..=parts.len().min(4))
+                .map(|n| parts[..n].join("/"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for d in &folders {
+        assert!(
+            tree.contains_key(&format!("{d}/README.md")),
+            "{d} has no README.md: {tree:?}"
+        );
+    }
+    // a second run changes nothing
+    let out = kodehub_cli::sync::push(&c, &r.opts(), &r.work)
+        .await
+        .unwrap();
+    assert_eq!(out["pushed"][0]["commit"], Value::Null, "{out}");
+    t.stop().await;
+}
+
 /// C-10: a context or container is complete only when its use cases pass as well as its
 /// tests. Here every test inside the unit passes, and the unit still waits, because a live
 /// use case that exercises it is proved by a test that has not passed.

@@ -265,6 +265,7 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
 export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
   agent_caps: "each agent type node (At most this many at once)",
   agent_compute: "each agent type node (Compute)",
+  hub_runs: "each agent type node (Who does this work): the roles this installation's own agents take; the Testing and Build parts are set by hosted-ops",
   test_cadence: "the Test schedule node (rows of level and interval)",
   db_backup_hours: "the Backups node",
   backup_destination: "the Backups node (Where whole-hub backups go)",
@@ -286,7 +287,6 @@ export const NOT_SHOWN: Record<string, string> = {
   test_levels_up: "registered, but no code reads it yet",
   agent_model: "the model for every agent role without one of its own; the model of a role is set on its agent type",
   ephemeral_containers: "applies to the whole installation (app scope only): how many build, test and agent containers run at once",
-  hub_runs: "set by the hosted service (hosted-ops), not in a project: which modules Kodehub itself runs",
 };
 
 export const CADENCE_LEVELS = ["code", "component", "container", "context", "project"] as const;
@@ -388,4 +388,40 @@ export function gitRemoteProblem(raw: string): string | null {
   const user = authority.slice(0, at);
   const ssh = scheme === "ssh" || scheme === "git+ssh" || scheme === "ssh+git";
   return ssh && /^[A-Za-z0-9._-]+$/.test(user) ? null : why;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type HubRunsValue = any;
+
+/** The agent roles of the `hub_runs` setting (the server's `AGENT_ROLES`): the work this
+ *  installation's own agents can take. */
+export const HUB_AGENT_ROLES = ["planning", "architect", "coding", "test_author", "design", "documentation", "review", "security"] as const;
+
+/** The role an agent type's work goes with: the `import` agent and a project's own custom
+ *  types go with planning, as on the server (`HubRuns::runs_agent`). Null: not a role that
+ *  can be handed over (it is not listed in `hub_runs`). */
+export function hubRoleOf(agentType: string): string | null {
+  if (agentType === "import" || agentType.startsWith("custom:")) return "planning";
+  return (HUB_AGENT_ROLES as readonly string[]).includes(agentType) ? agentType : null;
+}
+
+/** True when this installation's own agents do the work of an agent type (`agent_roles`
+ *  null or missing means every role). */
+export function hubRunsAgent(hubRuns: HubRunsValue, agentType: string): boolean {
+  const role = hubRoleOf(agentType);
+  if (!role) return true;
+  const roles = hubRuns?.agent_roles;
+  return !Array.isArray(roles) || roles.includes(role);
+}
+
+/** `hub_runs` with an agent type's role given to this installation's agents (`hub` true) or
+ *  to the project's own agents, which take it through the Kodehub CLI (`hub` false). The
+ *  other parts of the setting are kept; all eight roles is stored as null, as the default is. */
+export function withHubRole(hubRuns: HubRunsValue, agentType: string, hub: boolean): HubRunsValue {
+  const role = hubRoleOf(agentType);
+  const base = { ...(hubRuns ?? {}) };
+  if (!role) return base;
+  const now: string[] = Array.isArray(base.agent_roles) ? base.agent_roles : [...HUB_AGENT_ROLES];
+  const next = HUB_AGENT_ROLES.filter((r) => (r === role ? hub : now.includes(r)));
+  return { ...base, agent_roles: next.length === HUB_AGENT_ROLES.length ? null : next };
 }

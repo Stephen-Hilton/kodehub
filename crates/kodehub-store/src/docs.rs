@@ -254,6 +254,29 @@ impl Store {
         })
     }
 
+    /// Refuse a `written_against` that is not a version of `node` (DOC-4).
+    async fn check_written_against(&self, node: &str, version: &str) -> Result<()> {
+        let ok = match coll_of(node) {
+            // the project has no versions; a release is its own version
+            "projects" => false,
+            "releases" => version == node,
+            _ => !self
+                .aql(
+                    "FOR e IN @@has_version FILTER e._from == @n AND e._to == @v LIMIT 1 RETURN 1",
+                    json!({"n": node, "v": version}),
+                )
+                .await?
+                .is_empty(),
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(StoreError::Invalid(format!(
+                "written_against: {version} is not a version of {node}"
+            )))
+        }
+    }
+
     // ------------------------------------------------------------------ writing
 
     /// Create the document of a node with its first revision. A node has at most one active
@@ -310,8 +333,15 @@ impl Store {
                 "{doc_id} documents a frozen release: it takes no more revisions"
             )));
         }
+        // `written_against` is the exact version of the documented node (DOC-4): a caller may
+        // name an earlier version of this node (the one the text was written from), never a
+        // version that does not exist or that belongs to another node
         let written_against = match &w.written_against {
-            Some(v) => Some(self.db.qid(v)?),
+            Some(v) => {
+                let v = self.db.qid(v)?;
+                self.check_written_against(node, &v).await?;
+                Some(v)
+            }
             None => self.node_version_now(node).await?,
         };
         let pins_json = pins.map(|p| serde_json::to_string(p).unwrap_or_default());

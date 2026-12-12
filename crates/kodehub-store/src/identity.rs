@@ -233,7 +233,24 @@ pub fn public_user(u: &Value) -> Value {
         "default_project": u["default_project"],
         // a worker or CI identity: it takes build and test work and reports results (O-8)
         "worker": u["worker"] == true,
+        // optional properties of A10.2: a person's e-mail address; a remote agent's public
+        // profile and when it last called the hub
+        "email": u["email"], "profile": u["profile"], "last_seen_at": u["last_seen_at"],
     })
+}
+
+/// A plausible e-mail address: one `@` with text on both sides, a dot in the domain, no
+/// spaces, at most 254 characters. Nothing is sent to it; the check keeps obvious slips out.
+pub fn valid_email(e: &str) -> bool {
+    let Some((local, domain)) = e.split_once('@') else {
+        return false;
+    };
+    e.len() <= 254
+        && !local.is_empty()
+        && !domain.contains('@')
+        && domain.split('.').count() >= 2
+        && domain.split('.').all(|p| !p.is_empty())
+        && !e.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 impl Store {
@@ -584,6 +601,64 @@ impl Store {
             .g_patch(REMOTE_AGENTS, agent, &json!({"worker": worker}))
             .await?;
         Ok(public_user(&u))
+    }
+
+    /// Set or clear (`None`) a person's e-mail address (A10.2 `users.email`, optional).
+    pub async fn set_user_email(&self, user: &str, email: Option<&str>) -> Result<Value> {
+        let email = email.map(str::trim).filter(|e| !e.is_empty());
+        if let Some(e) = email {
+            if !valid_email(e) {
+                return Err(StoreError::Invalid(format!(
+                    "`{e}` is not an e-mail address"
+                )));
+            }
+        }
+        let u = self.g_patch(USERS, user, &json!({"email": email})).await?;
+        Ok(public_user(&u))
+    }
+
+    /// Set or clear (`None`) the public profile a remote agent points at (A10.2
+    /// `remote_agents.profile`, optional): where its signed, versioned agent profile is
+    /// published. The hub stores the reference; it does not fetch it.
+    pub async fn set_agent_profile(
+        &self,
+        by: &Principal,
+        agent: &str,
+        profile: Option<&str>,
+    ) -> Result<Value> {
+        if !self.controls_agent(by, agent).await? {
+            return Err(StoreError::Invalid(format!(
+                "you do not manage agent `{agent}`"
+            )));
+        }
+        let profile = profile.map(str::trim).filter(|p| !p.is_empty());
+        if let Some(p) = profile {
+            if p.len() > 500 || p.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(StoreError::Invalid(
+                    "a profile is a reference (an address or an id) without spaces, at most 500 characters".into(),
+                ));
+            }
+        }
+        let u = self
+            .g_patch(REMOTE_AGENTS, agent, &json!({"profile": profile}))
+            .await?;
+        Ok(public_user(&u))
+    }
+
+    /// Note that a remote agent called the hub (A10.2 `remote_agents.last_seen_at`). Written
+    /// at most once a minute per agent, so a busy agent costs one write a minute.
+    pub async fn touch_agent_seen(&self, agent: &str) -> Result<()> {
+        let now = chrono::Utc::now();
+        let cutoff = (now - chrono::Duration::seconds(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        self.g_aql(
+            "FOR u IN @@u FILTER u._key == @k
+               FILTER u.last_seen_at == null OR u.last_seen_at < @cutoff
+               UPDATE u WITH {last_seen_at: @now} IN @@u",
+            json!({"@u": REMOTE_AGENTS, "k": agent, "cutoff": cutoff, "now": now_iso()}),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn acts_for_of(&self, agent: &str) -> Result<Option<String>> {

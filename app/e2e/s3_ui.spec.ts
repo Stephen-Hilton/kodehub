@@ -639,12 +639,13 @@ test("C2.3 releases are nodes on the Configuration graph; there is no Releases t
   const rel = await openConfigNode(page, "releases");
   await expect(rel.getByTestId("next-release-label")).toHaveText("0.1.1");
   await rel.getByTestId("cut-release").click();
-  await expect.poll(releaseTexts).toEqual(["0.1.0\nopen", "0.1.1\nopen · current"]);
+  // (one stream: the release before the new one is frozen, D-142)
+  await expect.poll(releaseTexts).toEqual(["0.1.0\nfrozen", "0.1.1\nopen · current"]);
   await rel.getByTestId("release-minor").fill("2");
   await rel.getByTestId("release-patch").fill("0");
   await expect(rel.getByTestId("next-release-label")).toHaveText("0.2.0");
   await rel.getByTestId("cut-release").click();
-  await expect.poll(releaseTexts).toEqual(["0.1.0\nopen", "0.1.1\nopen", "0.2.0\nopen · current"]);
+  await expect.poll(releaseTexts).toEqual(["0.1.0\nfrozen", "0.1.1\nfrozen", "0.2.0\nopen · current"]);
   await page.keyboard.press("Escape");
   // they are the server's releases, by label, each attached under the Releases node of the project
   const releases: Json[] = await get(request, c, "/api/releases");
@@ -660,7 +661,7 @@ test("C2.3 releases are nodes on the Configuration graph; there is no Releases t
   // a release node opens that release, with its root hash (Part B)
   await settled(page, "__kodehubConfigCy");
   const one = await openConfigNode(page, releases.find((r) => r.label === "0.1.1")!._id);
-  await expect(one.getByTestId("release-state-0.1.1")).toHaveText("open");
+  await expect(one.getByTestId("release-state-0.1.1")).toHaveText("frozen");
   await expect(one.getByTestId("release-root-hash")).toHaveText(/^[0-9a-f]{16}…$/);
   await page.keyboard.press("Escape");
   // the status bar's Releases button leads to the graph, not to a tab of its own
@@ -1716,4 +1717,309 @@ test("F-3 the compute level of an agent type is chosen on its node", async ({ pa
   // a level that does not exist is refused by the hub
   const bad = await request.put(`/api/scopes/project:${c.project}/settings/agent_compute`, { headers: c.headers, data: { value: { coding: "enormous" } } });
   expect(bad.status()).toBe(400);
+});
+
+// ------------------------------------------------------------------------------ gaps, pass 2
+// What the second review found (docs/decisions.md D-142 to D-150).
+
+test("C3.1 C6.8 small nodes keep their badges and documentation button, drawn no smaller than legible", async ({ page, request }) => {
+  const c = await newProject(request, "SmallNodes", {}, true);
+  const map: Json = await get(request, c, "/api/map");
+  const docs: Json = await get(request, c, "/api/documents/status");
+  await openApp(page, c);
+  await designAt(page, "symbol");
+  const shown = (await nodeIds(page, "__kodehubCy")).filter((id) => map.nodes.some((n: Json) => n.id === id));
+  expect(shown.length).toBeGreaterThan(10);
+  const counts = async () => ({
+    rows: await page.locator(".badge-layer .node-badges").count(),
+    life: await page.locator('.badge-layer [data-testid^="badge-life-"]').count(),
+    doc: await page.locator('.badge-layer [data-testid^="badge-doc-"]').count(),
+    reqs: await page.locator('.badge-layer [data-testid^="badge-reqs-"]').count(),
+  });
+  await expect.poll(async () => (await counts()).rows).toBe(shown.length);
+  const atFit = await counts();
+  expect(atFit.life).toBe(shown.length);
+  expect(atFit.doc).toBe(shown.filter((id) => docs[id]).length);
+  expect(atFit.doc).toBeGreaterThan(0);
+  expect(atFit.reqs).toBeGreaterThan(0);
+
+  // at the fitted size no box's badges cover the badges of a node inside it: a box whose row
+  // would is drawn with the row on its top edge
+  const covered = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll<HTMLElement>(".badge-layer .node-badges")].map((e) => ({ id: e.dataset.testid!, r: e.getBoundingClientRect() }));
+    const isBox = (id: string) => /^badges-(contexts|containers|components)\//.test(id);
+    const out: string[] = [];
+    for (const a of rows.filter((x) => isBox(x.id))) for (const b of rows.filter((x) => !isBox(x.id))) {
+      if (a.r.width && b.r.width && a.r.left < b.r.right && b.r.left < a.r.right && a.r.top < b.r.bottom && b.r.top < a.r.bottom) out.push(`${a.id} covers ${b.id}`);
+    }
+    return out;
+  });
+  expect(covered).toEqual([]);
+  expect(await page.locator('.badge-layer .node-badges[data-on-edge="true"]').count(), "a box with a node at its top carries its row on the edge").toBeGreaterThan(0);
+  // so the badge of a box is hit by a real click, not one covered by a neighbour's
+  await page.getByTestId("badge-tests-components/credential-verification").click();
+  await expect(page.getByTestId("overlay-tests")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // zoom far out: every node is small now, and none of them loses a badge
+  const code = map.nodes.find((n: Json) => n.label === "hash_password").id as string;
+  await page.evaluate((id) => {
+    const cy = (window as Json).__kodehubCy;
+    const n = cy.getElementById(id);
+    cy.zoom({ level: 0.3, position: n.position() });
+  }, code);
+  await settled(page, "__kodehubCy");
+  const small = await nodeRect(page, "__kodehubCy", code);
+  expect(small.x2 - small.x1, "the node is drawn small").toBeLessThan(70);
+  await expect.poll(counts).toEqual(atFit);
+  // the badges shrink with the graph, but never below the legible size
+  const row = page.getByTestId("badges-code/hash_password");
+  await expect(row).toHaveAttribute("data-badge-scale", "0.550");
+  await expect(row).toHaveClass(/compact|tiny/);
+  const life = (await page.getByTestId("badge-life-code/hash_password").boundingBox())!;
+  expect(life.height, "a badge on a small node is still big enough to read and hit").toBeGreaterThanOrEqual(7);
+  const fontPx = await page.getByTestId("badge-life-code/hash_password").evaluate((e) => parseFloat(getComputedStyle(e).fontSize) * 0.55);
+  expect(fontPx).toBeGreaterThanOrEqual(5);
+  // and they stay on their node
+  expect(Math.abs(life.x - small.x1)).toBeLessThanOrEqual(12);
+  expect(life.y + life.height).toBeLessThanOrEqual(small.y1 + 3);
+  expect(life.y).toBeGreaterThanOrEqual(small.y1 - 19);
+  // the documentation button of a small node works: the document is one click away
+  const documented = shown.find((id) => docs[id] && id.startsWith("components/") && id.endsWith(".password-hashing"))!;
+  expect(documented, "the component password-hashing can have a document").toBeTruthy();
+  const box = await nodeRect(page, "__kodehubCy", documented);
+  expect(box.x2 - box.x1, "the component is drawn small too").toBeLessThan(150);
+  const doc = page.getByTestId("badge-doc-components/password-hashing");
+  await expect(doc).toHaveCount(1);
+  await doc.evaluate((e) => (e as HTMLElement).click());
+  await expect(page.getByTestId("overlay-doc")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // zoomed in, the badges are at their full size and no bigger
+  await page.evaluate((id) => {
+    const cy = (window as Json).__kodehubCy;
+    cy.zoom({ level: 1.6, position: cy.getElementById(id).position() });
+    cy.center(cy.getElementById(id));
+  }, code);
+  await settled(page, "__kodehubCy");
+  await expect(row).toHaveAttribute("data-badge-scale", "1.000");
+  await expect(row).not.toHaveClass(/tiny/);
+});
+
+test("C3 the Start the build bar does not cover the graph", async ({ page, request }) => {
+  const c = await newProject(request, "BarClear", { contexts: ["Web System", "Payments", "Catalog", "Shipping", "Accounts", "Search"] });
+  await openApp(page, c);
+  await designAt(page, "context");
+  const bar = await still(page.getByTestId("start-build-bar"));
+  const ids = await nodeIds(page, "__kodehubCy", ".k-context, [level = 'context']");
+  const all = ids.length ? ids : await nodeIds(page, "__kodehubCy");
+  expect(all.length).toBeGreaterThanOrEqual(6);
+  for (const id of all) {
+    const n = await nodeRect(page, "__kodehubCy", id);
+    expect(apart(bar, n), `the bar covers ${id}: bar y ${Math.round(bar.y)}..${Math.round(bar.y + bar.height)}, node y ${Math.round(n.y1)}..${Math.round(n.y2)}`).toBe(true);
+  }
+  // the canvas itself ends above the bar, so a fit can never put a node under it
+  const canvas = (await page.locator(".map-wrap .map-canvas").boundingBox())!;
+  expect(canvas.y + canvas.height).toBeLessThanOrEqual(bar.y + 1);
+});
+
+test("C3.3 the path pill is cleared with × while the requirement's editor is open, and stays cleared", async ({ page, request }) => {
+  const c = await newProject(request, "PillEditor", { contexts: ["Web System", "Payments"] });
+  const map: Json = await get(request, c, "/api/map");
+  const ctx = map.nodes.find((n: Json) => n.level === "context" && n.id.endsWith(".payments")).id as string;
+  const made = await request.post("/api/requirements", { headers: c.headers, data: { title: "Orders are never lost", statement: "A confirmed order survives the loss of a machine.", kind: "business", applies_to: [ctx] } });
+  expect(made.ok(), await made.text()).toBeTruthy();
+  await openApp(page, c);
+  await designAt(page, "context");
+  const pill = page.getByTestId("path-pill");
+  const editor = page.getByTestId("requirement-editor");
+  const lit = () => page.evaluate(() => { const cy = (window as Json).__kodehubCy; return { hl: cy.nodes(".hl").length as number, dim: cy.nodes(".dim").length as number }; });
+  const openIt = async () => {
+    await page.getByTestId("badge-reqs-contexts/payments").click();
+    await page.getByTestId("overlay-requirements").getByTestId("cascade").getByRole("button", { name: /Orders are never lost/ }).click();
+    await expect(editor).toBeVisible();
+  };
+  await openIt();
+  await expect(pill).toContainText("Path of Orders are never lost");
+  await expect.poll(async () => (await lit()).hl).toBeGreaterThan(0);
+
+  // × with the editor still open: the pill and the highlight go, and do not come back
+  await pill.getByRole("button", { name: "Clear highlight" }).click();
+  await expect(pill).toHaveCount(0);
+  await expect.poll(lit).toEqual({ hl: 0, dim: 0 });
+  // typing in the editor re-renders the app: still cleared
+  await editor.getByTestId("req-statement").fill("A confirmed order survives the loss of any one machine.");
+  await page.waitForTimeout(600);
+  await expect(pill).toHaveCount(0);
+  expect(await lit()).toEqual({ hl: 0, dim: 0 });
+  await expect(editor).toBeVisible();
+  await expect(editor.getByTestId("req-statement")).toHaveValue("A confirmed order survives the loss of any one machine.");
+
+  // closing and opening the requirement again lights its path again
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await openIt();
+  await expect(pill).toContainText("Path of Orders are never lost");
+});
+
+test("C1.6 C2.1 a new agent type's name is checked in the form before anything is sent", async ({ page, request }) => {
+  const c = await newProject(request, "AgentName", { contexts: ["Web System"] });
+  await openApp(page, c);
+  await openConfiguration(page);
+  const sent: string[] = [];
+  const failed: string[] = [];
+  page.on("request", (r) => { if (r.method() === "PUT" && r.url().includes("/api/agent-types/")) sent.push(decodeURIComponent(new URL(r.url()).pathname)); });
+  page.on("response", (r) => { if (r.status() >= 500) failed.push(`${r.status()} ${r.url()}`); });
+  await page.getByTestId("add-agent-type").click();
+  const name = page.getByTestId("agent-type-name");
+  const add = page.getByTestId("agent-type-add");
+  const error = page.getByTestId("agent-type-error");
+  await expect(add).toBeDisabled();
+  for (const [bad, says] of [
+    ["perf tuner", "Use letters, digits, - and _ only (no spaces)"],
+    ["a.b", "Use letters, digits, - and _ only"],
+    ["-x", "starting with a letter or digit"],
+    ["x".repeat(41), "at most 40 characters"],
+    ["coding", "There is already an agent type named coding"],
+  ] as const) {
+    await name.fill(bad);
+    await expect(error, bad).toContainText(says);
+    await expect(add, bad).toBeDisabled();
+    await expect(name).toHaveAttribute("aria-invalid", "true");
+    await name.press("Enter");
+  }
+  expect(sent, "nothing was sent for a refused name").toEqual([]);
+  // a good name: no error, and the type is made
+  await name.fill("perf-tuner");
+  await expect(error).toHaveCount(0);
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect.poll(async () => await nodeIds(page, "__kodehubConfigCy", ".k-agent")).toContain("agent:custom:perf-tuner");
+  expect(sent).toEqual(["/api/agent-types/custom:perf-tuner"]);
+  // the same name again is refused in the form
+  await settled(page, "__kodehubConfigCy");
+  await page.getByTestId("add-agent-type").click();
+  await name.fill("Perf-Tuner");
+  await expect(error).toContainText("There is already an agent type named Perf-Tuner");
+  await expect(add).toBeDisabled();
+  expect(failed, "no call failed with a server error").toEqual([]);
+  // the hub refuses the same names by itself, with a sentence, never a database error
+  const direct = await request.put(`/api/agent-types/${encodeURIComponent("custom:perf tuner")}`, { headers: c.headers, data: { prompt: "x", permissions: [] } });
+  expect(direct.status()).toBe(400);
+  expect((await direct.json()).error).toContain("letters, digits");
+});
+
+test("H-8 H-10 H-11 the Work tab shows the agents connected through the CLI, their locks and negotiations; a lock is drawn on its node", async ({ page, request }) => {
+  const c = await newProject(request, "LiveAgents", {}, true);
+  // the project's own agents take coding work (the hub's do not)
+  const mine = await request.put(`/api/scopes/project:${c.project}/settings/hub_runs`, { headers: c.headers, data: { value: { agent_roles: [] } } });
+  expect(mine.ok(), await mine.text()).toBeTruthy();
+  const post = async (url: string, data: Json, token = c.token) => {
+    const r = await request.post(url, { headers: { ...c.headers, authorization: `Bearer ${token}` }, data });
+    expect(r.ok(), `${url}: ${await r.text()}`).toBeTruthy();
+    return r.json();
+  };
+  await openApp(page, c);
+  await page.getByTestId("tab-work").click();
+  const panel = page.getByTestId("live-agents");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId("live-agents-empty")).toHaveText("No agent is connected through the CLI.");
+  await expect(panel.getByTestId("live-agents-count")).toHaveText("0 alive");
+  await panel.getByTestId("help-live-agents").click();
+  await expect(panel.getByTestId("help-live-agents-text")).toContainText("after three missed heartbeats the session has ended, its work goes back to the queue and its locks are released");
+  await panel.getByTestId("help-live-agents").click();
+
+  // two wrapped agents; the first claims work and locks the node it changes. The first one's
+  // heartbeat is 3 s (its lease is three of them), so the test can let it die later
+  const b = await post("/api/agent-sessions", { pid: 4102, host: "laptop", command: "codex", name: "bob" });
+  const beat = await request.put(`/api/scopes/project:${c.project}/settings/agent_heartbeat_secs`, { headers: c.headers, data: { value: 3 } });
+  expect(beat.ok(), await beat.text()).toBeTruthy();
+  const a = await post("/api/agent-sessions", { pid: 4101, host: "laptop", command: "claude --dangerously-skip", name: "ada" });
+  const alive = () => post(`/api/agent-sessions/${a.session}/heartbeat`, {}, a.token);
+  const keep = setInterval(() => { void alive().catch(() => {}); }, 1500);
+  const wa = await post("/api/work-items", { agent_type: "coding", kind: "implement", target: "code/hash_password" });
+  const wb = await post("/api/work-items", { agent_type: "coding", kind: "implement", target: "code/hash_password", task: { instructions: "second change" } });
+  await post("/api/workflow/claim", { work_item: wa._key }, a.token);
+  await post("/api/workflow/claim", { work_item: wb._key }, b.token);
+  await post("/api/workflow/locks", { nodes: ["code/hash_password"], work_item: wa._key }, a.token);
+
+  await expect(panel.getByTestId("live-agents-count")).toHaveText("2 alive");
+  const rowA = panel.getByTestId(`agent-session-${a.session}`);
+  await expect(rowA).toContainText("ada");
+  await expect(rowA).toContainText("claude · on laptop · pid 4101");
+  await expect(rowA).not.toContainText("dangerously");
+  await expect(panel.getByTestId(`agent-session-state-${a.session}`)).toHaveText("alive");
+  await expect(panel.getByTestId(`agent-session-${b.session}`)).toContainText("bob");
+  await expect(panel.getByTestId("locks-count")).toHaveText("1 lock");
+  const lock = panel.getByTestId("lock-code/hash_password");
+  await expect(lock).toContainText("held by ada");
+  await expect(lock).toContainText(`for ${wa._key}`);
+
+  // the second agent needs the same node: the lock is refused and a negotiation is opened
+  const refused = await request.post("/api/workflow/locks", { headers: { ...c.headers, authorization: `Bearer ${b.token}` }, data: { nodes: ["code/hash_password"], work_item: wb._key } });
+  expect(refused.status()).toBe(409);
+  await post("/api/workflow/negotiations", { node: "code/hash_password", work_item: wb._key }, b.token);
+  const talk = (await get(request, c, "/api/workflow/negotiations")).negotiations[0];
+  await expect(panel.getByTestId("negotiations-count")).toHaveText("1 open negotiation");
+  await expect(panel.getByTestId(`negotiation-${talk._key}`)).toContainText("hash_password");
+  await expect(panel.getByTestId(`negotiation-${talk._key}`)).toContainText("negotiating");
+
+  // on the Design graph the locked node carries a padlock that says who holds it
+  await designAt(page, "symbol");
+  const padlock = page.getByTestId("badge-lock-code/hash_password");
+  await expect(padlock).toHaveCount(1);
+  await expect(padlock).toHaveAttribute("title", new RegExp(`^Locked by .* for ${wa._key}`));
+  await expect(page.locator('.badge-layer [data-testid^="badge-lock-"]')).toHaveCount(1);
+
+  // the first agent's process dies: no heartbeat comes. Three intervals later its lock is
+  // gone from the node, its row is gone, and its work is queued again
+  clearInterval(keep);
+  await expect(padlock).toHaveCount(0, { timeout: 30_000 });
+  await page.getByTestId("tab-work").click();
+  await expect(panel.getByTestId("live-agents-count")).toHaveText("1 alive");
+  await expect(panel.getByTestId(`agent-session-${a.session}`)).toHaveCount(0);
+  await expect(panel.getByTestId("locks-count")).toHaveText("0 locks");
+  const item = ((await get(request, c, "/api/work-items")) as Json[]).find((w) => w._key === wa._key);
+  expect(item.state).toBe("queued");
+  expect(item.owner ?? null).toBeNull();
+  // ended sessions are shown on request, with how they ended
+  await panel.getByTestId("live-agents-ended").check();
+  await expect(panel.getByTestId(`agent-session-${a.session}`)).toHaveAttribute("data-live", "false");
+  await expect(panel.getByTestId(`agent-session-state-${a.session}`)).toHaveText("expired");
+});
+
+test("A5.5 who does an agent type's work is chosen on its node", async ({ page, request }) => {
+  const c = await newProject(request, "WhoRuns", { contexts: ["Web System"] });
+  const stored = async () => (await get(request, c, `/api/scopes/project:${c.project}/settings`)).resolved.hub_runs.value;
+  const ALL = ["planning", "architect", "coding", "test_author", "design", "documentation", "review", "security"];
+  await openApp(page, c);
+  await openConfiguration(page);
+  const coding = await openConfigNode(page, "agent:coding");
+  const select = coding.getByTestId("agent-runs-select");
+  await expect(select).toHaveValue("hub");
+  await coding.getByTestId("help-agent-runs").click();
+  const help = coding.getByTestId("help-agent-runs-text");
+  await expect(help).toContainText("Default: this hub's own agents");
+  await expect(help).toContainText("the hub leaves this type's work in the queue for agents you start with the Kodehub CLI");
+  await expect(help).toContainText("It changes this agent type only.");
+  await coding.getByTestId("help-agent-runs").click();
+  await select.selectOption("own");
+  await expect.poll(async () => (await stored()).agent_roles).toEqual(ALL.filter((r) => r !== "coding"));
+  await expect(select).toHaveValue("own");
+  // another type is not changed by it, and says so after a reload
+  await page.reload();
+  await expect(page.getByTestId("topnav")).toBeVisible();
+  await openConfiguration(page);
+  await expect((await openConfigNode(page, "agent:review")).getByTestId("agent-runs-select")).toHaveValue("hub");
+  const again = await openConfigNode(page, "agent:coding");
+  await expect(again.getByTestId("agent-runs-select")).toHaveValue("own");
+  // back: all eight roles is the default, stored as such
+  await again.getByTestId("agent-runs-select").selectOption("hub");
+  await expect.poll(async () => (await stored()).agent_roles ?? null).toBeNull();
+  // an agent type that is no role of its own (sysadmin) has no such choice
+  const types: Json = await get(request, c, "/api/agent-types");
+  if (types.agents.some((a: Json) => a.name === "sysadmin")) {
+    await expect((await openConfigNode(page, "agent:sysadmin")).getByTestId("agent-runs")).toHaveCount(0);
+  }
 });

@@ -37,6 +37,9 @@ pub struct Register {
     pub password: String,
     #[serde(default)]
     pub display_name: String,
+    /// Optional e-mail address (A10.2 `users.email`).
+    #[serde(default)]
+    pub email: Option<String>,
     /// The hub of users the new user joins; the top hub when left out (N-15).
     #[serde(default)]
     pub hub: Option<String>,
@@ -61,7 +64,15 @@ pub async fn register(State(s): State<AppState>, Json(b): Json<Register>) -> Api
     if st["open_registration"] != true {
         return Err(forbid("registration is closed; ask an admin"));
     }
-    let user = kodehub_store::hubs::creating_in_hub(
+    let email = b.email.as_deref().map(str::trim).filter(|e| !e.is_empty());
+    if let Some(e) = email {
+        if !kodehub_store::identity::valid_email(e) {
+            return Err(ApiError::bad_request(format!(
+                "`{e}` is not an e-mail address"
+            )));
+        }
+    }
+    let mut user = kodehub_store::hubs::creating_in_hub(
         &s.store,
         "users",
         b.hub.as_deref(),
@@ -69,8 +80,42 @@ pub async fn register(State(s): State<AppState>, Json(b): Json<Register>) -> Api
             .register_user(&b.username, &b.password, &b.display_name),
     )
     .await?;
+    if email.is_some() {
+        let key = user["key"].as_str().unwrap_or_default().to_string();
+        user = s.store.set_user_email(&key, email).await?;
+    }
     let (token, _) = s.store.login(&b.username, &b.password).await?;
     Ok(Json(json!({"token": token, "user": user})))
+}
+
+#[derive(Deserialize)]
+pub struct MePatch {
+    /// The caller's e-mail address; null or empty removes it.
+    #[serde(default, deserialize_with = "present")]
+    pub email: Option<Option<String>>,
+}
+
+/// `Some(None)` for an explicit null, `None` when the property is left out.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::<String>::deserialize(d)?))
+}
+
+/// A signed-in person changes what they may change about their own account: the e-mail
+/// address (A10.2 `users.email`).
+pub async fn patch_me(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<MePatch>,
+) -> ApiResult<Value> {
+    human(&p)?;
+    let Some(email) = b.email else {
+        return Err(ApiError::bad_request(
+            "nothing to change: a person can set `email` here",
+        ));
+    };
+    Ok(Json(
+        s.store.set_user_email(&p.user, email.as_deref()).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -595,6 +640,10 @@ pub struct NewAgent {
     /// The hub of remote agents it joins; the top hub when left out (N-15).
     #[serde(default)]
     pub hub: Option<String>,
+    /// Where its signed, versioned public agent profile is published (A10.2
+    /// `remote_agents.profile`, optional).
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 pub async fn create_agent_user(
@@ -616,7 +665,37 @@ pub async fn create_agent_user(
         created = s.store.set_agent_worker(&p, &key, true).await?;
         created["acts_for"] = acts_for;
     }
+    if b.profile.as_deref().is_some_and(|x| !x.trim().is_empty()) {
+        let key = created["key"].as_str().unwrap_or_default().to_string();
+        let acts_for = created["acts_for"].clone();
+        created = s
+            .store
+            .set_agent_profile(&p, &key, b.profile.as_deref())
+            .await?;
+        created["acts_for"] = acts_for;
+    }
     Ok(Json(created))
+}
+
+#[derive(Deserialize)]
+pub struct AgentProfile {
+    /// The reference, or null to remove it.
+    pub profile: Option<String>,
+}
+
+/// Set or remove the public profile a remote agent points at.
+pub async fn set_agent_profile(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(key): Path<String>,
+    Json(b): Json<AgentProfile>,
+) -> ApiResult<Value> {
+    human(&p)?;
+    Ok(Json(
+        s.store
+            .set_agent_profile(&p, &key, b.profile.as_deref())
+            .await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -815,6 +894,10 @@ pub struct NewCredential {
     pub secret: String,
     #[serde(default)]
     pub label: String,
+    /// Optional end date (RFC 3339): from then on the credential is not used (A10.2
+    /// `secrets.expires_at`).
+    #[serde(default)]
+    pub expires_at: Option<String>,
 }
 
 fn anthropic() -> String {
@@ -829,7 +912,15 @@ pub async fn put_credential(
     human(&p)?;
     Ok(Json(
         s.store
-            .put_credential(&p, &b.scope, &b.provider, &b.kind, &b.secret, &b.label)
+            .put_credential_until(
+                &p,
+                &b.scope,
+                &b.provider,
+                &b.kind,
+                &b.secret,
+                &b.label,
+                b.expires_at.as_deref(),
+            )
             .await?,
     ))
 }

@@ -284,12 +284,30 @@ enum Scope {
 }
 
 impl Scope {
-    fn holds(&self, f: &Value) -> bool {
+    /// `above`: the context a container unit sits in. Its own files (its README) travel with
+    /// the container, so the folder above the container is never without its README and the
+    /// top README's link to it leads somewhere (C-15, C-16).
+    fn holds(&self, f: &Value, above: Option<&str>) -> bool {
         match self {
             Scope::All => true,
             Scope::Unit { field, node } => {
-                f[*field] == json!(node) || (f["context"].is_null() && f["container"].is_null())
+                f[*field] == json!(node)
+                    || (f["context"].is_null() && f["container"].is_null())
+                    || (*field == "container"
+                        && f["container"].is_null()
+                        && above.is_some_and(|a| f["context"] == json!(a)))
             }
+        }
+    }
+    /// The context of a container unit, read from the files the export lists for it.
+    fn above(&self, export: &Value) -> Option<String> {
+        match self {
+            Scope::Unit { field, node } if *field == "container" => export["files"]
+                .as_array()?
+                .iter()
+                .find(|f| f["container"] == json!(node))
+                .and_then(|f| f["context"].as_str().map(str::to_string)),
+            _ => None,
         }
     }
     /// True when a path the manifest tracks is this scope's to delete.
@@ -317,6 +335,7 @@ fn apply_export(repo: &Repo, export: &Value, scope: &Scope, unit_dir: &str) -> R
     let mut out = Applied::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut paths_by_node: BTreeMap<String, String> = BTreeMap::new();
+    let above = scope.above(export);
     for f in export["files"].as_array().cloned().unwrap_or_default() {
         let (Some(path), Some(node), Some(hash)) =
             (f["path"].as_str(), f["node"].as_str(), f["hash"].as_str())
@@ -332,7 +351,7 @@ fn apply_export(repo: &Repo, export: &Value, scope: &Scope, unit_dir: &str) -> R
                 bail!("the hub's layout writes {node} at both `{other}` and `{path}`");
             }
         }
-        if !scope.holds(&f) {
+        if !scope.holds(&f, above.as_deref()) {
             continue;
         }
         if let Some(content) = f["content"].as_str() {
@@ -1000,10 +1019,40 @@ mod tests {
         assert!(s.owns_path("tests/auth/api/x.rs", "auth"));
         assert!(!s.owns_path("src/authz/x.rs", "auth"));
         assert!(!s.owns_path("README.md", "auth"));
-        assert!(s.holds(&json!({"context": "contexts/auth", "container": null})));
-        assert!(!s.holds(&json!({"context": "contexts/store", "container": null})));
+        assert!(s.holds(
+            &json!({"context": "contexts/auth", "container": null}),
+            None
+        ));
+        assert!(!s.holds(
+            &json!({"context": "contexts/store", "container": null}),
+            None
+        ));
         // project-level files travel with any unit
-        assert!(s.holds(&json!({"context": null, "container": null})));
+        assert!(s.holds(&json!({"context": null, "container": null}), None));
+        // a container carries the files of the context above it (its README), and nothing of
+        // another context or another container
+        let c = Scope::Unit {
+            field: "container",
+            node: "containers/api".into(),
+        };
+        let export = json!({"files": [
+            {"context": "contexts/auth", "container": null, "path": "src/auth/README.md"},
+            {"context": "contexts/auth", "container": "containers/api", "path": "src/auth/api/README.md"},
+        ]});
+        let above = c.above(&export);
+        assert_eq!(above.as_deref(), Some("contexts/auth"));
+        let ctx_readme = json!({"context": "contexts/auth", "container": null});
+        assert!(c.holds(&ctx_readme, above.as_deref()));
+        assert!(!c.holds(&ctx_readme, None));
+        assert!(!c.holds(
+            &json!({"context": "contexts/store", "container": null}),
+            above.as_deref()
+        ));
+        assert!(!c.holds(
+            &json!({"context": "contexts/auth", "container": "containers/db"}),
+            above.as_deref()
+        ));
+        assert_eq!(s.above(&export), None);
         assert!(Scope::All.owns_path("anything", ""));
     }
 }

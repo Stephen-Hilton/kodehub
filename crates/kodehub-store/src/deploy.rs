@@ -749,6 +749,9 @@ impl Store {
         // optional properties are not stored as null (N-3)
         if let Some(o) = d.as_object_mut() {
             o.remove("platform");
+            if o.get("size_bytes").is_some_and(Value::is_null) {
+                o.remove("size_bytes");
+            }
         }
         if let Some(p) = &platform {
             d["platform"] = json!(p);

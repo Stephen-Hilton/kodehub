@@ -207,12 +207,44 @@ async fn labels_are_filled_saved_ordered_and_computed() {
     assert_eq!(s.resolve_release("r1").await.unwrap(), r1);
     assert!(s.resolve_release("9.9.9").await.unwrap_err().is_not_found());
 
+    // one stream (B3, D-142): opening the next release froze the one before it, so only the
+    // last one made is open on the stream, and a frozen release keeps its label
+    let states: Vec<(String, String)> = s
+        .list_releases()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["label"].as_str().unwrap().to_string(),
+                r["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let open: Vec<&str> = states
+        .iter()
+        .filter(|(_, st)| st == "open")
+        .map(|(l, _)| l.as_str())
+        .collect();
+    assert_eq!(open, ["0.2.9"], "{states:?}");
+    let err = s
+        .update_release(&r1, &json!({"patch": 5}), "test")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Immutable(_)), "{err:?}");
+    // an earlier release that is still open is a hotfix of a frozen one
+    let early = s.create_hotfix(&r1, None, "test").await.unwrap()["_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(s.get_node(&early).await.unwrap()["label"], "0.1.2");
+
     // relabelling an earlier release: the label is recomputed, and the numbers saved on the
     // releases filled from it do not move
     let before: Vec<Value> = s.list_releases().await.unwrap();
     let relabelled = s
         .update_release(
-            &r1,
+            &early,
             &json!({"minor": 0, "patch": 5, "name": "First"}),
             "test",
         )
@@ -220,7 +252,7 @@ async fn labels_are_filled_saved_ordered_and_computed() {
         .unwrap();
     assert_eq!(relabelled["label"], "0.0.5");
     assert_eq!(relabelled["name"], "First");
-    for b in before.iter().filter(|b| b["_id"] != json!(r1)) {
+    for b in before.iter().filter(|b| b["_id"] != json!(early)) {
         let now = s.get_node(b["_id"].as_str().unwrap()).await.unwrap();
         for k in ["major", "minor", "patch", "label"] {
             assert_eq!(now[k], b[k], "{k} of {} is saved once", b["_id"]);
@@ -229,7 +261,7 @@ async fn labels_are_filled_saved_ordered_and_computed() {
     assert_eq!(s.get_node(&r2_id).await.unwrap()["label"], "0.1.1");
     // clearing an optional property removes it
     let cleared = s
-        .update_release(&r1, &json!({"name": null}), "test")
+        .update_release(&early, &json!({"name": null}), "test")
         .await
         .unwrap();
     assert!(cleared.get("name").is_none());
@@ -243,23 +275,23 @@ async fn labels_are_filled_saved_ordered_and_computed() {
         json!({"nonsense": 1}),
         json!({"patch": "five"}),
     ] {
-        let err = s.update_release(&r1, &bad, "test").await.unwrap_err();
+        let err = s.update_release(&early, &bad, "test").await.unwrap_err();
         assert!(matches!(err, StoreError::Invalid(_)), "{bad}: {err:?}");
     }
     let err = s
-        .update_release(&r1, &json!({"minor": 1, "patch": 1}), "test")
+        .update_release(&early, &json!({"minor": 1, "patch": 1}), "test")
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::Conflict(_)), "{err:?}");
-    assert_eq!(s.get_node(&r1).await.unwrap()["label"], "0.0.5");
+    assert_eq!(s.get_node(&early).await.unwrap()["label"], "0.0.5");
     // a frozen release refuses edits, its label included
-    s.freeze_release(&r1, "test", "milestone").await.unwrap();
+    s.freeze_release(&early, "test", "milestone").await.unwrap();
     let err = s
-        .update_release(&r1, &json!({"patch": 6}), "test")
+        .update_release(&early, &json!({"patch": 6}), "test")
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::Immutable(_)), "{err:?}");
-    assert_eq!(s.get_node(&r1).await.unwrap()["label"], "0.0.5");
+    assert_eq!(s.get_node(&early).await.unwrap()["label"], "0.0.5");
     s.drop_db().await.unwrap();
 }
 

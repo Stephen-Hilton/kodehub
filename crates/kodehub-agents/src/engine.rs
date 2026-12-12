@@ -509,22 +509,22 @@ impl Engine {
         res
     }
 
-    /// The model the customer chose for a role (F-3): the model set on that agent type, else
-    /// the project's `agent_model` setting when someone set it. `None` = nobody chose: the
-    /// task keeps the model it was built with.
+    /// The model the customer chose for a role (F-3), from the one resolver of the inherited
+    /// `model` property (`Store::agent_model`, D-143): the model set on that agent type, else
+    /// the model setting when someone set it, else a default on the hub chain or the cluster.
+    /// `None` = nobody chose: the task keeps the model it was built with.
     async fn model_chosen_for(&self, project: &str, role: &str) -> Option<String> {
         // the documentation agent has its own, cheaper choice (`documentation_model`, DOC-7)
         if role == kodehub_store::docs::DOC_AGENT {
             return None;
         }
-        if let Ok(doc) = self.store.agent(role).await {
-            if let Some(m) = doc["model"].as_str().filter(|m| !m.trim().is_empty()) {
-                return Some(m.to_string());
-            }
-        }
-        let r = self.store.resolve_settings(project, None).await.ok()?;
-        let v = r.get("agent_model").filter(|v| v["source"] != "default")?;
-        v["value"]
+        let r = self
+            .store
+            .for_project(project)
+            .agent_model(role)
+            .await
+            .ok()?;
+        r["value"]
             .as_str()
             .filter(|m| !m.trim().is_empty())
             .map(str::to_string)
@@ -669,17 +669,17 @@ impl Engine {
             }
         }
         text.push_str("## Answer\nReturn JSON with `body` only.");
-        // its own cheap model: the agent type's, else the `documentation_model` setting
-        let model = match doc["model"].as_str().filter(|m| !m.is_empty()) {
-            Some(m) => m.to_string(),
-            None => self
-                .store
-                .setting(&project, "documentation_model")
-                .await?
-                .as_str()
-                .unwrap_or("claude-haiku-5-5")
-                .to_string(),
-        };
+        // its own cheap model, from the one resolver of the inherited `model` property: the
+        // agent type's, else the `documentation_model` setting, else a hub or cluster default
+        let model = self
+            .store
+            .for_project(&project)
+            .agent_model(kodehub_store::docs::DOC_AGENT)
+            .await?["value"]
+            .as_str()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or("claude-haiku-5-5")
+            .to_string();
         let task = AgentTask {
             role: Role::Documentation,
             system: crate::roles::system_for(&doc),

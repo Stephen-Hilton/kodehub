@@ -230,13 +230,6 @@ async fn a_release_takes_its_whole_label_and_refuses_what_it_does_not_know() {
     assert_eq!(made["build_metadata"], "win64");
     let key = made["_key"].as_str().unwrap().to_string();
 
-    // the short form
-    let short = t
-        .uok("POST", "/api/releases", Some(json!({"version": "3.2.1a"})))
-        .await;
-    assert_eq!(short["label"], "3.2.1-a", "{short}");
-    assert_eq!(short["prerelease"], "a");
-
     // an open release is relabelled; its build metadata goes when the new label has none
     let again = t
         .uok(
@@ -247,6 +240,23 @@ async fn a_release_takes_its_whole_label_and_refuses_what_it_does_not_know() {
         .await;
     assert_eq!(again["label"], "3.1.0-rc.1", "{again}");
     assert!(again.get("build_metadata").is_none_or(Value::is_null));
+
+    // the short form. Opening it freezes the release before it (one stream, D-142), which
+    // is why that one was relabelled first
+    let short = t
+        .uok("POST", "/api/releases", Some(json!({"version": "3.2.1a"})))
+        .await;
+    assert_eq!(short["label"], "3.2.1-a", "{short}");
+    assert_eq!(short["prerelease"], "a");
+    let (s, v) = t
+        .ui(
+            "PATCH",
+            &format!("/api/releases/{key}"),
+            Some(json!({"version": "3.1.0-rc.2"})),
+        )
+        .await;
+    assert_eq!(s, 409, "a frozen release is not relabelled: {v}");
+    let key = short["_key"].as_str().unwrap().to_string();
 
     // what is refused
     for (method, path, body, needle) in [

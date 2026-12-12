@@ -277,8 +277,46 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound(format!("agent session {key}")))
     }
 
+    /// Bring the records in step with leases that have run out (H-10, C-1, D-144). A session
+    /// whose lease ended is `expired` (with `ended_at`), no longer `active`; a work item whose
+    /// claim ended goes back to `queued` with no owner, and its history says whose lease ran
+    /// out; locks that ended are removed. Nothing here ends a lease: it only writes down what
+    /// the clock already decided, so a list never shows a dead agent's item as claimed.
+    /// Returns the keys of the work items put back.
+    pub async fn end_expired_leases(&self) -> Result<Vec<String>> {
+        let now = now_iso();
+        self.g_aql(
+            "FOR s IN @@s FILTER s.state == 'active' AND s.lease_expires < @now
+               UPDATE s WITH {state: 'expired', ended_at: s.lease_expires} IN @@s",
+            json!({"@s": AGENT_SESSIONS, "now": now}),
+        )
+        .await?;
+        self.g_aql(
+            "FOR l IN @@l FILTER l.lease_expires < @now REMOVE l IN @@l",
+            json!({"@l": LOCKS, "now": now}),
+        )
+        .await?;
+        let back = self
+            .g_aql(
+                "FOR w IN @@w FILTER w.state == 'claimed' AND w.lease_expires != null
+                     AND w.lease_expires < @now
+                   UPDATE w WITH {state: 'queued', owner: null, lease_expires: null, updated_at: @now,
+                                  history: APPEND(w.history || [], [{at: @now, outcome: 'lease_expired',
+                                                                     by: w.owner, lease_expired_at: w.lease_expires}])}
+                     IN @@w OPTIONS {keepNull: false}
+                   RETURN NEW._key",
+                json!({"@w": WORK_ITEMS, "now": now}),
+            )
+            .await?;
+        Ok(back
+            .iter()
+            .filter_map(|k| k.as_str().map(str::to_string))
+            .collect())
+    }
+
     /// Agent sessions of a project, newest first, each with `live` (its lease has not ended).
     pub async fn list_agent_sessions(&self, project: &str) -> Result<Vec<Value>> {
+        self.end_expired_leases().await?;
         self.g_aql(
             "FOR s IN @@s FILTER s.project == @p SORT s.started_at DESC LIMIT 200
                RETURN MERGE(UNSET(s, '_rev'), {live: s.state == 'active' AND s.lease_expires > @now})",
@@ -481,6 +519,15 @@ impl Store {
             )));
         }
         let target = self.db.qid(target)?;
+        // the target is a node of a type the ontology has (H-6): `symbols/x` names nothing.
+        // That the node itself exists is not asked, because planning work is queued about
+        // nodes that are still to be made (D-098)
+        let coll = coll_of(&target);
+        if kodehub_core::ontology::ontology().node(coll).is_none() {
+            return Err(StoreError::Invalid(format!(
+                "target `{target}`: `{coll}` is not a type of node (a target is contexts/…, containers/…, components/…, code/…, tests/…, requirements/… or projects/<id>)"
+            )));
+        }
         let mut out: Vec<String> = Vec::new();
         for a in acceptance {
             let id = self.db.qid(a.trim())?;
@@ -661,6 +708,7 @@ impl Store {
 
     /// Live locks of a project: who holds which node, until when.
     pub async fn list_locks(&self, project: &str) -> Result<Vec<Value>> {
+        self.end_expired_leases().await?;
         self.g_aql(
             "FOR l IN @@l FILTER l.project == @p AND l.lease_expires > @now SORT l.node
                RETURN UNSET(l, '_rev', '_id')",

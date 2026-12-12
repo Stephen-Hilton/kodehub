@@ -717,6 +717,12 @@ fn is_system_attr(k: &str) -> bool {
     matches!(k, "_key" | "_id" | "_rev" | "_from" | "_to")
 }
 
+/// True for `<collection>/<key>`: text that can name a node.
+fn is_node_id(s: &str) -> bool {
+    s.split_once('/')
+        .is_some_and(|(c, k)| !c.is_empty() && !k.is_empty() && !c.contains(' '))
+}
+
 impl Ontology {
     /// Internal consistency of the definition.
     fn check(&self) -> Result<(), String> {
@@ -893,6 +899,17 @@ impl Ontology {
             return Ok(());
         }
         doc.retain(|_, v| !v.is_null());
+        // `created_by` is a reference (N-8, D-085): the id of who wrote it, or `system`. A
+        // bare word a caller passed down (`seed`, `human`, `kodehub`) names no node, so the
+        // writer of the request stands in its place.
+        if props.iter().any(|p| p.name == "created_by" && p.stored()) {
+            let names_no_node = doc
+                .get("created_by")
+                .is_some_and(|v| !v.as_str().is_some_and(|s| s == "system" || is_node_id(s)));
+            if names_no_node {
+                doc.insert("created_by".into(), json!(stamp.by));
+            }
+        }
         for p in props.iter().filter(|p| p.stored()) {
             if doc.contains_key(&p.name) {
                 continue;
@@ -1762,6 +1779,26 @@ mod tests {
         );
         o.prepare_insert("contexts", &mut d, &stamp()).unwrap();
         assert_eq!(d["created_by"], "agents/x");
+        // a word that names no node is replaced by the writer of the request; `system` stays
+        for word in ["seed", "human", "kodehub", ""] {
+            let mut d = obj(
+                json!({"_key": "p.c1", "project": "p", "title": "Billing", "created_by": word}),
+            );
+            o.prepare_insert("contexts", &mut d, &stamp()).unwrap();
+            assert_eq!(d["created_by"], "users/test", "{word}");
+        }
+        let mut d = obj(
+            json!({"_key": "p.c1", "project": "p", "title": "Billing", "created_by": "system"}),
+        );
+        o.prepare_insert("contexts", &mut d, &stamp()).unwrap();
+        assert_eq!(d["created_by"], "system");
+        // edges carry the same stamp
+        let mut e = obj(
+            json!({"_from": "contexts/p.a", "_to": "containers/p.b", "project": "p",
+                               "created_by": "seed"}),
+        );
+        o.prepare_insert("contains", &mut e, &stamp()).unwrap();
+        assert_eq!(e["created_by"], "users/test");
     }
 
     #[test]

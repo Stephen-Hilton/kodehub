@@ -7,3 +7,15 @@ export const DESIGN_LABEL = "Design";
 
 /** The graph of how we are building it (was "Settings"). */
 export const CONFIGURATION_LABEL = "Configuration";
+
+/** Why a name cannot be used for a new agent type, or null when it can (C1.6, C2.1). The hub
+ *  applies the same rule (`agent_type_name_error` in kodehub-store): the name becomes part of
+ *  the node's key, so it is letters, digits, `-` and `_`, at most 40 characters. */
+export function agentTypeNameError(name: string, existing: string[] = []): string | null {
+  const n = name.trim();
+  if (!n) return null;
+  if (n.length > 40) return "A name has at most 40 characters.";
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(n)) return "Use letters, digits, - and _ only (no spaces), starting with a letter or digit.";
+  if (existing.some((e) => e.toLowerCase() === `custom:${n}`.toLowerCase() || e.toLowerCase() === n.toLowerCase())) return `There is already an agent type named ${n}.`;
+  return null;
+}

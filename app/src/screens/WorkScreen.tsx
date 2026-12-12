@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { AgentsPanel } from "../components/AgentsPanel";
 import { WorkRow } from "../components/NodeOverlays";
 import { useToast } from "../components/Toasts";
-import { api, type Json, type Proposal } from "../lib/api";
+import { api, localId, type Json, type Proposal } from "../lib/api";
+import { Help } from "../components/Help";
+import { When } from "../components/When";
 
 export function WorkScreen({ agents, proposals, reqTitle }: { agents: Json; proposals: Proposal[]; reqTitle: (k: string) => string }) {
   const toast = useToast();
@@ -13,7 +15,14 @@ export function WorkScreen({ agents, proposals, reqTitle }: { agents: Json; prop
   const [approvals, setApprovals] = useState<Json[]>([]);
   const [notes, setNotes] = useState<Json[]>([]);
   const [filter, setFilter] = useState<string>("open");
+  // agents the Kodehub CLI wraps: who is alive, which nodes they hold, what they negotiate
+  const [sessions, setSessions] = useState<Json[]>([]);
+  const [locks, setLocks] = useState<Json[]>([]);
+  const [talks, setTalks] = useState<Json[]>([]);
   const load = () => {
+    api.agentSessions().then(setSessions).catch(() => {});
+    api.locks().then(setLocks).catch(() => {});
+    api.negotiations().then(setTalks).catch(() => {});
     api.workItems().then(setItems).catch(() => {});
     api.queueStats().then(setStats).catch(() => {});
     api.approvals().then(setApprovals).catch(() => {});
@@ -60,6 +69,7 @@ export function WorkScreen({ agents, proposals, reqTitle }: { agents: Json; prop
           ))}
         </div>
       )}
+      <LiveAgents sessions={sessions} locks={locks} talks={talks} />
       <div className="work-grid">
         <div className="card">
           <div className="section-head">
@@ -82,6 +92,64 @@ export function WorkScreen({ agents, proposals, reqTitle }: { agents: Json; prop
           <AgentsPanel agents={agents} proposals={proposals} requirementsTitle={reqTitle} selectedNode={null} onClearRef={() => {}} />
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Agents the Kodehub CLI wraps (build spec H-8, H-10, H-11, C-24): which are alive, which
+ *  nodes each holds, and what they are negotiating. A lock is also drawn on its node in the
+ *  Design graph; sessions and negotiations are about agents, not about one node, so they are
+ *  listed here with the work they are doing. */
+function LiveAgents({ sessions, locks, talks }: { sessions: Json[]; locks: Json[]; talks: Json[] }) {
+  const [ended, setEnded] = useState(false);
+  const live = sessions.filter((s) => s.live);
+  const shown = ended ? sessions : live;
+  const openTalks = talks.filter((t) => t.state === "open");
+  const nameOf = (session: string) => {
+    const s = sessions.find((x) => `agent_sessions/${x._key}` === session || x._key === session);
+    return s ? (s.name || s.display_name || s._key) : session;
+  };
+  return (
+    <div className="card live-agents" data-testid="live-agents">
+      <div className="section-head">
+        <span className="section-title">Agents at work</span>
+        <Help testid="help-live-agents">
+          <span className="help-p">Agents started with the Kodehub CLI (kodehub agent start). The CLI sends a heartbeat while the agent's process is alive; after three missed heartbeats the session has ended, its work goes back to the queue and its locks are released.</span>
+          <span className="help-p">A lock says which agent is changing a node; nobody else can change it meanwhile. When an agent needs a node another one holds, the two negotiate, and the record is listed here.</span>
+        </Help>
+        <span className="chip" data-testid="live-agents-count">{live.length} alive</span>
+        <span className="chip" data-testid="locks-count">{locks.length} {locks.length === 1 ? "lock" : "locks"}</span>
+        <span className="chip" data-testid="negotiations-count">{openTalks.length} open {openTalks.length === 1 ? "negotiation" : "negotiations"}</span>
+        <span className="spacer" />
+        <label className="faint" style={{ fontSize: 12 }}><input type="checkbox" checked={ended} onChange={(e) => setEnded(e.target.checked)} data-testid="live-agents-ended" /> show ended sessions</label>
+      </div>
+      {shown.length === 0 && locks.length === 0 && talks.length === 0 && <div className="empty" data-testid="live-agents-empty">No agent is connected through the CLI.</div>}
+      {shown.map((s) => (
+        <div key={s._key} className="live-row" data-testid={`agent-session-${s._key}`} data-live={s.live ? "true" : "false"}>
+          <span className={`badge ${s.live ? "pass" : "neutral"}`} data-testid={`agent-session-state-${s._key}`}>{s.live ? "alive" : s.state === "active" ? "silent" : s.state}</span>
+          <b>{s.name || s.display_name || s._key}</b>
+          <span className="faint">{[s.program, s.host && `on ${s.host}`, s.pid != null && `pid ${s.pid}`].filter(Boolean).join(" · ")}</span>
+          <span className="spacer" />
+          <span className="faint">last heartbeat <When at={s.last_heartbeat} /></span>
+        </div>
+      ))}
+      {locks.map((l) => (
+        <div key={l.node} className="live-row" data-testid={`lock-${localId(l.node)}`}>
+          <span className="badge at_risk">locked</span>
+          <span className="mono">{localId(l.node)}</span>
+          <span className="faint">held by <b>{nameOf(l.holder) === l.holder ? (l.agent_name || l.holder) : nameOf(l.holder)}</b>{l.work_item ? ` for ${l.work_item}` : ""}</span>
+          <span className="spacer" />
+          <span className="faint">until <When at={l.lease_expires} /></span>
+        </div>
+      ))}
+      {talks.map((t) => (
+        <div key={t._key} className="live-row" data-testid={`negotiation-${t._key}`}>
+          <span className={`badge ${t.state === "open" ? "at_risk" : "neutral"}`}>{t.state === "open" ? "negotiating" : t.state}</span>
+          <span>{t.title}</span>
+          <span className="spacer" />
+          {(t.outcome || t.recommended) && <span className="faint">{t.outcome ? `outcome: ${String(t.outcome).replace(/_/g, " ")}` : `recommended: ${String(t.recommended).replace(/_/g, " ")}`}</span>}
+        </div>
+      ))}
     </div>
   );
 }

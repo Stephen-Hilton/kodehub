@@ -995,6 +995,28 @@ impl Store {
         for r in rows {
             problems.push(format!("{r}: child edges differ from its children list"));
         }
+        // project contents hang from the project node (N-20): a context, container or
+        // component that nothing contains is in no release and on no page. One that waits
+        // for a person's approval (or was turned down) is not placed yet, by design.
+        for coll in crate::c4::C4_COLLECTIONS {
+            let rows = self
+                .db
+                .aql(
+                    "FOR n IN @@c
+                       FILTER n.approval == null OR n.approval == 'approved'
+                       FILTER LENGTH(FOR e IN @@contains FILTER e._to == n._id LIMIT 1 RETURN 1) == 0
+                       RETURN n._id",
+                    json!({"@c": coll}),
+                    None,
+                )
+                .await?;
+            for r in rows {
+                problems.push(format!(
+                    "{} hangs from nothing: no `contains` edge leads to it",
+                    r.as_str().unwrap_or_default()
+                ));
+            }
+        }
         Ok(problems)
     }
 

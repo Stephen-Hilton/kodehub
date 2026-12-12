@@ -167,7 +167,17 @@ impl Store {
         // the open release this work goes into (`has_work_item`, docs/ontology.md)
         let ps = self.for_project(&w.project);
         let pv = match &w.release {
-            Some(v) => Some(ps.release_id(v)?),
+            Some(v) => {
+                let id = ps.release_id(v)?;
+                let d = ps.get_node(&id).await?;
+                if d["state"] != "open" {
+                    return Err(StoreError::Invalid(format!(
+                        "{} is frozen; changes go into an open release (or a hotfix of it)",
+                        d["label"].as_str().unwrap_or(v)
+                    )));
+                }
+                Some(id)
+            }
             None if self.project_registered(&w.project).await? => Some(ps.current_release().await?),
             None => None,
         };
@@ -185,6 +195,15 @@ impl Store {
                 .await?;
         }
         Ok(created)
+    }
+
+    /// `release` when it names an open release of the project, else `None` (the caller then
+    /// gets the current release).
+    pub(crate) async fn still_open(&self, project: &str, release: Option<&str>) -> Option<String> {
+        let r = release?;
+        let ps = self.for_project(project);
+        let d = ps.get_node(&ps.release_id(r).ok()?).await.ok()?;
+        (d["state"] == "open").then(|| r.to_string())
     }
 
     /// True when a project is in the registry.
@@ -208,6 +227,8 @@ impl Store {
         state: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Value>> {
+        // a claim whose lease ran out is not shown as claimed (D-144)
+        self.end_expired_leases().await?;
         let mut bind = json!({"@w": WORK_ITEMS, "l": limit.clamp(1, 2000)});
         if let Some(p) = project {
             bind["p"] = json!(p);
@@ -464,14 +485,16 @@ impl Store {
             json!({"at": now_iso(), "attempt": w["attempts"], "outcome": "done",
                          "change_log": change_log, "by": owner}),
         );
-        let done = self
-            .g_patch(
-                WORK_ITEMS,
-                key,
-                &json!({"state": "done", "owner": null, "lease_expires": null, "result": result,
-                        "history": hist, "done_at": now_iso(), "updated_at": now_iso()}),
-            )
-            .await?;
+        let mut patch = json!({"state": "done", "owner": null, "lease_expires": null, "result": result,
+                               "history": hist, "done_at": now_iso(), "updated_at": now_iso()});
+        // the change log is a property of the work item too (A10.2 `change_log`), as text
+        match &change_log {
+            Value::Null => {}
+            Value::String(t) if t.trim().is_empty() => {}
+            Value::String(t) => patch["change_log"] = json!(t),
+            other => patch["change_log"] = json!(other.to_string()),
+        }
+        let done = self.g_patch(WORK_ITEMS, key, &patch).await?;
         self.revoke_work_item_tokens(key).await?;
         // absorbed items complete with their survivor (spec §10.2)
         let project = w["project"].as_str().unwrap_or_default().to_string();
@@ -546,6 +569,9 @@ impl Store {
                 .await;
         }
         let escalate = retries >= limit && w["agent_type"] != "architect";
+        // a retry goes where the work went: its release while that is open, else the current
+        // one (the release froze after the attempt failed, D-142)
+        let release = self.still_open(&project, w["release"].as_str()).await;
         let next = NewWorkItem {
             project,
             agent_type: if escalate {
@@ -559,7 +585,7 @@ impl Store {
                 w["kind"].as_str().unwrap_or_default().into()
             },
             target: w["target"].as_str().map(str::to_string),
-            release: w["release"].as_str().map(str::to_string),
+            release,
             title: None,
             // a retry is decided by the same tests as the attempt it follows
             acceptance_tests: w["acceptance_tests"]

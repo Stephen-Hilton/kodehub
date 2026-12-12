@@ -4,6 +4,232 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-150 C-2 against C-29: the CLI's MCP endpoint serves the one catalogue (for the owner)
+- **Context:** C-2 asks for a small tool surface on the CLI's MCP endpoint (intro, next work,
+  claim and heartbeat, intent, lock, check out, submit, report results). The endpoint serves
+  the whole catalogue (62 tools), including deploy, freeze and hub administration. C-29 asks
+  for identical tool signatures on the CLI's endpoint and the gateway's, a contract test and a
+  drift check. D-138 point 4 chose one list over two. The second review reported it again as a
+  contradiction of C-2's wording.
+- **Decision:** Not changed in this pass. The finding is real as a reading of C-2 and is not
+  closed. What a caller can do is limited by its credential, not by the list: a wrapped
+  agent's session token is scoped to its project and to write permission at most, and each
+  call is checked against the caller's permissions (hard rule 8), so a tool on the list that
+  the caller may not use answers with a refusal. A second, shorter list for wrapped agents is
+  possible without breaking C-29 (the signatures of the tools on it would stay identical), but
+  it changes `docs/mcp-contract.json`, `scripts/check-mcp-drift.sh` and what agents already
+  written against the endpoint can call, and which read tools an agent keeps is a product
+  choice.
+- **Consequence:** C-2 stays "done, with a limit" in `docs/11-build-spec-audit-and-plan.md`.
+  **For the owner:** decide whether a wrapped agent's `tools/list` is cut to the eight
+  workflow tools (plus the read tools), with the drift check comparing signatures per tool
+  instead of the two lists.
+
+## D-149 The Requirements tab stays (for the owner)
+- **Context:** C6.9 says no extra tabs and no panels that duplicate the node's popups; C2.4
+  says requirements live on Design graph nodes. The Requirements tab shows the requirement
+  list with its editor, the philosophy editor and where requirements attach; the same
+  requirements open from a node's pill. D-087 and D-090 kept the four tabs and read C6.9 as
+  forbidding new ones, without a reason why this screen cannot live on a node. The second
+  review called it a judgement call on a recorded decision, not a defect.
+- **Decision:** The tab stays in this pass. The reasons, which the earlier decisions did not
+  give: (1) it is the only place that lists every requirement of the project at once,
+  including requirements attached to no node yet, which no node's popup can show; (2) the
+  build spec names the tabs it removes (C2.4 and C4 step 17: Settings, Releases and Use
+  Cases) and the Requirements tab is not among them; C2.4 says requirements "also" live on
+  Design graph nodes, so removing the tab is a change to the product's shape that the spec
+  does not ask for in words; (3) nothing on it writes
+  anything a node's overlay does not also write through the same API, so it cannot disagree
+  with the graph. What it duplicates is the editor, which since D-141 is the same component
+  as the one opened from a node.
+- **Consequence:** No code change. **For the owner:** if C6.9 is meant to remove the screen,
+  the list of all requirements and the philosophy editor need a home on the project node of
+  the Design graph first; that is a design change to be asked for, not a gap to close alone.
+
+## D-148 A work item's target is a node of a known type (tightens D-098)
+- **Context:** H-6 says every work item names a target node and its acceptance tests, checked
+  deterministically. D-098 relaxed two things: a signed-in person may queue with no
+  acceptance tests, and that the target exists is not checked. The second review queued
+  `symbols/<name>` (no such type of node) and got a queued item.
+- **Decision:** The target's type is checked for every caller: the part before the slash must
+  be a node type of the ontology (`check_new_work`, `crates/kodehub-store/src/workflow.rs`),
+  else 400 "`symbols` is not a type of node". The two relaxations of D-098 stay, for the
+  reasons given there: planning work is queued about nodes that are still to be made (the
+  kickoff chain queues work for containers a planner has only named), and a person's first
+  request comes before any test exists; an agent's item is still refused without acceptance
+  tests.
+- **Consequence:** `crates/kodehub-server/tests/gaps_pass2_api.rs`:
+  `a_work_items_target_is_of_a_known_type`. `s9_orchestration_agent.rs` queued its items at
+  `symbols/s{i}` and now uses `code/s{i}`. H-6 remains "done, with a limit": existence of the
+  target and a person's empty list are not checked.
+
+## D-147 Who does an agent role's work is chosen in the UI; sessions, locks and negotiations are shown
+- **Context:** (a) Under default settings the hub's own engine takes queued work of every
+  role, so an agent a customer starts with the CLI is not offered it. Handing a role to your
+  own agents meant writing `hub_runs.agent_roles` through the API; the web app said the
+  setting was "set by the hosted service". The hub's own agents have no CLI session, no
+  heartbeat and no locks of their own (D-138 points 2 and 3). (b) The web app showed no
+  locks, wrapped-agent sessions or negotiations (D-114 listed the screen as not built).
+- **Decision:**
+  1. Every agent type node of the Configuration graph that is a role of `hub_runs` has a row
+     "Who does this work": this hub's own agents (default) or my own agents through the
+     Kodehub CLI. It writes `hub_runs.agent_roles` at the project and keeps the other parts
+     of the setting; all eight roles is stored as null, as the default is. Custom types and
+     the import agent go with planning, as on the server, and the help says so.
+  2. The default is not changed: a new project still builds with the hub's own agents and
+     nothing else installed. The hub's own agents still run inside the orchestrator without
+     a CLI session or locks of their own (D-138 stands: locks bind them, a tree
+     compare-and-set guards their writes). Making them wrapped CLI agents is not done here.
+  3. The Work tab has a card "Agents at work": wrapped sessions that are alive (ended ones
+     on request), each live lock with its holder, work item and end time, and every
+     negotiation with its state and outcome. A locked node carries a padlock badge on the
+     Design graph that names the holder. Sessions and negotiations are about agents and not
+     about one node, so they are on the Work tab beside the queue, not on a node.
+- **Consequence:** `app/src/lib/settingsMeta.ts` (`hubRoleOf`, `hubRunsAgent`, `withHubRole`,
+  unit tests in `settingsMeta.test.ts`); `ConfigurationScreen.tsx` (`agent-runs`);
+  `WorkScreen.tsx` (`LiveAgents`); `NodeBadges.tsx` (`badge-lock-*`). Playwright
+  (`app/e2e/s3_ui.spec.ts`): "A5.5 who does an agent type's work is chosen on its node" and
+  "H-8 H-10 H-11 the Work tab shows the agents connected through the CLI…". **For the
+  owner:** whether Local should default to the customer's own agents (A1.1) and whether the
+  hub's own agents should run as wrapped sessions (C-24, F-2) remain open, as in D-138.
+
+## D-146 UI and sync repairs of the second review
+- **Context:** The second review found: badges and documentation buttons were dropped from
+  small nodes of the Design graph (C3.1, C6.8); badges were a fixed size and covered
+  neighbouring labels when zoomed out, and the graph ran under the "Start the build" bar
+  (C3.4); the path pill could not be cleared with × while the requirement's editor was open
+  (C3.3); a new agent type's name was not validated, so a space gave a 500 with a raw
+  database message (C1.6, C2.1); a Git sync at container granularity did not write the
+  context's README that the root README links to (C-15, C-16).
+- **Decision:**
+  1. Badges are drawn on every node at every size. They scale with the graph's zoom between
+     0.55 and 1 (`badgeScale`), never smaller, so they stay readable and can be hit; their
+     offset above a code node scales with them. A box's row is inside its top edge and a
+     code node's row is just above the node, so the two covered each other when a node sat
+     at the top of a box (a real click on the box's test badge then hit the node's badge):
+     when they would, the box's row is drawn on the box's top edge instead
+     (`data-on-edge`). Below a zoom of about 0.54 the rows of neighbours can still touch,
+     because the badges no longer shrink.
+  2. While the "Start the build" bar is shown, the graph's canvas ends above it, so a fit
+     never puts a node under the bar.
+  3. Opening a requirement lights its path once. Clearing the pill is not undone by the open
+     editor.
+  4. An agent type's name is `custom:<name>`, the name being letters, digits, `-` and `_`,
+     starting with a letter or digit, at most 40 characters. The form says so and does not
+     send a refused name; the hub answers 400 with the same rule (`agent_type_name_error`).
+  5. A sync of one container (or component) also holds the files that belong to the context
+     above it and to no container (its README), so every link of the root README leads to a
+     file (`Scope::holds`, `crates/kodehub-cli/src/sync.rs`).
+- **Consequence:** Playwright (`app/e2e/s3_ui.spec.ts`): "C3.1 C6.8 small nodes keep their
+  badges…", "C3 the Start the build bar does not cover the graph", "C3.3 the path pill is
+  cleared with × while the requirement's editor is open…", "C1.6 C2.1 a new agent type's name
+  is checked…". Rust: `gaps_pass2_api.rs` `a_new_agent_types_name_is_validated`;
+  `kodehub-store` `agents::name_tests`; `s8_git_sync.rs`
+  `a_container_sync_carries_the_readme_of_its_context`; the unit test of `Scope` in
+  `sync.rs`. Vitest: `labels.test.ts` (`agentTypeNameError`).
+
+## D-145 A10.2 properties that had no way in; `created_by` is a reference; `written_against`; a context hangs from the project
+- **Context:** The second review found: (a) optional and system properties of A10.2 that
+  nothing could set (`users.email`, `remote_agents.profile` and `last_seen_at`,
+  `secrets.expires_at`, `builds.size_bytes`) and work-item properties the ontology said were
+  "held inside proposal today" (`plan`, `change_log`, `review_findings`, `test_results`);
+  (b) `created_by` holding bare words (`seed`, `human`, `kodehub`) where N-8 and D-085 say a
+  reference or `system`; (c) `PUT /api/documents` accepting any string as `written_against`
+  (DOC-4); (d) a context made through `POST /api/nodes/contexts` hanging from nothing (N-20).
+- **Decision:**
+  1. `email` is given at registration or with `PATCH /api/me` (checked for shape; null
+     removes it). A remote agent's `profile` is given when it is made or with
+     `PUT /api/agent-users/{key}/profile`; it is stored as a reference (a URL or id without
+     spaces) and the hub does not fetch it. `last_seen_at` is written by the authentication
+     layer when a remote agent calls, at most once a minute. A credential takes
+     `expires_at` (RFC 3339, in the future); past it the credential is listed as expired and
+     handed to nothing. `size_bytes` is recorded for artifacts kept in object storage and
+     left out (not null) for others.
+  2. A work item carries `plan`, `change_log`, `review_findings` and `test_results` as its
+     own properties, written when the proposal is (they are also still inside `proposal`,
+     which readers of the API already use).
+  3. `prepare_insert` replaces a `created_by` that is neither `system` nor a
+     `<collection>/<key>` id with the caller's id; the routes that passed words now pass the
+     caller.
+  4. `written_against` must be a version of the documented node (a release: itself; the
+     project: none), else 400.
+  5. A context made through the generic node API is placed under the project by a
+     `contains` edge, like one made on the Design graph. `check_invariants` reports any
+     context, container, component or code node no `contains` edge leads to.
+- **Consequence:** `gaps_pass2_api.rs`: `optional_and_system_properties_of_a10_2_have_a_way_in`,
+  `created_by_names_a_node_or_system`, `the_documents_api_checks_written_against`,
+  `a_context_made_through_the_node_api_hangs_from_the_project`; `kodehub-store`
+  `tests/gaps_pass2.rs`: `a_work_item_carries_its_plan_findings_results_and_change_log`,
+  `written_against_names_a_version_of_the_documented_node`,
+  `a_node_that_hangs_from_nothing_is_reported`. `docs/ontology.md` is regenerated. Not done:
+  no UI field for a person's e-mail, an agent's profile or a credential's end date (API
+  only); `profile` is not validated against anything outside the hub.
+
+## D-144 A lease that has ended is written down
+- **Context:** After a wrapped agent died, its claim and locks stopped binding (D-097), but
+  the records did not say so: the work item stayed `claimed` with a lease in the past and
+  the dead session's id, and the session stayed `active`. Lists by state showed dead agents'
+  work as claimed (H-10, C-1).
+- **Decision:** `end_expired_leases` (`crates/kodehub-store/src/workflow.rs`) runs before
+  sessions, locks and work items are listed: an active session past its lease becomes
+  `expired` with `ended_at` (the end of its lease); its expired locks are removed; a claimed
+  work item whose lease has passed returns to `queued` with no owner and a history entry
+  `lease_expired` naming the session. D-097 is otherwise kept: the CLI releases nothing on
+  exit, and the three missed heartbeats decide.
+- **Consequence:** `gaps_pass2_api.rs`: `records_follow_a_lease_that_has_ended`; Playwright
+  "H-8 H-10 H-11 …" (the dead agent's lock, row and claim go). The records are corrected
+  when somebody reads them, not by a timer: a database read directly between the end of a
+  lease and the next list call still shows the old state.
+
+## D-143 One resolver decides an agent's model
+- **Context:** `GET /api/inherited` for an agent reported a model from the hub chain (N-5)
+  while the engine chose the model from settings (`agent_model`, `documentation_model`), so
+  the API could name a model the agent did not run on.
+- **Decision:** `agent_model(role)` in `crates/kodehub-store/src/hubs.rs` is the one
+  resolver, used by the inherited-property API and by the engine: the agent type's own
+  model; else the setting for the role when any layer sets it (`documentation_model` for
+  the documentation agent, `agent_model` for the others); else the hub, organization and
+  cluster chain; else the documentation agent's setting default; else none (the backend's
+  default). The answer says where the value came from (`via`, `source`, `layer`).
+- **Consequence:** `gaps_pass2.rs`: `an_agents_model_has_one_resolver`; `gaps_pass2_api.rs`:
+  `the_api_reports_the_model_an_agent_runs_on`.
+
+## D-142 One stream: one open release at its head, hotfixes beside it, work in flight follows
+- **Context:** B3 and H-18 say there is one stream and no branches. `POST /api/releases`
+  opened a second, third and fourth open release beside the current one, each `based_on`
+  whatever the caller named, so several open releases diverged from one base: branches in
+  all but name. B4.9: when a release froze, work items in flight stayed on the frozen
+  release and their proposals could no longer be accepted. D-059 and D-136 described "every
+  open release".
+- **Decision:**
+  1. The stream has exactly one open release, its head. Opening the next release freezes
+     the head (reason "the next release was opened"), bases the new one on it, makes it the
+     current release, and moves the head's unfinished work to it. `make_current: false` is
+     refused for a stream release.
+  2. A hotfix is the only other open release: it is made from a frozen release
+     (`hotfix_of`), stands beside the head, and nothing continues it. Naming an open hotfix
+     as `based_on` is refused. A hotfix's change reaches the head by a work item on the
+     head; nothing is merged automatically (a merge would be a second way to decide which
+     version belongs to a release, against hard rule 1).
+  3. Freezing the head by hand opens the next release and moves the work the same way.
+     Freezing a hotfix opens nothing; if it was current, the head is current again.
+  4. Work that moves: work items not done, cancelled, absorbed or failed whose proposal is
+     not accepted or rejected; their `release` and `has_work_item` edge are rewritten. A
+     work item may be queued on the head or an open hotfix, never on a frozen release, and
+     a retry goes to the head when its release has frozen.
+- **Consequence:** `crates/kodehub-store/src/tree.rs` (`create_release_with`,
+  `freeze_release`, `move_open_work`, `stream_head`), `queue.rs` (`still_open`),
+  `routes/deploy.rs`. Tests: `gaps_pass2.rs`
+  `the_stream_has_one_open_head_and_hotfixes_stand_beside_it`,
+  `work_in_flight_follows_the_stream_when_its_release_freezes`; `gaps_pass2_api.rs`
+  `one_stream_through_the_api_and_work_in_flight_follows_it`. Tests written for several open
+  stream releases were rewritten for the rule (`a11_documentation.rs`, `b1_releases.rs` and
+  those named in the plan's status table). This supersedes D-059 and D-136 where they speak
+  of several open releases: "every open release" now means the head and the open hotfixes.
+  Hard rule 4 is unchanged: a frozen release is never edited.
+
+---
+
 ## D-141 The UI gaps of the review: the requirement editor, the status bar, help, and smaller things
 - **Context:** The review of the build found, in the running UI: a requirement still opened in
   a full-height drawer on the left, over the top bar, and ignored Escape (C3.2, C6.9), while

@@ -203,7 +203,9 @@ impl Store {
         if let Some(cv) = self.project_registry(&p).await?["default_release"].as_str() {
             return Ok(cv.to_string());
         }
-        let pv = self.create_release(None, None, "kodehub").await?;
+        // the hub opens a project's first release itself
+        let first = crate::releases::NewRelease::default();
+        let pv = Box::pin(self.insert_release(&first, crate::arango::SYSTEM_ACTOR, None)).await?;
         let id = pv["_id"].as_str().unwrap_or_default().to_string();
         self.set_current_release(&id).await?;
         Ok(id)
@@ -267,10 +269,139 @@ impl Store {
     /// Create an open release. Label numbers left out are filled from the previous release and
     /// saved (`fill` defaults, build spec B4.7); `label` and `root_hash` are computed here and
     /// never taken from the caller.
+    ///
+    /// One stream (B3, H-18, D-142): a project has one open release on its stream, the head.
+    /// Opening the next release freezes the head (it becomes a fixed mark), makes the new
+    /// release the current one and moves the head's unfinished work into it. A release based
+    /// on a frozen one is a hotfix (B2): it is open beside the head and never continued by
+    /// another release.
     pub async fn create_release_with(
         &self,
         new: &crate::releases::NewRelease,
         by: &str,
+    ) -> Result<Value> {
+        let base = match new.based_on.as_deref() {
+            Some(b) => Some(self.get_node(&self.release_id(b)?).await?),
+            None => None,
+        };
+        if let Some(b) = &base {
+            let bid = b["_id"].as_str().unwrap_or_default().to_string();
+            if b["state"] == "frozen" {
+                return self.insert_release(new, by, Some(&bid)).await;
+            }
+            if b["hotfix_of"].is_string() {
+                return Err(StoreError::Invalid(format!(
+                    "{} is a hotfix: no release continues it (there is one stream, B3); \
+                     freeze it, then hotfix it if it needs another fix",
+                    b["label"].as_str().unwrap_or(&bid)
+                )));
+            }
+        }
+        // a label that cannot be used is refused before the head is frozen
+        self.fill_release_label(new, None).await?;
+        let heads = self.open_stream_releases().await?;
+        // the next release starts from the head's tree unless the caller named its base
+        let mut new = new.clone();
+        if new.based_on.is_none() {
+            new.based_on = heads.last().cloned();
+        }
+        let new = &new;
+        for h in &heads {
+            self.freeze_only(h, by, "the next release was opened")
+                .await?;
+        }
+        let made = match self.insert_release(new, by, None).await {
+            Ok(v) => v,
+            Err(e) => {
+                // never leave the stream without an open head
+                if let Some(h) = heads.first() {
+                    let next = crate::releases::NewRelease {
+                        based_on: Some(h.clone()),
+                        ..Default::default()
+                    };
+                    if let Ok(v) = self.insert_release(&next, by, None).await {
+                        let id = v["_id"].as_str().unwrap_or_default().to_string();
+                        let _ = self.set_current_release(&id).await;
+                        let _ = self.move_open_work(h, &id).await;
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let id = made["_id"].as_str().unwrap_or_default().to_string();
+        self.set_current_release(&id).await?;
+        for h in &heads {
+            self.move_open_work(h, &id).await?;
+        }
+        Ok(made)
+    }
+
+    /// The open releases on the stream (not hotfixes), oldest first. There is one, the head;
+    /// a database written before D-142 may hold more, and the next release freezes them all.
+    pub async fn open_stream_releases(&self) -> Result<Vec<String>> {
+        Ok(self
+            .aql(
+                "FOR v IN @@releases FILTER v.state == 'open' AND v.hotfix_of == null
+                   SORT v.number RETURN v._id",
+                json!({}),
+            )
+            .await?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect())
+    }
+
+    /// The head of the stream: the one open release that is not a hotfix.
+    pub async fn stream_head(&self) -> Result<Option<String>> {
+        Ok(self.open_stream_releases().await?.pop())
+    }
+
+    /// Work in flight follows the stream (B4.9, D-142): the unfinished work items of a release
+    /// that froze go into `to`, with their `has_work_item` edges. Finished work stays with the
+    /// release it was accepted into. Returns the keys moved.
+    pub async fn move_open_work(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        let project = self.db.require_project()?;
+        let moved = self
+            .g_aql(
+                "FOR w IN @@w
+                   FILTER w.project == @p AND w.release == @from
+                   FILTER w.state NOT IN ['done', 'cancelled', 'absorbed', 'failed']
+                   FILTER w.proposal == null OR w.proposal.state NOT IN ['accepted', 'rejected']
+                   UPDATE w WITH {release: @to, updated_at: @now} IN @@w
+                   RETURN NEW._key",
+                json!({"@w": crate::queue::WORK_ITEMS, "p": project, "from": from, "to": to,
+                       "now": now_iso()}),
+            )
+            .await?;
+        let keys: Vec<String> = moved
+            .iter()
+            .filter_map(|k| k.as_str().map(str::to_string))
+            .collect();
+        for k in &keys {
+            let wid = format!("{}/{k}", crate::queue::WORK_ITEMS);
+            self.aql(
+                "FOR e IN @@has_work_item FILTER e._to == @w REMOVE e IN @@has_work_item",
+                json!({"w": wid}),
+            )
+            .await?;
+            self.db
+                .insert_ignore(
+                    "has_work_item",
+                    &json!({"_key": edge_key("has_work_item", to, &wid), "_from": to, "_to": wid}),
+                    None,
+                )
+                .await?;
+        }
+        Ok(keys)
+    }
+
+    /// Insert one open release document with its edges and its tree. `hotfix_of` marks a
+    /// hotfix of that frozen release, which starts with its tree.
+    async fn insert_release(
+        &self,
+        new: &crate::releases::NewRelease,
+        by: &str,
+        hotfix_of: Option<&str>,
     ) -> Result<Value> {
         let p = self.db.require_project()?;
         let n = self.next_release_number().await?;
@@ -289,6 +420,9 @@ impl Store {
                 "label": label.label(), "root_hash": crate::releases::root_hash(&[]),
                 "created_at": now_iso(), "created_by": by,
             });
+            if let Some(h) = hotfix_of {
+                doc["hotfix_of"] = json!(h);
+            }
             // optional properties are stored only when given (N-3)
             if let Some(name) = new.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 doc["name"] = json!(name);
@@ -362,32 +496,49 @@ impl Store {
     }
 
     /// Freeze an open release: it never changes again (it may still be deployed).
-    /// When it was the project's current release, the next one opens (`based_on` it, with the
-    /// same tree) and becomes current, so work carries on.
+    /// When it was the head of the stream, the next release opens (`based_on` it, with the
+    /// same tree) and takes its unfinished work, so work carries on; it becomes current when
+    /// the frozen one was. When it was a hotfix, its unfinished work goes to the head.
     pub async fn freeze_release(&self, pv: &str, by: &str, reason: &str) -> Result<Value> {
         let pv = self.release_id(pv)?;
         let doc = self.get_node(&pv).await?;
         if doc["state"] == "frozen" {
             return Ok(doc);
         }
+        let was_current = self.current_release().await? == pv;
+        let frozen = self.freeze_only(&pv, by, reason).await?;
+        let successor = if doc["hotfix_of"].is_string() {
+            self.stream_head().await?
+        } else {
+            let next = crate::releases::NewRelease {
+                based_on: Some(pv.clone()),
+                ..Default::default()
+            };
+            let next = self.insert_release(&next, by, None).await?;
+            next["_id"].as_str().map(str::to_string)
+        };
+        if let Some(next) = successor {
+            if was_current {
+                self.set_current_release(&next).await?;
+            }
+            self.move_open_work(&pv, &next).await?;
+        }
+        Ok(frozen)
+    }
+
+    /// Mark a release frozen, with its release document, and nothing else.
+    async fn freeze_only(&self, pv: &str, by: &str, reason: &str) -> Result<Value> {
         // the release document is frozen with its release, pinning every child revision (DOC-15)
-        self.freeze_release_document(&pv, by).await?;
-        let frozen = self
-            .db
+        self.freeze_release_document(pv, by).await?;
+        self.db
             .patch(
                 "releases",
-                crate::key_of(&pv),
+                crate::key_of(pv),
                 &json!({"state": "frozen", "frozen_at": now_iso(), "frozen_by": by,
                         "frozen_reason": reason}),
                 None,
             )
-            .await?;
-        if self.current_release().await? == pv {
-            let next = self.create_release(None, Some(&pv), by).await?;
-            self.set_current_release(next["_id"].as_str().unwrap_or_default())
-                .await?;
-        }
-        Ok(frozen)
+            .await
     }
 
     /// Every release, newest first by semantic-versioning order (creation order breaks ties).

@@ -64,7 +64,12 @@ pub fn api() -> Router<AppState> {
         .route("/api/auth/register", post(identity::register))
         .route("/api/auth/login", post(identity::login))
         .route("/api/auth/logout", post(identity::logout))
-        .route("/api/me", get(identity::me).delete(identity::delete_me))
+        .route(
+            "/api/me",
+            get(identity::me)
+                .delete(identity::delete_me)
+                .patch(identity::patch_me),
+        )
         .route("/api/users", get(identity::users))
         .route(
             "/api/projects",
@@ -164,6 +169,10 @@ pub fn api() -> Router<AppState> {
         .route("/api/workflow/flags", post(workflow::flag))
         .route("/api/agent-profiles", get(workflow::profiles))
         .route("/api/agent-profiles/{name}", get(workflow::profile))
+        .route(
+            "/api/agent-users/{key}/profile",
+            put(identity::set_agent_profile),
+        )
         .route(
             "/api/agent-users/{key}/service-account",
             put(identity::set_service_account),

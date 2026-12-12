@@ -160,8 +160,28 @@ async fn releases_api_labels_order_defaults_and_computed_fields() {
         .await;
     assert!((400..500).contains(&s), "{s}");
 
-    // relabelling an earlier (open) release: its label is recomputed and no other release's
-    // saved numbers move
+    // the first release froze when the next one was opened (one stream, D-142): a frozen
+    // release is not relabelled
+    let (s, v) = t
+        .ui(
+            "PATCH",
+            &format!("/api/releases/{first_key}"),
+            Some(json!({"minor": 0, "patch": 7})),
+        )
+        .await;
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["kind"], "immutable", "{v}");
+    // relabelling an earlier open release (a hotfix of the first): its label is recomputed
+    // and no other release's saved numbers move
+    let hot = t
+        .uok(
+            "POST",
+            &format!("/api/releases/{first_key}/hotfix"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(hot["state"], "open");
+    let first_key = hot["_key"].as_str().unwrap().to_string();
     let before = t.ok("GET", "/api/releases", None).await;
     let p = t
         .uok(
@@ -175,7 +195,7 @@ async fn releases_api_labels_order_defaults_and_computed_fields() {
         (&json!("0.0.7"), &json!("First"), &json!(7))
     );
     assert_eq!(
-        p["root_hash"], first["root_hash"],
+        p["root_hash"], hot["root_hash"],
         "a relabel does not touch the root hash"
     );
     let after = t.ok("GET", "/api/releases", None).await;

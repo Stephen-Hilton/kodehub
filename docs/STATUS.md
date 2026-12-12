@@ -49,6 +49,37 @@ the check now fails on any test database, old or new (D-130).
 | S11 Completeness review | yes | The per-id record in section 4 of `docs/11-build-spec-audit-and-plan.md` ("Every id, with its test"): every id with the name of its test. The gaps it closed: `kodehub-server/tests/gaps_api.rs` (9), `kodehub-store/tests/gaps_hub_repair.rs` (3), additions to `a11_documentation.rs`, `s7_guardrails.rs`, `s6_cli.rs`, `s9_modules.rs`, eleven Playwright tests at the end of `app/e2e/s3_ui.spec.ts`, the in-cluster CLI in the cluster smoke test, the hosted layer in `make fresh-up` | The "Not closed" list below and the plan's "Deferred or not built, with reason" table (D-133 to D-141) |
 | S12 Acceptance by use | not yet | | The step after this one |
 
+## Gap closure, pass 2 (the second review)
+
+The second review listed 18 gaps. Each was checked against the code. Fourteen were real and
+are closed in code with tests; two were real in part and are closed in part (14: who does a
+role's work is now chosen in the UI, the hub's own agents are still not wrapped sessions; 17:
+a work item's target must be of a known type, its existence and a person's empty list of
+acceptance tests are still not checked); two are judgements on recorded decisions and are
+left for the owner (11: the Requirements tab, D-149; 18: the size of the tool list, D-150).
+What was done is in decisions D-142 to D-150.
+
+Closed: one stream with one open release at its head, hotfixes beside it, and work in flight
+that follows a freeze (D-142); one resolver for an agent's model (D-143); a lease that has
+ended is written down (D-144); the A10.2 properties that had no way in, `created_by` as a
+reference, `written_against` checked, a context that hangs from the project (D-145); badges
+on small nodes and at every zoom, the path pill, agent type names, the context's README in
+a container sync (D-146); the "Who does this work" control, and sessions, locks and
+negotiations on the Work tab with a padlock on a locked node (D-147); the type of a work
+item's target (D-148).
+
+Tests: `kodehub-server/tests/gaps_pass2_api.rs` (9), `kodehub-store/tests/gaps_pass2.rs` (6),
+one more in `s8_git_sync.rs`, unit tests beside the code, and six new Playwright tests at the
+end of `app/e2e/s3_ui.spec.ts`. Tests written for several open releases on the stream were
+rewritten for the rule (`a11_documentation.rs`, `b1_releases.rs`, `b1_releases_api.rs`,
+`gaps_api.rs`, `releases.spec.ts`, "C2.3 …" in `s3_ui.spec.ts`).
+
+**`make check` after this pass, 2026-12-12: green** ("make check: all green", exit 0). In
+that run: the log's 152 Rust result lines add up to 576 tests passed, none failed and none
+ignored; 49 web unit tests in 9 files; 51 Playwright tests; the MCP drift check found 62 tools
+identical on both endpoints; the cluster smoke test and the SeaweedFS check passed; the live
+hub had the same users and projects before and after. Nothing is committed.
+
 ## Gap closure, pass 1 (after the completeness review)
 
 Independent reviewers listed 26 gaps. Each was checked against the code; all were real, at

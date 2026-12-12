@@ -113,6 +113,31 @@ impl StorageClient {
         Ok(r.status().is_success())
     }
 
+    /// The size of a stored object in bytes, or `None` when there is none.
+    pub async fn size(&self, bucket: &str, key: &str) -> Result<Option<u64>> {
+        if let Some(l) = &self.local {
+            return Ok(l.get(bucket, key).await?.map(|b| b.len() as u64));
+        }
+        let r = self
+            .req(reqwest::Method::HEAD, &format!("{bucket}/{key}"))
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            return Ok(None);
+        }
+        let told = r
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|n| *n > 0);
+        match told {
+            Some(n) => Ok(Some(n)),
+            // a store that does not say: read it once
+            None => Ok(self.get(bucket, key).await?.map(|b| b.len() as u64)),
+        }
+    }
+
     pub async fn delete(&self, bucket: &str, key: &str) -> Result<()> {
         if let Some(l) = &self.local {
             l.delete(bucket, key).await?;

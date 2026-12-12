@@ -19,8 +19,10 @@ async fn coding_item(t: &TestServer, i: usize) -> String {
         .uok(
             "POST",
             "/api/work-items",
-            Some(json!({"agent_type": "coding", "kind": "implement", "target": format!("symbols/s{i}"),
-                        "task": {"instructions": "PROMPT-MARKER implement the thing"}})),
+            Some(
+                json!({"agent_type": "coding", "kind": "implement", "target": format!("code/s{i}"),
+                        "task": {"instructions": "PROMPT-MARKER implement the thing"}}),
+            ),
         )
         .await;
     w["_key"].as_str().unwrap().to_string()

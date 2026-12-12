@@ -706,10 +706,10 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `intent` | document | `opt` |  | What the work declared it will change; also written as intends_changes edges. A10.2 types it as a list of node refs. |
 | `owner` | text | `sys` |  | A10.2 name: `claimed_by`. Set by the claim-and-lease protocol. |
 | `lease_expires` | time | `sys` |  | A10.2 name: `lease_expires_at`. Extended by heartbeat. |
-| `plan` | text | `opt` |  | Held inside proposal today (D-058). |
-| `change_log` | text | `opt` |  | Held inside proposal today (D-058). |
-| `review_findings` | list | `opt` |  | Held inside proposal today (D-058). |
-| `test_results` | list | `opt` |  | Held inside proposal today (D-058). |
+| `plan` | text | `opt` |  | The plan as text (its summary when it is structured); the whole plan is in proposal. |
+| `change_log` | text | `opt` |  | What was decided and why, written when the work is finished. |
+| `review_findings` | list | `opt` |  | Every finding of every review round; the rounds themselves are in proposal. |
+| `test_results` | list | `opt` |  | The results of the last test round of the work. |
 | `agent_type` | text | `req` |  | added. What runs it: an agent type or a container type. |
 | `kind` | text | `fill` | `""` | added. Free label of the work (implement, fix_failure, plan_context, …). |
 | `target` | ref | `opt` |  | added. The node the work is about. |

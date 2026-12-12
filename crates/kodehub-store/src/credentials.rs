@@ -146,7 +146,18 @@ fn cred_key(scope: &str, provider: &str, kind: &str) -> String {
 fn public(c: &Value) -> Value {
     json!({"id": c["_key"], "scope": c["scope"], "provider": c["provider"], "kind": c["kind"],
            "label": c["label"], "fingerprint": c["fingerprint"],
-           "created_at": c["created_at"], "created_by": c["created_by"]})
+           "created_at": c["created_at"], "created_by": c["created_by"],
+           // an optional end date (A10.2 `secrets.expires_at`): past it the secret is kept
+           // but never handed out
+           "expires_at": c["expires_at"], "expired": is_expired(c)})
+}
+
+/// True when a stored credential has an end date that has passed.
+fn is_expired(c: &Value) -> bool {
+    c["expires_at"]
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|t| t <= chrono::Utc::now())
 }
 
 impl Store {
@@ -160,6 +171,42 @@ impl Store {
         secret: &str,
         label: &str,
     ) -> Result<Value> {
+        self.put_credential_until(by, scope, provider, kind, secret, label, None)
+            .await
+    }
+
+    /// `put_credential` with an optional end date (`expires_at`, an RFC 3339 time in the
+    /// future): from then on the credential is not handed to anything.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn put_credential_until(
+        &self,
+        by: &Principal,
+        scope: &str,
+        provider: &str,
+        kind: &str,
+        secret: &str,
+        label: &str,
+        expires_at: Option<&str>,
+    ) -> Result<Value> {
+        let expires_at = match expires_at.map(str::trim).filter(|e| !e.is_empty()) {
+            None => None,
+            Some(e) => {
+                let t = chrono::DateTime::parse_from_rfc3339(e).map_err(|_| {
+                    StoreError::Invalid(format!(
+                        "expires_at: `{e}` is not a time (use RFC 3339, such as 2027-01-31T00:00:00Z)"
+                    ))
+                })?;
+                if t <= chrono::Utc::now() {
+                    return Err(StoreError::Invalid(
+                        "expires_at is in the past: a credential that has already expired cannot be used".into(),
+                    ));
+                }
+                Some(
+                    t.with_timezone(&chrono::Utc)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                )
+            }
+        };
         let (s_kind, s_id) = parse_scope(scope)?;
         if !KINDS.contains(&kind) {
             return Err(StoreError::Invalid(format!(
@@ -203,12 +250,15 @@ impl Store {
             return Err(StoreError::Invalid("the secret is empty".into()));
         }
         let (nonce, ct) = encrypt(secret)?;
-        let doc = json!({
+        let mut doc = json!({
             "_key": cred_key(scope, provider, kind), "scope": scope, "provider": provider,
             "kind": kind, "label": label.trim(), "nonce": nonce, "ciphertext": ct,
             "fingerprint": &blake3::hash(secret.as_bytes()).to_hex()[..8],
             "created_at": now_iso(), "created_by": by.id(),
         });
+        if let Some(e) = &expires_at {
+            doc["expires_at"] = json!(e);
+        }
         let v = self
             .db
             .db_raw(
@@ -285,6 +335,10 @@ impl Store {
         else {
             return Ok(None);
         };
+        // an expired credential is as good as absent: the next layer is asked instead
+        if is_expired(&c) {
+            return Ok(None);
+        }
         Ok(Some(Secret {
             kind: kind.to_string(),
             provider: provider.to_string(),

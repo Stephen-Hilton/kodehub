@@ -128,8 +128,9 @@ pub struct NewReleaseBody {
     pub make_current: Option<bool>,
 }
 
-/// Open a new release (the next one), starting from another's tree (default: the current
-/// one). Label numbers left out are filled from the previous release and saved.
+/// Open the next release on the stream: the open release before it is frozen and its
+/// unfinished work moves into the new one (B3, D-142). `based_on` a frozen release opens a
+/// hotfix of it instead. Label numbers left out are filled from the previous release and saved.
 pub async fn create_release(
     State(s): State<AppState>,
     Extension(who): Extension<Principal>,
@@ -141,12 +142,26 @@ pub async fn create_release(
     label_from_version(&mut raw)?;
     let mut b: NewReleaseBody =
         serde_json::from_value(raw).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    b.release.based_on = Some(match &b.release.based_on {
-        Some(x) => s.store.resolve_release(x).await?,
-        None => s.store.current_release().await?,
-    });
+    // the project's first release exists before the next one is opened
+    s.store.current_release().await?;
+    b.release.based_on = match &b.release.based_on {
+        Some(x) => Some(s.store.resolve_release(x).await?),
+        // the next release on the stream follows its head (B3, D-142)
+        None => s.store.stream_head().await?,
+    };
+    let hotfix = match &b.release.based_on {
+        Some(x) => s.store.get_node(x).await?["state"] == "frozen",
+        None => false,
+    };
+    if !hotfix && b.make_current == Some(false) {
+        return Err(ApiError::bad_request(
+            "the next release on the stream is always the current one: opening it freezes \
+             the release before it (one stream, no branches); `make_current` only applies \
+             to a hotfix of a frozen release",
+        ));
+    }
     let v = s.store.create_release_with(&b.release, &who.id()).await?;
-    if b.make_current.unwrap_or(true) {
+    if hotfix && b.make_current.unwrap_or(true) {
         s.store
             .set_current_release(v["_id"].as_str().unwrap_or_default())
             .await?;

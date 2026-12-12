@@ -33,7 +33,7 @@ test("pause all work stops new claims, clearing it resumes; a release is downloa
   expect(seeded.ok(), await seeded.text()).toBeTruthy();
   // work waiting in the queue (no agent of the hub takes it: the e2e hub has no cap for it)
   await request.put(`/api/scopes/project:${project}/settings/agent_caps`, { headers, data: { value: { coding: 0 } } });
-  const queued = await request.post("/api/work-items", { headers, data: { agent_type: "coding", kind: "implement", target: "symbols/s0" } });
+  const queued = await request.post("/api/work-items", { headers, data: { agent_type: "coding", kind: "implement", target: "code/s0" } });
   expect(queued.ok(), await queued.text()).toBeTruthy();
   const next = async () => (await (await request.get("/api/workflow/next?agent_type=coding", { headers })).json()).work_item;
   const status = async () => (await request.get(`/api/ops/status?project=${project}`, { headers })).json();

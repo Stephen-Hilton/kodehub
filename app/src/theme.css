@@ -449,6 +449,10 @@ body.resizing-col canvas, body.resizing-row canvas, body.resizing-row .xterm { p
 .work-grid .activity-col { min-height: 460px; display: flex; }
 .work-grid .activity-col > * { flex: 1; }
 .queue { display: flex; flex-direction: column; }
+.live-agents { margin-bottom: 14px; }
+.live-row { display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding: 4px 0; font-size: 13px; min-width: 0; }
+.live-row:last-child { border-bottom: 0; }
+.nb.lock { color: var(--risk); border-color: rgba(251, 191, 36, 0.55); cursor: default; }
 .queue-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding: 4px 0; }
 .req-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); gap: 14px; min-height: 0; }
 .req-grid .req-list-col { display: flex; min-height: 420px; }
@@ -462,7 +466,11 @@ body.resizing-col canvas, body.resizing-row canvas, body.resizing-row .xterm { p
 
 /* in-node badges: an HTML layer over Cytoscape, the graph itself is untouched */
 .badge-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 3; }
-.node-badges { position: absolute; display: flex; gap: 3px; flex-wrap: wrap; justify-content: flex-end; transform: translateX(0); pointer-events: none; }
+.node-badges { position: absolute; display: flex; gap: 3px; flex-wrap: wrap; justify-content: flex-end; transform: translateX(0); transform-origin: top left; pointer-events: none; }
+/* a node too narrow for a row: one short line that may reach past the node's edge (C6.8) */
+.node-badges.tiny { flex-wrap: nowrap; gap: 2px; }
+.node-badges.tiny .nb { padding: 0 3px; }
+.node-badges.tiny .nb.reqs small { display: none; }
 .node-badges .nb { pointer-events: auto; display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 5px; border-radius: 9px; border: 1px solid var(--line-2);
   background: rgba(14, 19, 29, 0.92); color: var(--text); font: 600 10.5px/1 var(--font); cursor: pointer; white-space: nowrap; }
 .node-badges .nb:hover { border-color: var(--accent); }
@@ -549,6 +557,9 @@ button.chip { cursor: pointer; }
 .connect-banner .input { width: 240px; height: 26px; }
 .start-build { position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 6; padding: 8px 12px; display: flex; gap: 10px; align-items: center; font-size: 12px; max-width: calc(100% - 24px); border-color: rgba(52, 211, 153, 0.45); }
 .start-build .help-pop { top: auto; bottom: 22px; }
+/* the graph is drawn above the bar, not behind it: the canvas ends where the bar begins, and
+   the graph refits itself when its pane changes size */
+.map-wrap:has(.start-build) .map-canvas, .map-wrap:has(.start-build) .badge-layer { bottom: 96px; }
 .statusbar .help-pop { top: auto; bottom: 24px; }
 
 /* ---------------------------------------------------------------- Configuration graph (UI review §2) */
@@ -562,6 +573,7 @@ button.chip { cursor: pointer; }
 .config-index:focus-within { position: static; width: auto; height: auto; clip: auto; display: flex; flex-wrap: wrap; gap: 4px; }
 .config-toolbar { position: absolute; top: 10px; right: 10px; padding: 6px; z-index: 2; }
 .config-toolbar .input { width: 160px; height: 26px; }
+.config-toolbar .row { flex-wrap: wrap; max-width: 420px; }
 
 /* Ontology view (build spec A10, N-22) */
 .onto-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(4, 7, 14, 0.6); display: flex; align-items: center; justify-content: center; padding: 28px; }

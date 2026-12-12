@@ -79,7 +79,9 @@ test("releases are labelled, ordered and shown on the Configuration graph", asyn
   await expect(drawer.getByTestId("release-state-0.1.1")).toHaveText("open");
   await expect(drawer.getByTestId("release-name-0.1.1")).toHaveText("Spring");
   await expect(next).toHaveText("0.1.2");
-  await expect.poll(() => releaseNodes(page)).toEqual(["0.1.0\nopen", "0.1.1\nSpring · open · current"]);
+  // one stream: opening 0.1.1 froze 0.1.0, so there is one open release
+  await expect(drawer.getByTestId("release-state-0.1.0")).toHaveText("frozen");
+  await expect.poll(() => releaseNodes(page)).toEqual(["0.1.0\nfrozen", "0.1.1\nSpring · open · current"]);
 
   // explicit numbers, out of order: 1.2.10 then 1.2.9 — listed by semantic-versioning order
   for (const patch of ["10", "9"]) {
@@ -90,6 +92,7 @@ test("releases are labelled, ordered and shown on the Configuration graph", asyn
     await page.getByTestId("cut-release").click();
     await expect(drawer.getByTestId(`release-state-1.2.${patch}`)).toHaveText("open");
   }
+  await expect(drawer.locator('[data-testid^="release-state-"]', { hasText: /^open$/ })).toHaveCount(1);
   const listed = await drawer.locator('[data-testid^="release-state-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("release-state-", "")));
   expect(listed).toEqual(["1.2.10", "1.2.9", "0.1.1", "0.1.0"]);
   // a label is used once: the form says so and will not send it
@@ -132,7 +135,8 @@ test("releases are labelled, ordered and shown on the Configuration graph", asyn
     const c = (window as unknown as { __kodehubConfigCy: import("cytoscape").Core }).__kodehubConfigCy;
     return c.nodes(".k-release.frozen").map((n) => String(n.data("text")).split("\n")[0]);
   });
-  expect(frozenNode).toEqual(["1.2.9"]);
+  // every release behind the head of the stream is frozen; the head (1.2.11) and the hotfix are open
+  expect([...frozenNode].sort()).toEqual(["0.1.0", "0.1.1", "1.2.10", "1.2.9"]);
 
   // the other screens use the same words
   for (const tab of ["requirements", "work", "map"]) {

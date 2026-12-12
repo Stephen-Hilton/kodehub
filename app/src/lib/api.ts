@@ -303,6 +303,10 @@ export const api = {
   // work queue, schedules, approvals, notifications
   workItems: (state?: string) => call<Json[]>("GET", `/api/work-items${state ? `?state=${state}` : ""}`),
   queueStats: () => call<Json>("GET", "/api/queue/stats"),
+  // agents wrapped by the CLI: their sessions, the nodes they hold, and their negotiations
+  agentSessions: () => call<Json[]>("GET", "/api/agent-sessions"),
+  locks: () => call<{ locks: Json[] }>("GET", "/api/workflow/locks").then((r) => r.locks ?? []),
+  negotiations: () => call<{ negotiations: Json[] }>("GET", "/api/workflow/negotiations").then((r) => r.negotiations ?? []),
   cancelWork: (key: string) => call<Json>("POST", `/api/work-items/${key}/cancel`),
   unblock: () => call<Json>("POST", "/api/work-items/unblock"),
   schedules: () => call<Json[]>("GET", "/api/schedules"),

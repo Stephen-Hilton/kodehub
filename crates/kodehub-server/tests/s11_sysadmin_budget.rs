@@ -33,7 +33,7 @@ async fn cluster_care_is_rules_and_budget_thins_the_cadence() {
     .await;
     for i in 0..3 {
         // queued by a person: an agent must name acceptance tests (H-6, D-098)
-        t.uok("POST", "/api/work-items", Some(json!({"agent_type": "coding", "kind": "implement", "target": format!("symbols/s{i}")}))).await;
+        t.uok("POST", "/api/work-items", Some(json!({"agent_type": "coding", "kind": "implement", "target": format!("code/s{i}")}))).await;
     }
     assert!(o.tick().await.unwrap().is_empty());
     let items = t.store.list_work_items(Some(&pid), None, 50).await.unwrap();

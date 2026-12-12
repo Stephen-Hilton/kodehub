@@ -15,10 +15,10 @@ import { Popover } from "../components/NodeOverlays";
 import { onKodehubEvent } from "../lib/useKodehub";
 import { useToast } from "../components/Toasts";
 import { api, releaseKey, type DocStatus, type Json, type Release } from "../lib/api";
-import { CONFIGURATION_LABEL } from "../lib/labels";
+import { agentTypeNameError, CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
-import { cadenceRows, cadenceValue, capError, gitRemoteProblem, numberError, withCap, withCompute, CADENCE_LEVELS, COMPUTE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
+import { cadenceRows, cadenceValue, capError, gitRemoteProblem, hubRoleOf, hubRunsAgent, numberError, withCap, withCompute, withHubRole, CADENCE_LEVELS, COMPUTE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
 
 
 type Kind = "project" | "agent" | "schedules" | "schedule" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
@@ -279,7 +279,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       <div className="config-graph glass" data-testid="config-graph">
         <div className="config-canvas" ref={ref} />
         <DocButtons cy={graph} targets={docTargets} status={docStatus} onOpen={(t) => { setOpen(null); setDocOpen(t); }} />
-        {editable && <AddAgentType onAdded={loadAgents} />}
+        {editable && <AddAgentType onAdded={loadAgents} existing={agents.map((a) => String(a.name))} />}
         <div className="config-legend">
           {(["agent", "schedules", "release", "env", "credentials"] as Kind[]).map((k) => (
             <span key={k}><i className="dot" style={{ background: COLOR[k] }} />{{ agent: "agent type", schedules: "tests", release: "release", env: "environment", credentials: "access" }[k as string]}</span>
@@ -321,6 +321,8 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
           {node.kind === "agent" && (
             <AgentBody a={node.ref} catalogue={catalogue} editable={editable} cap={caps[node.ref.name]} caps={caps}
               onCap={(n) => set("agent_caps", withCap(caps, node.ref.name, n))} onSaved={loadAgents}
+              runsHere={hubRunsAgent(s?.resolved?.hub_runs?.value, node.ref.name)}
+              onRuns={(hub) => set("hub_runs", withHubRole(s?.resolved?.hub_runs?.value, node.ref.name, hub))}
               compute={(s?.resolved?.agent_compute?.value ?? {})[node.ref.name]}
               onCompute={(level) => {
                 const all = withCompute(s?.resolved?.agent_compute?.value ?? {}, node.ref.name, level);
@@ -361,20 +363,23 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
 
 /** Further nodes a person adds: a custom agent type (UI review 2.1). New releases are added
  *  from the Releases node. */
-function AddAgentType({ onAdded }: { onAdded: () => void }) {
+function AddAgentType({ onAdded, existing }: { onAdded: () => void; existing: string[] }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
+  const err = agentTypeNameError(name, existing);
   const add = () => api.putAgentType(`custom:${name.trim()}`, { prompt: `You are the ${name.trim()} agent.`, permissions: ["create_work_items"] })
     .then(() => { toast("success", `Added the ${name.trim()} agent type`); setName(""); setOpen(false); onAdded(); }).catch((e) => toast("error", e.message));
   return (
     <div className="config-toolbar glass">
       {!open ? <button className="btn sm" onClick={() => setOpen(true)} data-testid="add-agent-type">+ Agent type</button> : (
-        <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim()) add(); }} autoComplete="off">
-          <input className="input" autoFocus placeholder="e.g. policy" value={name} onChange={(e) => setName(e.target.value)} name="kh-agent-type" autoComplete="off" data-testid="agent-type-name" />
-          <button className="btn sm primary" disabled={!name.trim()}>Add</button>
-          <button type="button" className="btn sm ghost-btn" onClick={() => setOpen(false)}>Cancel</button>
-          <Help testid="help-add-agent-type"><span className="help-p">A custom agent type with its own start-up prompt and permissions (it starts with permission to create work items only; open it to change that). Its concurrency cap starts at 1.</span></Help>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim() && !err) add(); }} autoComplete="off">
+          <input className="input" autoFocus placeholder="e.g. policy" value={name} onChange={(e) => setName(e.target.value)} name="kh-agent-type" autoComplete="off"
+            aria-invalid={!!err} data-testid="agent-type-name" />
+          <button className="btn sm primary" disabled={!name.trim() || !!err} data-testid="agent-type-add">Add</button>
+          <button type="button" className="btn sm ghost-btn" onClick={() => { setOpen(false); setName(""); }}>Cancel</button>
+          <Help testid="help-add-agent-type"><span className="help-p">A custom agent type with its own start-up prompt and permissions (it starts with permission to create work items only; open it to change that). Its concurrency cap starts at 1. The name is letters, digits, - and _.</span></Help>
+          {err && <div className="field-error" data-testid="agent-type-error" style={{ flexBasis: "100%" }}>{err}</div>}
         </form>
       )}
     </div>
@@ -415,7 +420,9 @@ function SettingRow({ d, v, editable, onSave, onClear }: { d: SettingMeta; v: Js
 }
 
 /** An agent type (D-062) with its start-up prompt, its permissions and its concurrency cap. */
-function AgentBody({ a, catalogue, editable, cap, onCap, onSaved, compute, onCompute }: {
+function AgentBody({ a, catalogue, editable, cap, onCap, onSaved, compute, onCompute, runsHere, onRuns }: {
+  /** This installation's own agents do this type's work (`hub_runs.agent_roles`). */
+  runsHere: boolean; onRuns: (hub: boolean) => void;
   a: Json; catalogue: { name: string; description: string }[]; editable: boolean; cap: number | undefined; caps: Record<string, number>;
   /** The compute level chosen for this type (F-3): a level's name, exact amounts, or none. */
   compute?: Json; onCompute: (level: string | null) => void;
@@ -449,6 +456,20 @@ function AgentBody({ a, catalogue, editable, cap, onCap, onSaved, compute, onCom
         </div>
         <div className="faint" style={{ fontSize: 11 }} data-testid="agent-cap-state">{cap === undefined ? "No cap set: one at a time" : `Cap: ${cap} at once`}</div>
         {err && <div className="field-error" data-testid="agent-cap-error">{err}</div>}
+        {hubRoleOf(a.name) && (
+          <div className="setting-row" data-testid="agent-runs">
+            <div className="setting-label">Who does this work <Help testid="help-agent-runs">
+              <span className="help-p">Default: this hub's own agents. The hub takes queued work of this type itself, within seconds, and runs it with the model credentials stored here.</span>
+              <span className="help-p">Your own agents: the hub leaves this type's work in the queue for agents you start with the Kodehub CLI (kodehub agent start). They ask for the next work, lock what they change, and hand it in; the hub still reviews and tests it. Choose this when you run the agents on your own machines or models.</span>
+              <span className="help-p">{hubRoleOf(a.name) === a.name ? "It changes this agent type only." : `This type goes with the ${hubRoleOf(a.name)} role: changing it here changes it for planning, the import agent and every custom type.`} It applies to work claimed after the change.</span>
+            </Help></div>
+            <select className="input" style={{ width: 300 }} disabled={!editable} value={runsHere ? "hub" : "own"}
+              onChange={(e) => onRuns(e.target.value === "hub")} data-testid="agent-runs-select" name="kh-agent-runs" autoComplete="off">
+              <option value="hub">This hub's own agents</option>
+              <option value="own">My own agents, through the Kodehub CLI</option>
+            </select>
+          </div>
+        )}
         <div className="setting-row" data-testid="agent-compute">
           <div className="setting-label">Compute <Help testid="help-agent-compute">
             <span className="help-p">How much processor and memory each agent of this type is given when this installation runs it in a container. Default: the small default every job gets (a tenth of a core and 128 MiB requested, no upper limit).</span>
@@ -1059,10 +1080,10 @@ function ReleasesBody({ versions, onChanged }: { versions: Release[]; onChanged?
         {badSuffix && <p className="faint" style={{ color: "#f87171", margin: "6px 0 0" }} data-testid="release-suffix-error">Letters, digits and hyphens, in parts separated by dots: beta.1, rc-2, a.</p>}
         <div className="row" style={{ marginTop: 8 }}>
           <span style={{ flex: 1 }}>Next release: <b className="mono" data-testid="next-release-label">{next}</b>{taken && <span className="faint"> · already used</span>}</span>
-          <button className="btn sm primary" disabled={busy === "new" || taken || badSuffix} data-testid="cut-release" title="Open a new release from the current one; new work goes into it"
+          <button className="btn sm primary" disabled={busy === "new" || taken || badSuffix} data-testid="cut-release" title="Freeze the open release and open the next one from it. Unfinished work moves into the new release; there is one open release at a time (a hotfix of a frozen release stands beside it)"
             onClick={() => act("new", async () => {
               const r = await api.newRelease({ ...given, name: name.trim() || undefined });
-              toast("success", `Opened release ${r.label} — new work goes into it`);
+              toast("success", `Opened release ${r.label}. The release before it is frozen; unfinished work moved into ${r.label}`);
               setName(""); setNums({ major: "", minor: "", patch: "" }); setPre(""); setBuild("");
             })}>New release</button>
         </div>

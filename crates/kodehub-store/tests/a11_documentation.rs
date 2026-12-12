@@ -575,18 +575,22 @@ async fn every_open_release_document_summarizes_its_contexts() {
     import_dir(&s, &seed_dir()).await.unwrap();
     let ctx = s.db.qid("contexts/authentication").unwrap();
     let r1 = s.current_release().await.unwrap();
-    // two more open releases, made before any context document exists
-    let mut open = vec![r1.clone()];
-    for _ in 0..2 {
-        let r = s.create_release(None, Some(&r1), "alice").await.unwrap();
-        open.push(r["_id"].as_str().unwrap().to_string());
-    }
-    // …and one that is frozen before the document is written
-    let frozen = s.create_release(None, Some(&r1), "alice").await.unwrap()["_id"]
+    // several releases are open at once: the head of the stream and two hotfixes of the
+    // release before it (one stream, D-142), all made before any context document exists
+    let head = s.create_release(None, Some(&r1), "alice").await.unwrap()["_id"]
         .as_str()
         .unwrap()
         .to_string();
-    s.set_current_release(&r1).await.unwrap();
+    assert_eq!(s.current_release().await.unwrap(), head);
+    assert_eq!(s.get_node(&r1).await.unwrap()["state"], "frozen");
+    for _ in 0..2 {
+        s.create_hotfix(&r1, None, "alice").await.unwrap();
+    }
+    // …and one that is frozen before the document is written
+    let frozen = s.create_hotfix(&r1, None, "alice").await.unwrap()["_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     s.freeze_release(&frozen, "alice", "shipped").await.unwrap();
     let open: Vec<String> = s
         .list_releases()
@@ -596,7 +600,8 @@ async fn every_open_release_document_summarizes_its_contexts() {
         .filter(|r| r["state"] != "frozen")
         .map(|r| r["_id"].as_str().unwrap().to_string())
         .collect();
-    assert!(open.len() >= 3, "{open:?}");
+    assert_eq!(open.len(), 3, "{open:?}");
+    assert!(open.contains(&head));
 
     let written = s
         .write_document(&ctx, &agent("Signing in and out."))

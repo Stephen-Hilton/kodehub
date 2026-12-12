@@ -162,6 +162,33 @@ pub fn builtin(name: &str) -> Option<&'static Builtin> {
 }
 
 /// The document key of an agent type (`custom:policy` → `custom-policy`).
+/// Why `name` cannot name a new agent type, or `None` when it can (C1.6, C2.1). The name is
+/// `custom:<name>`; `<name>` becomes part of the node's key, so it is letters, digits, `-` and
+/// `_`, starting with a letter or digit, at most 40 characters. The web app checks the same
+/// rule before it sends (`agentTypeNameError`).
+pub fn agent_type_name_error(name: &str) -> Option<String> {
+    let Some(rest) = name
+        .strip_prefix("custom:")
+        .or_else(|| name.strip_prefix("custom-"))
+    else {
+        return Some("a new agent type is named custom:<name>".into());
+    };
+    let ok_start = rest
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
+    let ok_all = rest
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if rest.is_empty() || rest.len() > 40 || !ok_start || !ok_all {
+        return Some(format!(
+            "`{rest}` cannot name an agent type: use letters, digits, - and _ only (no spaces), \
+             starting with a letter or digit, at most 40 characters"
+        ));
+    }
+    None
+}
+
 pub fn agent_key(name: &str) -> String {
     name.replace(':', "-")
 }
@@ -245,10 +272,8 @@ impl Store {
                     .await?;
             }
             Err(_) => {
-                if !name.starts_with("custom:") && !name.starts_with("custom-") {
-                    return Err(StoreError::Invalid(
-                        "a new agent type is named custom:<name>".into(),
-                    ));
+                if let Some(why) = agent_type_name_error(name) {
+                    return Err(StoreError::Invalid(why));
                 }
                 if patch["prompt"].as_str().unwrap_or("").trim().is_empty()
                     && patch["instructions"]
@@ -294,5 +319,39 @@ impl Store {
                 "the {agent_type} agent type may not {permission} in this project"
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::agent_type_name_error;
+
+    #[test]
+    fn a_new_agent_type_name_is_checked() {
+        for ok in [
+            "custom:policy",
+            "custom:perf-tuner",
+            "custom-perf_tuner",
+            "custom:QA2",
+        ] {
+            assert_eq!(agent_type_name_error(ok), None, "{ok}");
+        }
+        for bad in [
+            "custom:perf tuner",
+            "custom:a/b",
+            "custom:",
+            "custom:-x",
+            "custom:a.b",
+            "custom:a:b",
+            "custom:über",
+        ] {
+            let why = agent_type_name_error(bad).unwrap_or_else(|| panic!("{bad} was accepted"));
+            assert!(why.contains("letters, digits"), "{bad}: {why}");
+        }
+        assert!(agent_type_name_error(&format!("custom:{}", "x".repeat(41))).is_some());
+        assert_eq!(
+            agent_type_name_error("policy").as_deref(),
+            Some("a new agent type is named custom:<name>")
+        );
     }
 }

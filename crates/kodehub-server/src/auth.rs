@@ -581,6 +581,13 @@ pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next)
             req.headers_mut().insert("x-kodehub-ui", v);
         }
     }
+    // when a remote agent last called (A10.2 `remote_agents.last_seen_at`), at most one
+    // write a minute
+    if principal.is_remote_agent() {
+        if let Err(e) = s.store.touch_agent_seen(&principal.user).await {
+            tracing::debug!("last_seen_at of {} not written: {e}", principal.user);
+        }
+    }
     req.extensions_mut().insert(principal.clone());
     if let Some(p) = &project {
         req.extensions_mut().insert(p.clone());

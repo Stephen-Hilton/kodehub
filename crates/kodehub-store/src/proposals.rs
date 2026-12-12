@@ -282,7 +282,7 @@ impl Store {
         trx: Option<&str>,
     ) -> Result<()> {
         let q = "FOR w IN @@w FILTER w._key == @k
-                   UPDATE w WITH {proposal: MERGE(w.proposal, @p)} IN @@w OPTIONS {mergeObjects: false}";
+                   UPDATE w WITH MERGE({proposal: MERGE(w.proposal, @p)}, @top) IN @@w OPTIONS {mergeObjects: false}";
         // a body kept in the object store never goes back into the graph (H-3)
         let mut patch = patch.clone();
         // (`get_mut`: indexing would add a null `proposals` to every patch)
@@ -291,7 +291,8 @@ impl Store {
                 crate::objects::strip_offloaded(e);
             }
         }
-        let bind = json!({"@w": WORK_ITEMS, "k": key_of(work_item), "p": patch});
+        let bind = json!({"@w": WORK_ITEMS, "k": key_of(work_item), "p": patch,
+                          "top": work_item_properties(&patch)});
         match trx {
             Some(t) => self.db.aql(q, bind, Some(t)).await.map(|_| ()),
             None => self.g_aql(q, bind).await.map(|_| ()),
@@ -1362,6 +1363,51 @@ impl Store {
         self.discard_candidates(key_of(work_item), None).await?;
         Ok(v)
     }
+}
+
+/// The work item's own properties that a change to its proposal also sets (A10.2 `plan`,
+/// `review_findings`, `test_results`): the proposal holds the working detail (D-058), and
+/// these properties say the same on the work item itself, so a reader of the ontology finds
+/// them where it says they are. `plan` is text: a plan given as text is kept as it is, a
+/// structured one is its summary, or failing that its JSON.
+pub fn work_item_properties(patch: &Value) -> Value {
+    let mut top = serde_json::Map::new();
+    match patch.get("plan") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) => {
+            top.insert("plan".into(), json!(t));
+        }
+        Some(p) => {
+            let text = p["summary"]
+                .as_str()
+                .filter(|t| !t.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| p.to_string());
+            top.insert("plan".into(), json!(text));
+        }
+    }
+    if let Some(reviews) = patch.get("reviews").and_then(Value::as_array) {
+        let findings: Vec<Value> = reviews
+            .iter()
+            .flat_map(|r| {
+                let round = r["round"].clone();
+                r["findings"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |mut f| {
+                        f["round"] = round.clone();
+                        f
+                    })
+            })
+            .collect();
+        top.insert("review_findings".into(), json!(findings));
+    }
+    if let Some(results) = patch.get("test_results").and_then(Value::as_array) {
+        top.insert("test_results".into(), json!(results));
+    }
+    Value::Object(top)
 }
 
 /// Fingerprint of what a proposal would accept: every proposed version plus proposed edges.
