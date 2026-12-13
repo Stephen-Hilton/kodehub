@@ -1141,6 +1141,7 @@ dependencies = [
  "kodehub-core",
  "kodehub-storage",
  "proc-macro2",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

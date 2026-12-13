@@ -63,6 +63,20 @@ describe("row editors keep the stored shapes (build spec C1.6)", () => {
       .toEqual({ code: "on_landing", component_hours: 2, context_hours: 12, project_hours: 24 });
   });
 
+  it("test cadence: a level between code and the project can be off", () => {
+    const stored = { code: "on_landing", component_hours: "off", container_hours: "off", context_hours: 12, project_hours: 24 };
+    const rows = cadenceRows(stored);
+    expect(rows[1]).toEqual({ level: "component", every: "", unit: "hours", off: true });
+    expect(rows[3]).toEqual({ level: "context", every: "12", unit: "hours" });
+    expect(cadenceValue(rows).value).toEqual(stored);
+    // off is not an interval of zero, and the project run is never off
+    expect(cadenceValue([{ level: "project", every: "", unit: "hours", off: true }]).error).toMatch(/above 0/);
+    expect(cadenceValue([{ level: "code", every: "", unit: "hours", off: true }]).error).toMatch(/above 0/);
+    // turned on again, the row needs an interval
+    expect(cadenceValue([{ ...rows[1], off: false }]).error).toMatch(/above 0/);
+    expect(cadenceValue([{ ...rows[1], off: false, every: "2" }]).value).toEqual({ component_hours: 2 });
+  });
+
   it("test cadence: bad rows are refused", () => {
     expect(cadenceValue([{ level: "component", every: "0", unit: "hours" }]).error).toMatch(/above 0/);
     expect(cadenceValue([{ level: "component", every: "", unit: "hours" }]).error).toMatch(/above 0/);
@@ -130,5 +144,22 @@ describe("who does an agent role's work (hub_runs.agent_roles)", () => {
     expect(withHubRole(withHubRole(both, "coding", true), "test_author", true)).toEqual({ testing: false, build_release: true, agent_roles: null });
     expect(withHubRole(undefined, "custom:policy", false).agent_roles).toEqual(HUB_AGENT_ROLES.filter((r) => r !== "planning"));
     expect(withHubRole({ agent_roles: [] }, "sysadmin", true)).toEqual({ agent_roles: [] });
+  });
+});
+
+describe("many schedules", () => {
+  it("are grouped by level, the project first and other actions last", async () => {
+    const { scheduleGroups, scheduleLevel, MANY_SCHEDULES } = await import("./settingsMeta");
+    const schedules = [
+      ...Array.from({ length: 20 }, (_, i) => ({ _key: `c${i}`, action: "test_run", level: "component", enabled: i % 2 === 0 })),
+      { _key: "b", action: "backup", level: "backup", enabled: true },
+      { _key: "p", action: "test_run", level: "project", enabled: true },
+      { _key: "k", level: "container", enabled: true },
+    ];
+    expect(schedules.length).toBeGreaterThan(MANY_SCHEDULES);
+    expect(scheduleLevel({ action: "backup", level: "backup" })).toBe("backup");
+    expect(scheduleLevel({ level: "container" })).toBe("container");
+    const groups = scheduleGroups(schedules);
+    expect(groups.map(([level, g]) => [level, g.length])).toEqual([["project", 1], ["container", 1], ["component", 20], ["backup", 1]]);
   });
 });

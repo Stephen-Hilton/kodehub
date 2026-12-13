@@ -18,15 +18,15 @@ import { api, releaseKey, type DocStatus, type Json, type Release } from "../lib
 import { agentTypeNameError, CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
-import { cadenceRows, cadenceValue, capError, gitRemoteProblem, hubRoleOf, hubRunsAgent, numberError, withCap, withCompute, withHubRole, CADENCE_LEVELS, COMPUTE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
+import { cadenceRows, cadenceValue, canBeOff, scheduleGroups, scheduleLevel, MANY_SCHEDULES, capError, gitRemoteProblem, hubRoleOf, hubRunsAgent, numberError, withCap, withCompute, withHubRole, CADENCE_LEVELS, COMPUTE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
 
 
-type Kind = "project" | "agent" | "schedules" | "schedule" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
+type Kind = "project" | "agent" | "schedules" | "schedule" | "schedule_group" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
 interface CNode { id: string; kind: Kind; label: string; sub?: string; ref?: Json }
 interface CEdge { source: string; target: string; label?: string; kind?: string }
 
 const COLOR: Record<Kind, string> = {
-  project: "#8b9bff", agent: "#a78bfa", schedules: "#5eead4", schedule: "#5eead4", containers: "#38bdf8", container: "#38bdf8",
+  project: "#8b9bff", agent: "#a78bfa", schedules: "#5eead4", schedule: "#5eead4", schedule_group: "#5eead4", containers: "#38bdf8", container: "#38bdf8",
   backup: "#fbbf24", storage: "#fcd34d", git: "#fb923c", credentials: "#f472b6", mcp: "#c084fc", releases: "#34d399", release: "#34d399", env: "#94a3b8",
 };
 
@@ -174,9 +174,18 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       add({ id: `agent:${a.name}`, kind: "agent", label: a.name.replace(/^custom:/, ""), sub: `${a.builtin ? "" : "custom · "}cap ${cap ?? 1}`, ref: a }, "project", "agent type");
     }
     add({ id: "schedules", kind: "schedules", label: "Test schedule", sub: `${schedules.filter((x) => x.enabled).length} active` }, "project", "tests on");
-    for (const x of schedules) {
-      add({ id: `sched:${x._key}`, kind: "schedule", label: x.action && x.action !== "test_run" ? x.action : String(x.target).split("/").pop()!.replace(/^[^.]*\./, ""),
-        sub: `${x.enabled ? "every" : "paused ·"} ${hours(x.interval_secs)}`, ref: x }, "schedules");
+    if (schedules.length <= MANY_SCHEDULES) {
+      for (const x of schedules) {
+        add({ id: `sched:${x._key}`, kind: "schedule", label: x.action && x.action !== "test_run" ? x.action : String(x.target).split("/").pop()!.replace(/^[^.]*\./, ""),
+          sub: `${x.enabled ? "every" : "paused ·"} ${hours(x.interval_secs)}`, ref: x }, "schedules");
+      }
+    } else {
+      // a project of many components has a schedule for each: one node per level, which
+      // opens the list of its schedules, keeps the graph readable
+      for (const [level, group] of scheduleGroups(schedules)) {
+        add({ id: `schedgroup:${level}`, kind: "schedule_group", label: `${level} runs`,
+          sub: `${group.length} schedule${group.length === 1 ? "" : "s"} · ${group.filter((x) => x.enabled).length} active`, ref: { level } }, "schedules");
+      }
     }
     if (containers.length > 0 && containers.length <= 4) {
       for (const c of containers) add({ id: `ctr:${c.name}`, kind: "container", label: c.name, sub: "test container", ref: c }, "schedules", "runs in");
@@ -333,6 +342,11 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
             <SchedulesBody s={s} editable={editable} onSave={set} onClear={clear} onReplan={() => api.replanSchedules().then(loadSchedules)} />
           )}
           {node.kind === "schedule" && <ScheduleBody x={node.ref} onChange={loadSchedules} />}
+          {node.kind === "schedule_group" && (
+            <div className="sched-group" data-testid={`sched-group-${node.ref.level}`} style={{ maxHeight: "60vh", overflowY: "auto" }}>
+              {schedules.filter((x) => scheduleLevel(x) === node.ref.level).map((x) => <ScheduleBody key={x._key} x={x} onChange={loadSchedules} />)}
+            </div>
+          )}
           {(node.kind === "container" || node.kind === "containers") && (
             <>
               <div className="pop-head"><b>{node.kind === "container" ? node.label : "Test containers"}</b>
@@ -526,19 +540,22 @@ function SchedulesBody({ s, editable, onSave, onClear, onReplan }: {
       <div className="pop-body">
         <div className="setting-label" style={{ marginBottom: 6 }}>Test cadence <Help testid="help-test_cadence">
           <span className="help-p">How often the formal tests of each level run again on their own. Only nodes that are ready for test or live are scheduled. Code can run "when it lands" (as each change is accepted).</span>
-          <span className="help-p">Defaults: code when it lands, components every 2 h, containers every 4 h, contexts every 12 h, the full project every 24 h. Removing a row returns that level to its default; the daily full-project run is always kept.</span>
+          <span className="help-p">Defaults: code when it lands, components every 2 h, containers every 4 h, contexts every 12 h, the full project every 24 h. Removing a row returns that level to its default. A component, container or context row can be set to off: that level then has no timer of its own (the full-project run still tests everything beneath it). The daily full-project run is always kept.</span>
           <span className="help-p">Shorter intervals catch regressions sooner but use more of the cluster (see the share below).</span>
         </Help></div>
         <div className="rows-editor" data-testid="cadence-rows">
           {rows.map((r, i) => (
             <div key={r.level} className="row" data-testid={`cadence-${r.level}`}>
-              <select className="input" value={r.level} disabled={!editable} onChange={(e) => upd(i, { level: e.target.value as CadenceRow["level"], onLanding: false })} name={`kh-cad-level-${i}`}>
+              <select className="input" value={r.level} disabled={!editable} onChange={(e) => upd(i, { level: e.target.value as CadenceRow["level"], onLanding: false, off: false })} name={`kh-cad-level-${i}`}>
                 {[r.level, ...unused].map((l) => <option key={l} value={l}>{l}</option>)}
               </select>
               {r.level === "code" && (
                 <label className="row" style={{ gap: 4, fontSize: 12 }}><input type="checkbox" checked={!!r.onLanding} disabled={!editable} onChange={(e) => upd(i, { onLanding: e.target.checked })} /> when it lands</label>
               )}
-              {!(r.level === "code" && r.onLanding) && (
+              {canBeOff(r.level) && (
+                <label className="row" style={{ gap: 4, fontSize: 12 }}><input type="checkbox" checked={!!r.off} disabled={!editable} onChange={(e) => upd(i, { off: e.target.checked })} data-testid={`cadence-${r.level}-off`} /> off</label>
+              )}
+              {!(r.level === "code" && r.onLanding) && !(r.off && canBeOff(r.level)) && (
                 <>
                   <span className="faint">every</span>
                   <input className="input" inputMode="decimal" style={{ width: 70 }} value={r.every} disabled={!editable} onChange={(e) => upd(i, { every: e.target.value })} data-testid={`cadence-${r.level}-every`} name={`kh-cad-every-${i}`} autoComplete="off" />
@@ -575,6 +592,8 @@ function ScheduleBody({ x, onChange }: { x: Json; onChange: () => void }) {
         <Help testid="help-schedule"><span className="help-p">One planned, repeating run. The interval comes from the test cadence on the Test schedule node; change it there. Default: on. Pause stops this one schedule until you resume it; the daily full-project run cannot be paused. Test now queues one run at once without changing the schedule.</span></Help></div>
       <div className="pop-body" data-testid={`sched-${x.target}`}>
         <div className="faint">every {hours(x.interval_secs)} · next {x.next_due ? relTime(x.next_due) : "—"}{x.always ? " · always kept" : ""}</div>
+        {!x.enabled && x.disabled_reason && <div className="faint" data-testid="sched-off-reason">Off: {x.disabled_reason === "paused" ? "paused by a person" : x.disabled_reason}</div>}
+        {x.waiting_since && <div className="field-error" data-testid="sched-waiting">Its last run was queued {relTime(x.waiting_since)} and still waits: nothing has taken it. Where this installation does not run the project's tests, a worker of the project takes the run, or reports a full set of results from outside. No further run is queued while it waits ({x.skipped ?? 0} not queued so far).</div>}
       </div>
       <div className="pop-foot">
         {!x.always && <button className="btn sm ghost-btn" onClick={() => api.setScheduleEnabled(x._key, !x.enabled).then(onChange)}>{x.enabled ? "Pause" : "Resume"}</button>}

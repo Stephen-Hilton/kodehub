@@ -324,10 +324,10 @@ node components component project | A C4 component.
   note text opt +
   updated_at time sys +
 
-node code code project | A function, class, trait or enum.
+node code code project | A function, class, trait or enum, or a whole file kept as one node (kind module: a language Kodehub does not decompose).
   display_name text req spec:name
-  kind enum(function,class,trait,enum) req
-  language enum(rust,python) inh | Parent component.
+  kind enum(function,class,trait,enum,module) req
+  language enum(rust,python,typescript,javascript,shell,yaml,toml,json,css,html,dockerfile,makefile,sql,text) inh | Parent component. Rust and Python are decomposed into functions and types; every other language is kept as whole files.
   public_name text opt | Render projection.
   namespace text opt
   lifecycle text opt spec:state | As on a context.
@@ -514,6 +514,8 @@ node schedules schedule project | A recurring job: test cadence, backup.
   last_run time sys +
   last_work_item text sys +
   runs integer sys +
+  skipped integer sys + | Times a due run was not queued because the last one still waited unclaimed.
+  waiting_since time sys + | Since when the last run has waited for a worker.
   owner text sys + | The scheduler replica holding the lease.
   lease_expires time sys +
   disabled_reason text sys +

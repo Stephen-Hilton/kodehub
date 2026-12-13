@@ -170,3 +170,82 @@ async fn projects_are_isolated_per_request_and_audited() {
     assert!(!rows.to_string().contains("khs_") && !rows.to_string().contains("khp_"));
     t.stop().await;
 }
+
+/// The first account of a hub is its system admin. A system admin makes another person one
+/// (the owner of a hub whose first account was someone else's), and a hub never loses its
+/// last admin.
+#[tokio::test]
+async fn a_system_admin_makes_another_person_an_admin() {
+    let t = TestServer::start("s2admin").await;
+    let (_, reg) = t
+        .req_as(
+            None,
+            "POST",
+            "/api/auth/register",
+            Some(json!({"username": "bob", "password": "password123"})),
+        )
+        .await;
+    let bob = reg["token"].as_str().unwrap().to_string();
+    assert_eq!(reg["user"]["is_admin"], false, "{reg}");
+    let me = t.uok("GET", "/api/me", None).await;
+    let admin = me["user"]["username"]
+        .as_str()
+        .or(me["username"].as_str())
+        .unwrap()
+        .to_string();
+    // bob is not an admin: he cannot make himself one, nor back up the hub
+    let (s, v) = t
+        .req_as(
+            Some(&bob),
+            "PUT",
+            "/api/users/bob/admin",
+            Some(json!({"admin": true})),
+        )
+        .await;
+    assert_eq!(s, 403, "{v}");
+    let (s, _) = t.req_as(Some(&bob), "GET", "/api/hub/dump", None).await;
+    assert_eq!(s, 403);
+    // an agent's token never changes who is an admin
+    let (s, v) = t
+        .req("PUT", "/api/users/bob/admin", Some(json!({"admin": true})))
+        .await;
+    assert_eq!(s, 403, "{v}");
+    // the only admin cannot stop being one
+    let (s, v) = t
+        .ui(
+            "PUT",
+            &format!("/api/users/{admin}/admin"),
+            Some(json!({"admin": false})),
+        )
+        .await;
+    assert_eq!(s, 409, "{v}");
+    // the admin makes bob an admin: what an admin may do, bob now may
+    let made = t
+        .uok("PUT", "/api/users/bob/admin", Some(json!({"admin": true})))
+        .await;
+    assert_eq!(made, json!({"user": "bob", "is_admin": true}));
+    let (s, v) = t.req_as(Some(&bob), "GET", "/api/hub/dump", None).await;
+    assert_eq!(s, 200, "{v}");
+    // with two admins, one may step down
+    let (s, v) = t
+        .ui(
+            "PUT",
+            &format!("/api/users/{admin}/admin"),
+            Some(json!({"admin": false})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, _) = t.ui("GET", "/api/hub/dump", None).await;
+    assert_eq!(s, 403);
+    // nobody who is not a person, and nobody unknown
+    let (s, _) = t
+        .req_as(
+            Some(&bob),
+            "PUT",
+            "/api/users/nobody/admin",
+            Some(json!({"admin": true})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    t.stop().await;
+}

@@ -93,6 +93,7 @@ impl Runner {
         let target = match lang {
             Language::Rust => "rust-test",
             Language::Python => "python-test",
+            other => other.as_str(),
         };
         let tag = self.toolchain_tag(target);
         Ok(
@@ -200,6 +201,7 @@ impl Runner {
                         return Ok(Err(log));
                     }
                 }
+                other => return Err(crate::not_built(other)),
             }
         }
         for t in &manifest_tests {
@@ -217,6 +219,7 @@ impl Runner {
                         "{}export PYTHONPATH=\"$PWD/pkg:$PWD/vendor\" PYTHONDONTWRITEBYTECODE=1\ncd pkg\nexec \"${{KODEHUB_PYTHON:-python3}}\" -m pytest -q -p no:cacheprovider \"tests/test_kodehub.py::{f}\"\n",
                         header(t, lang)
                     ),
+                    other => return Err(crate::not_built(other)),
                 }
             };
             std::fs::write(out.join(&t.script), body)?;
@@ -228,6 +231,7 @@ impl Runner {
             toolchain: self.toolchain_tag(match lang {
                 Language::Rust => "rust-test",
                 Language::Python => "python-test",
+                other => other.as_str(),
             }),
             generator: kodehub_render::GENERATOR.to_string(),
             container_type: lang.as_str().to_string(),

@@ -288,6 +288,29 @@ async fn schedules_triggers_and_intents() {
         .set_schedule_enabled(&p, daily["_key"].as_str().unwrap(), false)
         .await
         .is_err());
+    // a schedule a person paused stays paused when the cadence is planned again, and runs
+    // again once the person turns it back on
+    let c1 = s
+        .upsert_schedule(&p, "components/c1", "component", 7200, "default")
+        .await
+        .unwrap();
+    let c1_key = c1["_key"].as_str().unwrap().to_string();
+    assert_eq!(c1["enabled"], true);
+    let paused = s.set_schedule_enabled(&p, &c1_key, false).await.unwrap();
+    assert_eq!(paused["enabled"], false);
+    let replanned = s
+        .upsert_schedule(&p, "components/c1", "component", 3600, "default")
+        .await
+        .unwrap();
+    assert_eq!(replanned["enabled"], false, "{replanned}");
+    assert_eq!(replanned["interval_secs"], 3600, "the plan still applies");
+    s.set_schedule_enabled(&p, &c1_key, true).await.unwrap();
+    let back = s
+        .upsert_schedule(&p, "components/c1", "component", 7200, "default")
+        .await
+        .unwrap();
+    assert_eq!(back["enabled"], true, "{back}");
+    assert!(back["disabled_reason"].is_null(), "{back}");
     // triggers ("Test now", a version landed) fire once across replicas
     s.trigger(&p, "test_now", "components/c1", "alice")
         .await
@@ -452,5 +475,67 @@ async fn schedules_triggers_and_intents() {
         .unwrap()
         .unwrap();
     assert_eq!(next["_key"], json!(k(&w3)));
+    s.drop_db().await.unwrap();
+}
+
+/// D-163: a schedule whose last run still waits in the queue, unclaimed, queues no second
+/// one (a project whose tests are left to a worker of its own, and no worker took the run).
+#[tokio::test]
+async fn a_scheduled_run_that_still_waits_is_not_queued_again() {
+    let s = temp_store("s6wait").await.unwrap();
+    let p = s.project_id().unwrap();
+    let sc = s
+        .upsert_schedule(&p, "project", "project", 86400, "default")
+        .await
+        .unwrap();
+    let key = sc["_key"].as_str().unwrap().to_string();
+    let due = || async {
+        s.db.aql_raw(
+            "UPDATE @k WITH {next_due: '2000-01-01T00:00:00.000Z'} IN schedules",
+            json!({"k": key}),
+        )
+        .await
+        .unwrap();
+    };
+    let test_runs = || async {
+        s.list_work_items(Some(&p), None, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|w| w["agent_type"] == "test_run")
+            .collect::<Vec<_>>()
+    };
+    due().await;
+    let first = s.fire_due_schedules("sched-1", 60).await.unwrap();
+    assert_eq!(first.len(), 1);
+    // due again, and nobody took the first run: nothing more is queued, however often
+    for n in 1..=3 {
+        due().await;
+        let fired = s.fire_due_schedules("sched-1", 60).await.unwrap();
+        assert!(fired.is_empty(), "{fired:?}");
+        let sc = &s.list_schedules(&p).await.unwrap()[0];
+        assert_eq!(sc["skipped"], n, "{sc}");
+        assert_eq!(sc["last_work_item"], first[0]["_key"]);
+        assert!(sc["waiting_since"].is_string(), "{sc}");
+        assert!(
+            sc["next_due"].as_str().unwrap() > kodehub_core::model::now_iso().as_str(),
+            "the schedule moved on: {sc}"
+        );
+        assert!(sc["owner"].is_null(), "{sc}");
+    }
+    assert_eq!(test_runs().await.len(), 1);
+    // once the run is taken (a worker claimed it), the schedule queues the next as before
+    let w = s
+        .work_item(first[0]["_key"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(s.try_claim(&w, "worker:x", 600).await.unwrap().is_some());
+    due().await;
+    let next = s.fire_due_schedules("sched-1", 60).await.unwrap();
+    assert_eq!(next.len(), 1);
+    let sc = &s.list_schedules(&p).await.unwrap()[0];
+    assert!(sc["waiting_since"].is_null(), "{sc}");
+    assert_eq!(sc["last_work_item"], next[0]["_key"]);
+    assert_eq!(test_runs().await.len(), 2);
     s.drop_db().await.unwrap();
 }

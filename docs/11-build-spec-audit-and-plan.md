@@ -779,6 +779,24 @@ hash); an agent is started through the CLI with the shell command `clauded 2`, i
 heartbeat is seen by the hub, and it claims and submits one work item; the project survives
 a later `make check`.
 
+**Done on 2026-12-12, in two passes:** `docs/12-uat-kodehub-in-kodehub.md` says exactly what
+was done and seen. The first pass was rejected by the verifier: the live agent's change
+stopped at `reviewing` (the hub started its own review agent, D-159), no code change had
+been accepted into the project, and five smaller defects were open. The fix round built
+what was missing (D-162 to D-167): a submitted change goes to the project's own review
+agent and its worker's test results when the hub runs neither; a cadence level can be off
+and a waiting run is not queued again; locks end at the hand-in; a new file carries its
+whole name; a new work item lists the requirements up to its context; the header shows a
+loading state. Then, on the project made again from the final code: a live `clauded 2`
+coding agent handed a change in through the CLI, a second live `clauded 2` session
+reviewed it as the project's own review agent, the project's worker reported its test, and
+the hub accepted it into release 0.1.0. The criteria above are met: the project exists
+with its graph, requirements, document and release; the agent's heartbeat was seen and it
+claimed and submitted one work item; the project had the same counts and root hash before
+and after the last `make check`. Still not built: the hub cannot build or test this
+repository from its graph (D-153, D-166), so its tests are run in the repository and
+reported by the project's worker.
+
 ## 4. Requirement ownership
 
 Every id has one owning step.
@@ -997,7 +1015,7 @@ All Rust tests in this table are in `s8_git_sync.rs` unless a file is named.
 | C6.9: the Requirements tab | Kept: it lists every requirement of the project, and the spec names the tabs it removes without naming this one. A judgement for the owner (D-149). |
 | A10.2: a UI for `users.email`, `remote_agents.profile` and `secrets.expires_at` | Set through the API only (D-145). |
 | Windows and macOS test clusters (part of O-7) | Kind runs Linux only; results for other platforms are reported from outside, as the spec states. |
-| N-13, N-2 / A10.2: property names, types and enumerations | The stored ontology differs from the A10.2 tables in about 31 property names, carried as `spec_name` (D-083), and in the 23 recorded entries of `TYPE_DIFFERENCES` in `kodehub-core/src/ontology.rs` (types and enumerations, among them the open-text `state` properties, whose values N-2 therefore does not check). The state vocabularies are written from many places and the full lists are not known; making them enumerations from a partial list would have the hub refuse its own writes. The test `every_a10_2_node_edge_and_property_is_defined` fails on any difference that is not recorded. The choice (adopt A10.2 with a migration, or amend A10.2) is the owner's (D-133). |
+| N-13, N-2 / A10.2: property names, types and enumerations | The stored ontology differs from the A10.2 tables in about 31 property names, carried as `spec_name` (D-083), and in the 24 recorded entries of `TYPE_DIFFERENCES` in `kodehub-core/src/ontology.rs` (types and enumerations, among them the open-text `state` properties, whose values N-2 therefore does not check). The state vocabularies are written from many places and the full lists are not known; making them enumerations from a partial list would have the hub refuse its own writes. The test `every_a10_2_node_edge_and_property_is_defined` fails on any difference that is not recorded. The choice (adopt A10.2 with a migration, or amend A10.2) is the owner's (D-133). |
 | N-2: every disallowed edge pair refused by ArangoDB alone | ArangoDB's named graph refuses an edge that leaves the graph, not every disallowed pair inside it. The API and the store refuse them all; a direct database write of such a pair is not refused (D-084). |
 | F-2, C-24: the hub's own agents through the CLI wrapper, with their own locks | The engine in `core-orchestrator` claims for them and hands a prepared task to `hosted-agent`; they hold no agent session and take no locks. Locks bind them (their proposal on a node another session has locked is refused), which is the rule; the mechanism would be a rewrite of the engine and is not done in this build (D-138). Who does a role's work can now be chosen on the agent type node (D-147); the default and the engine are unchanged. |
 | C-2: a small tool surface on the CLI's local MCP endpoint | The local endpoint serves the whole catalogue (62 tools), because C-29 requires the same tools on both endpoints and the drift check enforces it. `intro` names the eight workflow tools. One list was chosen over two (D-138). Raised again by the second review and left for the owner (D-150). |
@@ -1006,7 +1024,9 @@ All Rust tests in this table are in `s8_git_sync.rs` unless a file is named.
 | N-16: removing a hub | There is no API to remove a hub; hubs are created, changed and their members moved. Not built (D-135). |
 | N-5: a UI for a remote agent's `rate_limit` and for an org's colour | Both are set through the CLI (`kodehub inherited`) and MCP (`set_account_inherited`) only; the web application has no control for them. The `language` of a container is likewise set only there. Not built (D-135). |
 | A3.4 (H-11 to H-13) for a change from Git (C-20) | A `git_change` item is decided by one agent or one person (apply, adapt or reject); the negotiation is not started by itself. A second opinion is asked for with the ordinary negotiation tools (D-140). |
-| C-24: a live `clauded 2` session | `make live-agent-test` was not run in step S11; the wiring is tested with a stand-in harness and a stand-in shell function. It is the acceptance of step S12 (D-140). |
+| C-24: a live `clauded 2` session | Done in step S12: real `clauded 2` sessions wrapped by the CLI claimed, locked, checked out and submitted a change, and reviewed it, against the KodeHub project; the change was accepted into its release (`docs/12-uat-kodehub-in-kodehub.md`, section 6). `make live-agent-test` itself was not run. |
+| Building and testing code imported from a workspace | The hub renders one flat crate; this repository cannot be built from its graph (D-153, D-166). Its tests are run in the repository and reported by the project's worker, and with those results a change passes the acceptance gate (D-162). The render is queued in the KodeHub project. |
+| `kodehub-worker` and a change that is still a proposal | Where the hub does not run a project's tests, a change's results reach it through `POST /api/test-results` with `work_item`; `kodehub-worker` takes `test_run` items of the release and is not asked to test a proposal (D-162). |
 | C-1, H-10: ending the agent when the CLI is killed with `kill -9` | The signal cannot be caught. The lease then expires at the hub after three missed heartbeats, and the agent process is not ended. A limit of the operating system (D-140). |
 | C-25: the TokenReview of a real cluster in a Rust test | The Rust test uses a stand-in TokenReview server; the real one is exercised by the cluster smoke test in `make check` (`in_cluster_cli`) (D-104, closed for the cluster by D-140). |
 | H-6: acceptance tests on a person's first request | When a node has no tests and no requirements yet, a signed-in person's request for it is queued with an empty list of acceptance tests; the same request from an agent or a token is refused. Items the hub creates itself (kickoff, retries, rework, flags) are not checked (D-098). |

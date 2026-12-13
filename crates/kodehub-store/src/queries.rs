@@ -153,6 +153,17 @@ impl View {
     /// by `tested_with`. Health and coverage don't cross a binding: a wrapper's health is its
     /// own language's tests (as in v0.1).
     pub fn reach(&self, starts: &[String], follow_tests: bool) -> BTreeSet<String> {
+        self.reach_in(&self.g.outgoing(), starts, follow_tests)
+    }
+
+    /// [`View::reach`] with the code graph's outgoing edges built once by the caller, for
+    /// asking about many nodes of one view.
+    pub fn reach_in(
+        &self,
+        outgoing: &std::collections::HashMap<&str, Vec<&kodehub_core::graph::CodeEdge>>,
+        starts: &[String],
+        follow_tests: bool,
+    ) -> BTreeSet<String> {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut todo: Vec<String> = starts.to_vec();
         while let Some(n) = todo.pop() {
@@ -168,7 +179,7 @@ impl View {
                 continue;
             }
             let k = crate::key_of(&n);
-            for e in self.g.out_edges(k) {
+            for e in outgoing.get(k).into_iter().flatten() {
                 let follow = match e.kind {
                     CodeEdgeKind::TestedWith | CodeEdgeKind::BindsTo => follow_tests,
                     k => k.is_build_dependency(),
@@ -617,19 +628,43 @@ pub fn health_of(v: &View) -> BTreeMap<String, Value> {
             risky_tests.extend(v.verified_by.get(rid).cloned().unwrap_or_default());
         }
     }
-    let mut at_risk = v.reach(&risky_starts, false);
+    // the edges of the code graph by their ends, built once: a large project has thousands
+    // of nodes, and each one asks what is beneath it
+    let outgoing = v.g.outgoing();
+    let incoming = v.g.incoming();
+    let mut tested: std::collections::HashMap<&str, Vec<&str>> = Default::default();
+    for e in &v.g.edges {
+        if e.kind == CodeEdgeKind::TestedWith {
+            tested
+                .entry(e.from.as_str())
+                .or_default()
+                .push(e.to.as_str());
+        }
+    }
+    let is_test = |k: &str| v.g.symbols.get(k).is_some_and(|s| s.kind == Kind::Test);
+    let mut at_risk = v.reach_in(&outgoing, &risky_starts, false);
     at_risk.extend(risky_tests);
     let mut out = BTreeMap::new();
     for n in v.tree.version_of.keys() {
-        let beneath = v.reach(std::slice::from_ref(n), false);
-        let mut tids = v.tested_with(&beneath);
+        let beneath = v.reach_in(&outgoing, std::slice::from_ref(n), false);
+        let mut tids: BTreeSet<String> = beneath
+            .iter()
+            .filter(|b| is_leaf(b))
+            .flat_map(|b| tested.get(crate::key_of(b)).into_iter().flatten())
+            .map(|t| t.to_string())
+            .collect();
         if is_leaf(n) {
             let k = crate::key_of(n);
             match v.g.symbols.get(k) {
                 Some(s) if s.kind == Kind::Test => {
                     tids.insert(k.to_string());
                 }
-                Some(_) => tids.extend(v.g.tests_reaching(k)),
+                // the tests a change to this node affects (`CodeGraph::tests_reaching`)
+                Some(_) => tids.extend(
+                    v.g.dependents_in(&incoming, k)
+                        .into_iter()
+                        .filter(|d| is_test(d)),
+                ),
                 None => {}
             }
         }

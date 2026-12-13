@@ -71,14 +71,14 @@ pub(crate) fn layout_dirs(tree: &TreeIndex, node: &str) -> Vec<String> {
 
 /// A code or test node as a file, from its identity and version documents:
 /// `src/<context>/<container>/<component>/<name>.<ext>`; tests mirror it under `tests/`.
-/// `None` for a node that is not a decomposed Rust or Python item.
+/// A file kept whole (a `module` node) keeps its own name. `None` for a node whose kind or
+/// language the ontology does not know.
 pub(crate) fn leaf_file(tree: &TreeIndex, node: &str, ident: &Value, v: &Value) -> Option<Value> {
     let version = tree.version(node)?;
     let (Ok(kind), Ok(language)) = (
         serde_json::from_value::<Kind>(ident["kind"].clone()),
         serde_json::from_value::<Language>(ident["language"].clone()),
     ) else {
-        // not a decomposed node (an opaque imported module): it has no file form here
         return None;
     };
     let name = ident["display_name"].as_str().unwrap_or_default();
@@ -89,17 +89,6 @@ pub(crate) fn leaf_file(tree: &TreeIndex, node: &str, ident: &Value, v: &Value) 
         v["signature"].as_str().unwrap_or(""),
         v["body"].as_str().unwrap_or(""),
     );
-    let file: String = name
-        .replace("::", "__")
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
     let top = if coll_of(node) == "tests" {
         "tests"
     } else {
@@ -107,11 +96,39 @@ pub(crate) fn leaf_file(tree: &TreeIndex, node: &str, ident: &Value, v: &Value) 
     };
     let mut path = vec![top.to_string()];
     path.extend(layout_dirs(tree, node));
-    path.push(format!("{file}.{}", nodefile::extension(language)));
+    let mut file = nodefile::file_name(kind, language, name);
+    // two nodes of one component whose names differ only in case (`Submit` the type and
+    // `submit` the function) would be one file on a file system that ignores case, and the
+    // second would overwrite the first: every one after the first carries its place in
+    // its file name. The place comes from the node keys, so it is the same in every
+    // checkout, whichever nodes are asked for.
+    let before = twins_before(tree, node);
+    if before > 0 {
+        let at = file.rfind('.');
+        let mark = format!("~{}", before + 1);
+        match at {
+            Some(i) => file.insert_str(i, &mark),
+            None => file.push_str(&mark),
+        }
+    }
+    path.push(file);
     Some(json!({
         "node": node, "path": path.join("/"), "hash": nodefile::file_hash(&content),
-        "version": version, "content": content,
+        "version": version, "content": content, "whole": kind == Kind::Module,
     }))
+}
+
+/// How many nodes beside `node` (same parent, same collection) have a key that differs
+/// from its key only in case and sorts before it.
+fn twins_before(tree: &TreeIndex, node: &str) -> usize {
+    let Some(parent) = tree.parent.get(node) else {
+        return 0;
+    };
+    let lower = node.to_lowercase();
+    tree.child_nodes(parent)
+        .iter()
+        .filter(|s| s.as_str() < node && s.to_lowercase() == lower)
+        .count()
 }
 
 fn coll_of(id: &str) -> &str {
@@ -164,13 +181,21 @@ first.\n\
 them like any files.\n\
 6. To add a file run `kodehub new-file <path> --component <component>`; to rename or move \
 one run `kodehub move-file <from> <to>`. These keep the record of which file is which node. \
-Do not copy a file to a new name and delete the old one.\n\
+Do not copy a file to a new name and delete the old one. Name a new file the way its \
+neighbours are named: `<package>__<module>__<item>.rs` is the node `package::module::item`, \
+and a file that ends in `__<item>.<ext>` gives its node that whole name.\n\
 7. Write unit tests for what you changed. `submit_change` sends your changes: everything at \
 once, or one file at a time with `done` false until the last. Code without tests is \
 refused. If a file cannot be matched to a node, nothing is accepted and `questions` says \
 what to answer. A file you did not edit changes nothing.\n\
-8. `report_test_results` records what you ran. The hub's own review and test runs then \
-decide whether your change is accepted into the release, all or nothing."
+8. `report_test_results` records what you ran. Handing in releases your locks on the work \
+item. A blind review and formal test runs then decide whether your change is accepted into \
+the release, all or nothing. The hub does both itself, or leaves them to the project: the \
+review is then a queued `review` work item that a session other than yours takes (its task \
+says how: read the change with `get_proposal`, answer with `submit_review`), and the formal \
+results are the ones the project's own worker reports. A change sent back comes into the \
+queue again with what was found (`task.rework`); the checkout then holds your change as you \
+handed it in."
         .to_string()
 }
 
@@ -545,7 +570,11 @@ impl Store {
         }
         if out.is_empty() {
             // nothing named: what already decides the target is right. Its own tests, and
-            // the requirements that apply to it or to anything it is inside
+            // the requirements that apply to it or to what it is inside, up to its context.
+            // What applies to the whole project (its hard rules, its decisions) still
+            // applies to every change (it is inherited); it is not copied into every item,
+            // or an item about one function would name every project requirement. Only a
+            // target with nothing nearer takes the project's.
             let chain = self
                 .ancestors(&target)
                 .await
@@ -553,8 +582,11 @@ impl Store {
             let rows = self
                 .aql(
                     "LET tests = (FOR e IN @@tested_with FILTER e._from == @t RETURN e._to)
-                     LET reqs = (FOR e IN @@applies_to FILTER e._to IN @chain RETURN e._from)
-                     RETURN UNION_DISTINCT(tests, reqs)",
+                     LET near = (FOR e IN @@applies_to FILTER e._to IN @chain
+                         AND PARSE_IDENTIFIER(e._to).collection != 'projects' RETURN e._from)
+                     LET nearer = UNION_DISTINCT(tests, near)
+                     RETURN LENGTH(nearer) > 0 ? nearer
+                       : UNIQUE(FOR e IN @@applies_to FILTER e._to IN @chain RETURN e._from)",
                     json!({"t": target, "chain": chain}),
                 )
                 .await
@@ -582,20 +614,32 @@ impl Store {
     }
 
     /// The highest-priority item of a project that could be claimed now. Nothing is claimed.
+    /// For a session, the review of a change it handed in itself is left out: it cannot
+    /// take it.
     pub async fn next_work(
         &self,
         project: &str,
         agent_type: Option<&str>,
+        session: Option<&str>,
     ) -> Result<Option<Value>> {
         let types: Vec<String> = agent_type.map(|t| vec![t.to_string()]).unwrap_or_default();
         if self.claims_stopped(project).await?.is_some() {
             return Ok(None);
         }
-        Ok(self
+        for w in self
             .claimable(&types, 200)
             .await?
             .into_iter()
-            .find(|w| w["project"] == json!(project) && Self::agent_work(w)))
+            .filter(|w| w["project"] == json!(project) && Self::agent_work(w))
+        {
+            if let Some(s) = session {
+                if self.is_own_change(&w, s).await? {
+                    continue;
+                }
+            }
+            return Ok(Some(w));
+        }
+        Ok(None)
     }
 
     /// Work an agent does (not a build, a test run or another container job).
@@ -624,6 +668,17 @@ impl Store {
             .filter(|w| w["project"] == json!(project) && Self::agent_work(w))
         {
             if work_item.is_some_and(|k| w["_key"] != json!(key_of(k))) {
+                continue;
+            }
+            // blind review: the session that handed a change in does not review it
+            if self.is_own_change(w, session).await? {
+                if work_item.is_some() {
+                    return Err(StoreError::Conflict(format!(
+                        "work item {} is the review of a change this session handed in: \
+                         another session reviews it",
+                        w["_key"].as_str().unwrap_or("")
+                    )));
+                }
                 continue;
             }
             if let Some(c) = self.try_claim(w, session, lease).await? {
@@ -893,7 +948,7 @@ impl Store {
     // ------------------------------------------------------------------ checkout
 
     /// A code or test node of the current release as a file: path, content, hash.
-    pub(crate) async fn node_file(&self, tree: &TreeIndex, node: &str) -> Result<Option<Value>> {
+    pub async fn node_file(&self, tree: &TreeIndex, node: &str) -> Result<Option<Value>> {
         let Some(version) = tree.version(node) else {
             return Ok(None);
         };
@@ -948,9 +1003,32 @@ impl Store {
                 );
             }
         }
+        // work this session took up again (a change sent back for rework): its files are
+        // the change as it was handed in, new nodes included, not the release's
+        let mut handed = self.handed_in_files(project, session, &tree).await?;
+        for (n, f) in &handed {
+            if f["new"] == true {
+                let component = format!("components/{}", f["component"].as_str().unwrap_or(""));
+                if tree
+                    .ancestors(&component)
+                    .iter()
+                    .any(|a| wanted.contains(a))
+                {
+                    leaves.insert(n.clone());
+                }
+            }
+        }
         let mut files = Vec::new();
         let mut hashes: BTreeMap<String, String> = BTreeMap::new();
         for n in &leaves {
+            if let Some(f) = handed.remove(n) {
+                hashes.insert(
+                    n.clone(),
+                    f["hash"].as_str().unwrap_or_default().to_string(),
+                );
+                files.push(f);
+                continue;
+            }
             if let Some(f) = self.node_file(&tree, n).await? {
                 hashes.insert(
                     n.clone(),
@@ -1010,9 +1088,15 @@ impl Store {
         let mut unchanged: Vec<String> = Vec::new();
         let mut proposals: Vec<(String, ProposeVersion, Kind)> = Vec::new();
         let author = by.id();
+        // a change taken up again: the new nodes it handed in before are known by their file
+        let handed = if w["proposal"].is_object() {
+            self.handed_in_files(project, session, &tree).await?
+        } else {
+            BTreeMap::new()
+        };
         for f in files {
             let Some(language) = nodefile::language_of(&f.path) else {
-                questions.push(json!({"file": f.path, "question": "this is not a Rust (.rs) or Python (.py) file. Which node is it, and in which language?"}));
+                questions.push(json!({"file": f.path, "question": "the hub keeps no files of this type (it knows source, configuration and script files by their name). Which node is it, and in which language?"}));
                 continue;
             };
             // a new file whose item already exists by name is a change to that node
@@ -1021,21 +1105,87 @@ impl Store {
                 Some(n) => Some(self.db.qid(n.trim())?),
                 None => None,
             };
+            // the name a new node gets: the whole name its file carries
+            // (`pkg__module__item.rs` is `pkg::module::item`), else the item's own
+            let named = parsed
+                .as_ref()
+                .map(|p| nodefile::name_from_file(&f.path, &p.name));
             if node.is_none() && f.component.is_some() {
-                if let Some(p) = &parsed {
+                if let (Some(p), Some(named)) = (&parsed, &named) {
                     let rows = self
                         .aql(
                             "FOR s IN UNION((FOR x IN @@code RETURN x), (FOR x IN @@tests RETURN x))
                                FILTER s.language == @l AND (s.display_name == @n OR s.display_name LIKE @suffix)
-                               RETURN s._id",
+                               RETURN {id: s._id, name: s.display_name}",
                             json!({"l": language, "n": p.name,
                                    "suffix": format!("%::{}", p.name)}),
                         )
                         .await?;
-                    if rows.len() == 1 {
-                        node = rows[0].as_str().map(str::to_string);
+                    // the node of exactly that name; else, when the file carries only the
+                    // item's own name, the one node that ends in it
+                    let exact: Vec<&Value> =
+                        rows.iter().filter(|r| r["name"] == json!(named)).collect();
+                    if exact.len() == 1 {
+                        node = exact[0]["id"].as_str().map(str::to_string);
+                    } else if *named == p.name && rows.len() == 1 {
+                        node = rows[0]["id"].as_str().map(str::to_string);
                     }
                 }
+            }
+            // a new node of this change, handed in before and not accepted yet
+            if let Some(h) = node
+                .as_ref()
+                .and_then(|id| handed.get(id))
+                .filter(|h| h["new"] == true)
+            {
+                let id = node.clone().unwrap_or_default();
+                let component = format!("components/{}", h["component"].as_str().unwrap_or(""));
+                if !Self::covered(&locks, &tree, session, &component) {
+                    return Err(StoreError::Conflict(format!(
+                        "{}: you have not locked {component}. Lock the component a new node goes into",
+                        f.path
+                    )));
+                }
+                // (a file sent again exactly as it was handed in is proposed again and
+                // changes nothing: one proposal per node, D-131)
+                let Some(p) = parsed else {
+                    questions.push(json!({"file": f.path, "question": format!("this file does not read as one {} item (a function, type or test). What should {id} become?", language.as_str())}));
+                    continue;
+                };
+                let before = &w["proposal"]["proposals"][key_of(&id)];
+                let list = |k: &str| -> Vec<String> {
+                    before[k]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let kind = if coll_of(&id) == "tests" {
+                    Kind::Test
+                } else {
+                    p.kind
+                };
+                proposals.push((
+                    id.clone(),
+                    ProposeVersion {
+                        symbol: None,
+                        display_name: before["display_name"].as_str().map(str::to_string),
+                        kind: Some(kind),
+                        language: Some(language),
+                        signature: p.signature,
+                        body: p.body,
+                        component: h["component"].as_str().map(str::to_string),
+                        tests_for: list("tests_for"),
+                        verifies: list("verifies"),
+                        by: Some(author.clone()),
+                        ..Default::default()
+                    },
+                    kind,
+                ));
+                continue;
             }
             match node {
                 Some(id) => {
@@ -1051,6 +1201,8 @@ impl Store {
                             f.path
                         )));
                     }
+                    // compared with the release, not with what was handed in before: a
+                    // file sent again with the same edit is the same proposal again (D-131)
                     let Some(current) = self.node_file(&tree, &id).await? else {
                         return Err(StoreError::NotFound(format!(
                             "{id} is not in the current release"
@@ -1060,6 +1212,12 @@ impl Store {
                         unchanged.push(id);
                         continue;
                     }
+                    // a node kept whole is its file, whatever the language
+                    let parsed = if current["whole"] == true {
+                        Some(nodefile::parse_whole(&f.content))
+                    } else {
+                        parsed
+                    };
                     let Some(p) = parsed else {
                         questions.push(json!({"file": f.path, "question": format!("this file does not read as one {} item (a function, type or test). What should {id} become?", language.as_str())}));
                         continue;
@@ -1101,6 +1259,17 @@ impl Store {
                         questions.push(json!({"file": f.path, "question": format!("this file does not read as one {} item (a function, type or test). What is it?", language.as_str())}));
                         continue;
                     };
+                    // a file kept whole is named by its file name (`app__src__x.ts` is
+                    // `app/src/x.ts`); a decomposed item by the item it declares
+                    let mut p = p;
+                    if p.kind == Kind::Module {
+                        let file = f.path.rsplit('/').next().unwrap_or(&f.path);
+                        p.name = file.replace("__", "/");
+                    } else if let Some(named) = named {
+                        // named like its neighbours, so the next import of the repository
+                        // finds this node under the name it gives the item
+                        p.name = named;
+                    }
                     proposals.push((
                         format!("new:{}", p.name),
                         ProposeVersion {
@@ -1218,7 +1387,7 @@ impl Store {
             self.patch_proposal(
                 &wi,
                 json!({"needs_next_level_tests": flagged, "submitted_at": now, "submitted_by": author,
-                       "submitted_session": session}),
+                       "submitted_session": session, "rework": null, "waiting_for": null}),
             )
             .await?;
             if !flagged.is_empty() && w["next_level_item"].is_null() {
@@ -1259,6 +1428,15 @@ impl Store {
                 &wi,
                 json!({"state": "in_review", "owner": null, "lease_expires": null,
                        "submitted_by": session}),
+            )
+            .await?;
+            // the locks taken for this work go with it: the session edits these nodes no
+            // more, and a session that lives on (an interactive agent) would otherwise hold
+            // them through the whole review
+            self.g_aql(
+                "FOR l IN @@l FILTER l.project == @p AND l.holder == @h AND l.work_item == @w
+                   REMOVE l IN @@l",
+                json!({"@l": LOCKS, "p": project, "h": session, "w": wi}),
             )
             .await?;
         }

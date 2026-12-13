@@ -74,3 +74,67 @@ describe("architecture layout", () => {
     expect(computeLayout(data, false).has("test")).toBe(false);
   });
 });
+
+import { languageShort } from "./mapModel";
+describe("imported modules on the map", () => {
+  it("names every language under a code node, not only Rust and Python", () => {
+    expect(languageShort("rust")).toBe("rs");
+    expect(languageShort("python")).toBe("py");
+    expect(languageShort("typescript")).toBe("ts");
+    expect(languageShort("shell")).toBe("sh");
+    expect(languageShort("toml")).toBe("toml");
+    const data: MapData = { mission: null, at: null, edges: [], nodes: [
+      n("cmp", "component", null),
+      n("app/src/App.tsx", "symbol", "cmp", { kind: "module", language: "typescript" }),
+      n("f", "symbol", "cmp", { kind: "function", language: "python" }),
+    ] };
+    const els = buildElements(data, { showTests: true });
+    const sub = (id: string) => els.find((e) => e.data.id === id)?.data.sub;
+    expect(sub("app/src/App.tsx")).toBe("module · ts");
+    expect(sub("f")).toBe("function · py");
+    expect(els.find((e) => e.data.id === "app/src/App.tsx")?.classes).toContain("k-module");
+  });
+});
+
+import { isLargeMap, LARGE_MAP, visibleIds } from "./mapModel";
+describe("a large map (an imported repository)", () => {
+  const big: MapData = { mission: null, at: null, edges: [], nodes: [
+    n("ctx", "context", null), n("con", "container", "ctx"), n("a", "component", "con"), n("b", "component", "con"),
+    ...Array.from({ length: LARGE_MAP + 1 }, (_, i) => n(`a${i}`, "symbol", "a", { kind: "function", language: "rust" })),
+    n("b0", "symbol", "b", { kind: "function", language: "rust" }),
+  ] };
+  it("is large beyond the threshold, and the demo is not", () => {
+    expect(isLargeMap(big, true)).toBe(true);
+    expect(isLargeMap({ mission: null, at: null, edges: [], nodes }, true)).toBe(false);
+  });
+  it("shows components folded, and the code of the one that is unfolded", () => {
+    expect([...visibleIds(big, 3, new Set(), true)].sort()).toEqual(["a", "b", "con", "ctx"]);
+    expect(visibleIds(big, 3, new Set(["b"]), true).has("b0")).toBe(true);
+    expect(visibleIds(big, 3, new Set(["b"]), true).has("a0")).toBe(false);
+  });
+  it("is laid out from what is shown: folded components take a box each, not their code's room", () => {
+    const all = computeLayout(big, true, 1.6);
+    const folded = computeLayout(big, true, 1.6, visibleIds(big, 3, new Set(), true));
+    expect(folded.has("a") && folded.has("b")).toBe(true);
+    expect(folded.has("a0")).toBe(false);
+    // side by side or stacked, the two boxes are a few hundred pixels apart; unfolded, the
+    // first component alone is tens of thousands tall
+    const span = (m: Map<string, { x: number; y: number }>) => { const ys = [...m.values()].map((p) => p.y); return Math.max(...ys) - Math.min(...ys); };
+    expect(span(folded)).toBeLessThan(600);
+    expect(span(all)).toBeGreaterThan(10_000);
+    // many folded components wrap into rows instead of one long line
+    const many: MapData = { mission: null, at: null, edges: [], nodes: [
+      n("ctx", "context", null), n("con", "container", "ctx"),
+      ...Array.from({ length: 60 }, (_, i) => n(`c${i}`, "component", "con")),
+      ...Array.from({ length: LARGE_MAP + 1 }, (_, i) => n(`s${i}`, "symbol", `c${i % 60}`, { kind: "function", language: "rust" })),
+    ] };
+    const wrapped = computeLayout(many, true, 1.6, visibleIds(many, 3, new Set(), true));
+    const xs = [...wrapped.values()].map((p) => p.x), ys = [...wrapped.values()].map((p) => p.y);
+    const [w, h] = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+    expect(new Set(ys.map((y) => Math.round(y))).size).toBeGreaterThan(3);
+    expect(w / h).toBeGreaterThan(0.8);
+    expect(w / h).toBeLessThan(3.2);
+    // unfolding one component gives its code places again
+    expect(computeLayout(big, true, 1.6, visibleIds(big, 3, new Set(["b"]), true)).has("b0")).toBe(true);
+  });
+});

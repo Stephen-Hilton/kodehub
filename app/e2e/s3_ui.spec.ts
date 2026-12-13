@@ -2023,3 +2023,72 @@ test("A5.5 who does an agent type's work is chosen on its node", async ({ page, 
     await expect((await openConfigNode(page, "agent:sysadmin")).getByTestId("agent-runs")).toHaveCount(0);
   }
 });
+
+// UAT S12: while the project's figures are still on their way, the banner says so. It never
+// shows "0 tests" or "No philosophy document yet" for a project that has both.
+test("the banner shows a loading state, never zeros, until the project's figures arrive", async ({ page, request }) => {
+  const c = await newProject(request, "Banner", {}, true);
+  // hold the three reads the banner is made from until the test lets them through
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  for (const url of ["**/api/map*", "**/api/requirements", "**/api/proposals*"]) await page.route(url, async (route) => { await held; await route.continue(); });
+  await openApp(page, c);
+  const banner = page.getByTestId("mission-banner");
+  // the project page has rendered (the other reads start after it), and the banner is waiting
+  await expect(page.getByTestId("project-page")).toBeVisible();
+  await expect(banner).toHaveAttribute("data-loaded", "false");
+  await expect(page.getByTestId("mission-text")).toHaveText("Loading the project…");
+  for (const kpi of ["kpi-passing", "kpi-tests", "kpi-proposals"]) await expect(page.getByTestId(kpi)).toHaveText("…");
+  await page.waitForTimeout(1500);
+  await expect(banner).not.toContainText("No philosophy document yet");
+  await expect(banner).not.toContainText("0 tests");
+  await expect(banner).not.toContainText("0/0");
+  await expect(banner).not.toContainText("0 open proposals");
+  // the figures arrive: the philosophy and the real counts
+  release();
+  await expect(banner).toHaveAttribute("data-loaded", "true");
+  await expect(page.getByTestId("mission-text")).toContainText("never leaks information");
+  const tests = (await get(request, c, "/api/nodes/tests?limit=1000") as Json[]).length;
+  expect(tests).toBeGreaterThan(0);
+  await expect(page.getByTestId("kpi-tests")).toHaveText(String(tests));
+  await expect(page.getByTestId("kpi-passing")).toHaveText(/^\d+\/[1-9]\d*$/);
+  await expect(page.getByTestId("kpi-proposals")).toHaveText("0");
+
+  // a project that really has no philosophy says so, once that is known
+  const empty = await newProject(request, "Bare");
+  await page.addInitScript((p) => localStorage.setItem("kodehub.project", p), empty.project);
+  await page.goto("/");
+  await expect(banner).toHaveAttribute("data-loaded", "true");
+  await expect(page.getByTestId("mission-text")).toHaveText("No philosophy document yet");
+  await expect(page.getByTestId("kpi-tests")).toHaveText("0");
+});
+
+// UAT S12 (D-163): a level between code and the project can be turned off; the project run cannot.
+test("a level of the test cadence is turned off and on again in Configuration", async ({ page, request }) => {
+  const c = await newProject(request, "CadenceOff", { contexts: ["Web System"] });
+  const cadence = async () => (await settings(request, c)).test_cadence.value as Record<string, unknown>;
+  await openApp(page, c);
+  await openConfiguration(page);
+  const s = await openConfigNode(page, "schedules");
+  // only the three levels between code and the project have the switch
+  for (const level of ["component", "container", "context"]) await expect(s.getByTestId(`cadence-${level}-off`)).toHaveCount(1);
+  for (const level of ["code", "project"]) await expect(s.getByTestId(`cadence-${level}-off`)).toHaveCount(0);
+  await s.getByTestId("cadence-component-off").check();
+  await s.getByTestId("cadence-context-off").check();
+  // a level that is off has no interval to fill in, and is not an error
+  await expect(s.getByTestId("cadence-component-every")).toHaveCount(0);
+  await expect(s.getByTestId("cadence-error")).toHaveCount(0);
+  await s.getByTestId("cadence-save").click();
+  await expect.poll(cadence).toEqual({ code: "on_landing", component_hours: "off", container_hours: 4, context_hours: "off", project_hours: 24 });
+  // reopened, the rows show it; turned on again, the level needs its interval
+  await page.keyboard.press("Escape");
+  const again = await openConfigNode(page, "schedules");
+  await expect(again.getByTestId("cadence-component-off")).toBeChecked();
+  await expect(again.getByTestId("cadence-container-off")).not.toBeChecked();
+  await again.getByTestId("cadence-component-off").uncheck();
+  await expect(again.getByTestId("cadence-error")).toContainText("component: enter an interval above 0");
+  await expect(again.getByTestId("cadence-save")).toBeDisabled();
+  await again.getByTestId("cadence-component-every").fill("3");
+  await again.getByTestId("cadence-save").click();
+  await expect.poll(cadence).toEqual({ code: "on_landing", component_hours: 3, container_hours: 4, context_hours: "off", project_hours: 24 });
+});

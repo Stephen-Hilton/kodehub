@@ -449,6 +449,38 @@ impl Store {
         Ok(())
     }
 
+    /// Make a person a system admin, or take that away (the caller has checked that a system
+    /// admin asks). A hub with people always keeps at least one admin.
+    pub async fn set_admin(&self, user: &str, admin: bool) -> Result<Value> {
+        let user = user.trim().to_ascii_lowercase();
+        let u = self.get_user(&user).await?;
+        if u["kind"] != "human" {
+            return Err(StoreError::Invalid(format!(
+                "{user} is not a person: only a person is a system admin"
+            )));
+        }
+        if !admin && u["is_admin"] == true {
+            let admins = self
+                .g_aql(
+                    "RETURN LENGTH(FOR u IN @@u FILTER u.kind == 'human' AND u.is_admin == true
+                                     AND u.disabled != true RETURN 1)",
+                    json!({"@u": USERS}),
+                )
+                .await?
+                .first()
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if admins <= 1 {
+                return Err(StoreError::Conflict(
+                    "this is the only system admin: make someone else an admin first".into(),
+                ));
+            }
+        }
+        self.g_patch(USERS, &user, &json!({"is_admin": admin}))
+            .await?;
+        Ok(json!({"user": user, "is_admin": admin}))
+    }
+
     pub async fn get_user(&self, key: &str) -> Result<Value> {
         self.g_get(USERS, key)
             .await?

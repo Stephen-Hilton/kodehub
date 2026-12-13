@@ -824,6 +824,42 @@ impl Arango {
         Ok(())
     }
 
+    /// Insert many documents (each prepared like `insert`), leaving a document whose key
+    /// already exists as it is. One request per 500 documents.
+    pub async fn insert_many_ignore(
+        &self,
+        coll: &str,
+        docs: &[Value],
+        trx: Option<&str>,
+    ) -> Result<()> {
+        check(coll, "x")?;
+        let docs: Vec<Value> = docs
+            .iter()
+            .map(|d| self.prepare(coll, d))
+            .collect::<Result<_>>()?;
+        for chunk in docs.chunks(500) {
+            let v = self
+                .send_raw(
+                    Method::POST,
+                    self.db_url(&format!("/_api/document/{coll}?overwriteMode=ignore")),
+                    Some(&Value::Array(chunk.to_vec())),
+                    trx,
+                )
+                .await?;
+            if let Some(err) = v
+                .as_array()
+                .and_then(|a| a.iter().find(|r| r["error"] == true))
+            {
+                return Err(StoreError::Arango {
+                    code: 400,
+                    num: err["errorNum"].as_i64().unwrap_or(0),
+                    message: err["errorMessage"].as_str().unwrap_or("").to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub async fn get(&self, coll: &str, key: &str, trx: Option<&str>) -> Result<Value> {
         check(coll, key)?;
         let key = &self.lookup_key(coll, key)?;

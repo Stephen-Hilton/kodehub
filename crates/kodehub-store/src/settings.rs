@@ -52,7 +52,7 @@ pub fn registry() -> Vec<SettingDef> {
             },
             per_actor: false,
             description:
-                "How often each C4 level is retested. The daily project run is always kept.",
+                "How often each C4 level is retested, in hours. A level between code and the project can be \"off\" (no timer for it). The daily project run is always kept.",
         },
         SettingDef {
             key: "test_budget_pct",
@@ -674,11 +674,22 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
                 }
                 let ok = if k == "code" {
                     x == "on_landing" || x.as_f64().is_some_and(|h| h > 0.0)
-                } else {
+                } else if k == "project_hours" {
+                    // the daily full-project run is always kept (spec §11.3)
                     x.as_f64().is_some_and(|h| h > 0.0)
+                } else {
+                    // a level between code and the project may be off: no timer for it
+                    x == "off" || x.as_f64().is_some_and(|h| h > 0.0)
                 };
                 if !ok {
-                    return bad(&format!("`{k}` must be a positive number of hours"));
+                    return bad(&format!(
+                        "`{k}` must be a positive number of hours{}",
+                        if k.ends_with("_hours") && k != "project_hours" {
+                            ", or \"off\""
+                        } else {
+                            ""
+                        }
+                    ));
                 }
             }
             Ok(())
@@ -794,6 +805,15 @@ mod tests {
         )
         .is_ok());
         assert!(validate_value("test_cadence", &json!({"context_hours": 0})).is_err());
+        // a level between code and the project can be turned off; the project run cannot
+        assert!(validate_value(
+            "test_cadence",
+            &json!({"component_hours": "off", "container_hours": "off", "context_hours": "off"})
+        )
+        .is_ok());
+        assert!(validate_value("test_cadence", &json!({"project_hours": "off"})).is_err());
+        assert!(validate_value("test_cadence", &json!({"code": "off"})).is_err());
+        assert!(validate_value("test_cadence", &json!({"context_hours": "never"})).is_err());
         assert!(validate_value("test_cadence", &json!({"weekly": 1})).is_err());
         assert_eq!((definition("kickoff").unwrap().default)(), json!(false));
     }

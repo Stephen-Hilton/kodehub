@@ -3,7 +3,7 @@ import fcose from "cytoscape-fcose";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { localKey, type MapData, type MapNode } from "../lib/api";
 import { HEALTH } from "../lib/health";
-import { buildElements, computeLayout, depthForZoom, isVisible, LEVELS, nodeWidth, shownOnMap } from "../lib/mapModel";
+import { buildElements, computeLayout, depthForZoom, isLargeMap, isVisible, LEVELS, nodeWidth, shownOnMap, visibleIds } from "../lib/mapModel";
 import { Fit, Layers, Search } from "./icons";
 
 cytoscape.use(fcose);
@@ -170,6 +170,20 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   const onCyRef = useRef(onCy);
   onCyRef.current = onCy;
   const depth = depthMode === "auto" ? zoomDepth : depthMode;
+  // A large map (an imported repository) opens folded to its containers. Only what is shown
+  // is drawn and laid out, so it fits the screen; a double-click unfolds a component to its
+  // components, and a component to its code. A small map keeps every node drawn (hidden levels keep their place), as before.
+  const large = useMemo(() => !!data && isLargeMap(data, showTests), [data, showTests]);
+  const largeRef = useRef(false);
+  largeRef.current = large;
+  useEffect(() => {
+    if (large) setDepthMode((d) => (d === "auto" ? 2 : d));
+    // the whole of a large map at code depth is far wider than a small one: let it fit
+    cy.current?.minZoom(large ? 0.02 : 0.12);
+  }, [large]);
+  const shown = useMemo(() => (large && data ? visibleIds(data, depth, expanded, showTests) : null), [large, data, depth, expanded, showTests]);
+  /** What the last folded view showed, to tell an unfolded node from a change of depth. */
+  const lastShown = useRef<{ depth: number; expanded: Set<string> } | null>(null);
 
   // create once
   useEffect(() => {
@@ -252,13 +266,18 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   const byId = useMemo(() => new Map((data?.nodes ?? []).map((n) => [n.id, n])), [data]);
   // nodes and edges: a new relationship drawn on the Design graph must reach Cytoscape too
   const idsKey = useMemo(() => (data?.nodes ?? []).filter((n) => shownOnMap(n, showTests)).map((n) => n.id).sort().join("|")
-    + "#" + (data?.edges ?? []).map((e) => e.id).sort().join("|") + `|t${showTests}`, [data, showTests]);
+    + "#" + (data?.edges ?? []).map((e) => e.id).sort().join("|") + `|t${showTests}`
+    // a large map draws only what is shown: folding and unfolding change what is drawn
+    + (large ? `|d${depth}|${[...expanded].sort().join(",")}` : ""), [data, showTests, large, depth, expanded]);
 
   // (re)build elements when the node set changes; otherwise patch classes in place
   useEffect(() => {
     const c = cy.current;
     if (!c || !data) return;
-    const els = buildElements(data, { showTests, highlight, selected });
+    const els = buildElements(data, { showTests, highlight, selected })
+      .filter((e) => !shown || (e.group === "nodes" ? shown.has(e.data.id as string) : shown.has(e.data.source as string) && shown.has(e.data.target as string)))
+      // a folded box is drawn as a box of its own, not around code that is not drawn
+      .map((e) => (shown && e.group === "nodes" && e.data.parent && !shown.has(e.data.parent as string) ? { ...e, data: { ...e.data, parent: undefined } } : e));
     if (lastIds.current !== idsKey) {
       const positions = new Map<string, cytoscape.Position>();
       c.nodes().forEach((n) => { positions.set(n.id(), { ...n.position() }); });
@@ -268,17 +287,31 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       c.add(els.map((e) => ({ ...e, data: { ...e.data, __node: byId.get(e.data.id as string) } })) as never);
       applyVisibility();
       c.nodes().forEach((n) => { const p = positions.get(n.id()); if (p) n.position(p); });
-      const pos = computeLayout(data, showTests, Math.max(0.6, c.width() / Math.max(c.height(), 1)));
+      const pos = computeLayout(data, showTests, Math.max(0.6, c.width() / Math.max(c.height(), 1)), shown ?? undefined);
+      // what was unfolded since the last folded view (none after a change of depth)
+      const before = lastShown.current;
+      lastShown.current = shown ? { depth, expanded } : null;
+      const opened = shown && before && before.depth === depth ? [...expanded].filter((id) => !before.expanded.has(id)) : [];
       const layout = c.layout({
         name: "preset",
         positions: (n: cytoscape.NodeSingular) => pos.get(n.id()) ?? n.position(),
-        animate: !firstLayout, animationDuration: 380, fit: false, padding: 40,
+        animate: !firstLayout && !shown, animationDuration: 380, fit: false, padding: 40,
       } as never);
       layout.one("layoutstop", () => {
         if (firstLayout) {
           c.fit(undefined, 46);
           fitZoom.current = c.zoom();
-          setZoomDepth(4);
+          if (!shown) setZoomDepth(4);
+          return;
+        }
+        if (shown) {
+          // the same view with new data (a node was added): the reader keeps their place
+          if (before && before.depth === depth && before.expanded === expanded) return;
+          // a folded view was redrawn: show what was unfolded, else the whole map
+          const target = opened.length ? c.getElementById(opened[opened.length - 1]) : c.nodes();
+          if (target.empty()) return;
+          auto.current = true;
+          c.animate({ fit: { eles: target, padding: 46 } } as never, { duration: 250, complete: () => { if (!opened.length) fitZoom.current = c.zoom(); auto.current = false; } } as never);
           return;
         }
         // new nodes pushed content out of view → refit (keeps the map whole after merges)
@@ -317,6 +350,12 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       c.nodes().forEach((n) => {
         const node = byId.get(n.id());
         if (!node) return;
+        if (shown) {
+          // a large map draws only what is shown; a box whose contents are not drawn is folded
+          n.removeClass("hidden");
+          n.toggleClass("collapsed", Number(n.data("kids")) > 0 && n.children().empty());
+          return;
+        }
         const vis = isVisible(node, byId, depth, expanded);
         n.toggleClass("hidden", !vis);
         const kids = n.children().toArray();
@@ -380,7 +419,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     setDepthMode(d);
     setExpanded(new Set());
     const c = cy.current;
-    if (c && d !== "auto") window.setTimeout(() => c.animate({ fit: { eles: c.nodes(":visible"), padding: 50 } } as never, { duration: 300 }), 30);
+    if (c && d !== "auto" && !largeRef.current) window.setTimeout(() => c.animate({ fit: { eles: c.nodes(":visible"), padding: 50 } } as never, { duration: 300 }), 30);
     if (c && d === "auto") window.setTimeout(() => { c.fit(undefined, 50); fitZoom.current = c.zoom(); setZoomDepth(4); }, 30);
   };
 

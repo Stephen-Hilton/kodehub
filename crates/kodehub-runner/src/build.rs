@@ -45,6 +45,9 @@ impl BuildTarget {
                 language: Language::Python,
                 ..
             } => "python-run",
+            // languages kept as whole files are never built
+            BuildTarget::Lib { .. } => "lib",
+            BuildTarget::Run { .. } => "run",
         }
     }
     pub fn language(&self) -> Language {
@@ -184,6 +187,7 @@ impl Runner {
         let (ok, log, cacheable) = match t.language() {
             Language::Rust => self.build_rust(&project, t, &dir).await?,
             Language::Python => self.build_python(&project, &dir, &packages).await?,
+            other => return Err(crate::not_built(other)),
         };
         let marker = Marker {
             status: if ok { "ok" } else { "failed" }.into(),

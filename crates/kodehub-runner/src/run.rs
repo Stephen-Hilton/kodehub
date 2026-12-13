@@ -107,6 +107,7 @@ impl Runner {
                 c.current_dir(&b.dir).env("PYTHONDONTWRITEBYTECODE", "1");
                 c
             }
+            other => return Err(crate::not_built(other)),
         };
         let out = exec::run(cmd, Some(input), self.run_timeout, stream).await?;
         let mut result = Value::Null;

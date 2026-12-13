@@ -167,7 +167,7 @@ This reverses decision D-056 ("the collection is the hub"): see D-086.
 | `container_images` | an image used to test, build or deploy ("test_rust", "deploy_k8s") | yes |
 | `schedules` | a recurring job (a test cadence, a backup, a Git export) | yes |
 | `contexts`, `containers`, `components` | the unversioned C4 nodes. A container or component may carry `build_targets` (see [Build targets](#build-targets)) | yes (presentation and lifecycle only) |
-| `code` | an unversioned code node: a function, class, trait or enum | yes (presentation only) |
+| `code` | an unversioned code node: a function, class, trait or enum, or a whole file kept as one node (kind `module`, for languages that are not decomposed) | yes (presentation only) |
 | `tests` | an unversioned test | yes (presentation only) |
 | `docs` | a document: user documentation for a node, a release or the project (build spec A11, D-089). Its key is derived from the node it documents, so a node has one document and reading it is one read by key; it carries the rendered HTML of its current revision | yes (presentation only; content lives in versions) |
 | `doc_versions` | one revision of a document | no |
@@ -557,7 +557,7 @@ the spec's tables do not list (D-083).
 | `context` | `contexts` | project | `project` --1:M--> `context` | A C4 context. Presentation and lifecycle only; content lives in versions. |
 | `container` | `containers` | project | `project` --1:M--> `container` | A C4 container. |
 | `component` | `components` | project | `project` --1:M--> `component` | A C4 component. |
-| `code` | `code` | project | `project` --1:M--> `code` | A function, class, trait or enum. |
+| `code` | `code` | project | `project` --1:M--> `code` | A function, class, trait or enum, or a whole file kept as one node (kind module: a language Kodehub does not decompose). |
 | `test` | `tests` | project | `project` --1:M--> `test` | An unversioned test. |
 | `doc` | `docs` | project | `project` --1:M--> `doc` | A document: user documentation for a node, a release or the whole project. Content lives in its versions. |
 | `doc_version` | `doc_versions` | project, immutable | `project` --1:M--> `doc_version` | One immutable revision of a document. |
@@ -988,8 +988,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `created_at` | time | `sys` |  | When it was created (N-8). |
 | `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
 | `display_name` | text | `req` |  | A10.2 name: `name` |
-| `kind` | enum function\|class\|trait\|enum | `req` |  |  |
-| `language` | enum rust\|python | `inh` |  | Parent component. |
+| `kind` | enum function\|class\|trait\|enum\|module | `req` |  |  |
+| `language` | enum rust\|python\|typescript\|javascript\|shell\|yaml\|toml\|json\|css\|html\|dockerfile\|makefile\|sql\|text | `inh` |  | Parent component. Rust and Python are decomposed into functions and types; every other language is kept as whole files. |
 | `public_name` | text | `opt` |  | Render projection. |
 | `namespace` | text | `opt` |  |  |
 | `lifecycle` | text | `opt` |  | A10.2 name: `state`. As on a context. |
@@ -1248,6 +1248,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `last_run` | time | `sys` |  | added |
 | `last_work_item` | text | `sys` |  | added |
 | `runs` | integer | `sys` |  | added |
+| `skipped` | integer | `sys` |  | added. Times a due run was not queued because the last one still waited unclaimed. |
+| `waiting_since` | time | `sys` |  | added. Since when the last run has waited for a worker. |
 | `owner` | text | `sys` |  | added. The scheduler replica holding the lease. |
 | `lease_expires` | time | `sys` |  | added |
 | `disabled_reason` | text | `sys` |  | added |

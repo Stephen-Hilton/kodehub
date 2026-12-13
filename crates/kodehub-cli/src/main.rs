@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use kodehub_cli::config::CliConfig;
 use kodehub_cli::mcp::{serve_stdio, McpOptions};
@@ -178,6 +179,18 @@ enum Cmd {
         /// The branch or tag to clone.
         #[arg(long = "ref")]
         reference: Option<String>,
+        /// Your own C4 mapping, a JSON file: {"contexts": [{"name", "description"}],
+        /// "containers": [{"name", "parent", "description"}], "components": [{"name",
+        /// "parent", "description", "units": [unit id, id prefix or file], "exercises":
+        /// [names of the nodes its tests exercise]}]}. With it the hub places the code at
+        /// once and no import agent (and no model) is asked. Read the unit ids with
+        /// --dry-run.
+        #[arg(long)]
+        mapping: Option<std::path::PathBuf>,
+        /// Read the repository and print what would be sent (with --json every unit, without
+        /// its body); nothing is sent to the hub.
+        #[arg(long)]
+        dry_run: bool,
         /// Sign in as this person (the password is read from KODEHUB_PASSWORD or standard
         /// input). Without it the configured credential is used.
         #[arg(long)]
@@ -1201,16 +1214,58 @@ async fn real_main() -> anyhow::Result<()> {
         Cmd::Import {
             source,
             reference,
+            mapping,
+            dry_run,
             user,
         } => {
+            let mut scanned = kodehub_cli::import::scan(&source, reference.as_deref())?;
+            if dry_run {
+                if cli.json {
+                    let brief: Vec<Value> = scanned["units"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|u| {
+                                    let mut u = u.clone();
+                                    if let Some(o) = u.as_object_mut() {
+                                        o.remove("body");
+                                        o.remove("references");
+                                    }
+                                    u
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    pretty(
+                        &json!({"repo_url": scanned["repo_url"], "commit": scanned["commit"],
+                                   "summary": scanned["summary"], "units": brief}),
+                    );
+                } else {
+                    pretty(&scanned["summary"]);
+                }
+                return Ok(());
+            }
+            if let Some(file) = &mapping {
+                let text = std::fs::read_to_string(file)
+                    .with_context(|| format!("cannot read {}", file.display()))?;
+                scanned["mapping"] = serde_json::from_str(&text)
+                    .with_context(|| format!("{} is not JSON", file.display()))?;
+            }
             let mut c = c;
             if let Some(u) = &user {
                 sign_in(&mut c, u).await?;
             }
-            let scanned = kodehub_cli::import::scan(&source, reference.as_deref())?;
             let v = c.call("POST", "/api/git/import", Some(&scanned)).await?;
             if cli.json {
                 pretty(&v)
+            } else if mapping.is_some() {
+                println!(
+                    "{} code unit(s) sent and placed with your mapping (work item {}): {} code and test node(s), {} whole file(s)",
+                    v["staged"],
+                    v["work_item"].as_str().unwrap_or(""),
+                    v["applied"]["imported"],
+                    v["applied"]["opaque"],
+                );
             } else {
                 println!(
                     "{} code unit(s) sent; work item {} asks the import agent for the C4 mapping",

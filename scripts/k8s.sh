@@ -204,8 +204,26 @@ retire_old_names() {
 
 # The storage service's S3 integration test against the in-cluster SeaweedFS, through a
 # port-forward (the Kind cluster exposes no SeaweedFS host port)
+# The S3 check makes two buckets a run (`kodehub-test-<time>` and `…-own`), and SeaweedFS
+# gives every bucket seven volumes of 1 GB that it allocates in full. Left behind, 48 runs
+# filled the cluster's disk (found in the UAT, D-161). They are removed before the check
+# (what an interrupted run left) and after it. Only buckets of that name are touched.
+sweep_test_buckets() {
+  local pod names n=0 b
+  pod=$($K -n $NS get pod -l app=seaweedfs -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || return 0
+  [ -n "$pod" ] || return 0
+  names=$($K -n $NS exec "$pod" -- sh -c 'echo s3.bucket.list | weed shell 2>/dev/null' \
+            | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^kodehub-test-[0-9]+(-own)?$/) print $i}') || return 0
+  [ -n "$names" ] || return 0
+  n=$(echo "$names" | wc -l | tr -d ' ')
+  for b in $names; do echo "s3.bucket.delete -name $b"; done \
+    | $K -n $NS exec -i "$pod" -- weed shell >/dev/null 2>&1 || true
+  echo "seaweedfs: $n test bucket(s) removed"
+}
+
 seaweed_check() {
   seaweed
+  sweep_test_buckets
   local port=18334 pf
   $K -n $NS port-forward svc/seaweedfs-s3 $port:8333 >/dev/null 2>&1 &
   pf=$!
@@ -215,6 +233,7 @@ seaweed_check() {
   KODEHUB_TEST_S3_ACCESS_KEY="$(secret_val s3-access-key)" \
   KODEHUB_TEST_S3_SECRET_KEY="$(secret_val s3-secret-key)" \
     cargo test -q -p kodehub-storage --test s5_seaweedfs
+  sweep_test_buckets
   echo "seaweedfs: the storage service's S3 path works against SeaweedFS in the cluster"
 }
 
@@ -611,6 +630,7 @@ case "${1:-}" in
   smoke) smoke ;;
   layers) layers ;;
   seaweed-check) seaweed_check ;;
+  sweep-test-buckets) sweep_test_buckets ;;
   down) kind delete cluster --name "$CLUSTER" ;;
   *) echo "usage: $0 up|db|images|deploy|smoke|seaweed-check|down" >&2; exit 2 ;;
 esac

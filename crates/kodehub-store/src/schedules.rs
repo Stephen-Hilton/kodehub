@@ -8,7 +8,9 @@
 //! Default cadence (application defaults, layered settings): code on landing, components every
 //! 2 h, containers 4 h, contexts 12 h, the whole project 24 h. Runs are spread over the
 //! interval by a stable offset per node. Only nodes that are ready for test or live are
-//! scheduled (spec §14.4); the daily project run is always kept.
+//! scheduled (spec §14.4); the daily project run is always kept. A level set to `"off"` in
+//! `test_cadence` has no schedules (the project run cannot be turned off). A schedule
+//! whose last run still waits in the queue unclaimed queues no second one (D-163).
 
 use kodehub_core::model::now_iso;
 use serde_json::{json, Value};
@@ -17,6 +19,8 @@ use crate::queue::{NewWorkItem, PRIORITY_HIGH, PRIORITY_NORMAL};
 use crate::{Result, Store, StoreError};
 
 pub const SCHEDULES: &str = "schedules";
+/// `disabled_reason` of a schedule a person paused (`set_schedule_enabled`).
+pub const PAUSED: &str = "paused";
 pub const TRIGGERS: &str = "schedule_triggers";
 
 fn ts(t: chrono::DateTime<chrono::Utc>) -> String {
@@ -100,11 +104,19 @@ impl Store {
                 }),
             None => now + chrono::Duration::seconds(spread_offset(&key, interval_secs)),
         };
+        // a schedule a person paused stays paused when the cadence is planned again: the
+        // plan decides which schedules exist and how often they run, not whether a person
+        // wants one of them
+        let paused = existing
+            .as_ref()
+            .is_some_and(|e| e["disabled_reason"] == PAUSED);
         let doc = json!({
             "_key": key, "project": project, "target": target, "level": level,
             "interval_secs": interval_secs, "next_due": ts(next_due),
             "last_run": existing.as_ref().map(|e| e["last_run"].clone()).unwrap_or(Value::Null),
-            "owner": null, "lease_expires": null, "enabled": true, "source": source,
+            "owner": null, "lease_expires": null, "enabled": !paused,
+            "disabled_reason": if paused { json!(PAUSED) } else { Value::Null },
+            "source": source,
             "always": level == "project", "action": action, "task": task,
             "updated_at": now_iso(),
         });
@@ -153,8 +165,13 @@ impl Store {
                 "the daily full-project run is always kept (spec §11.3)".into(),
             ));
         }
-        self.g_patch(SCHEDULES, key, &json!({"enabled": enabled}))
-            .await
+        let reason = if enabled { Value::Null } else { json!(PAUSED) };
+        self.g_patch(
+            SCHEDULES,
+            key,
+            &json!({"enabled": enabled, "disabled_reason": reason}),
+        )
+        .await
     }
 
     /// (Re)build a project's default cadence from the `test_cadence` setting: one schedule per
@@ -162,7 +179,14 @@ impl Store {
     /// Schedules for nodes that are no longer eligible are disabled (the project run never).
     pub async fn ensure_default_schedules(&self, project: &str) -> Result<Vec<Value>> {
         let cad = self.setting(project, "test_cadence").await?;
-        let hours = |k: &str, d: f64| cad[k].as_f64().unwrap_or(d);
+        // a level a project turned off (`"off"`) counts as 0 hours here: no schedules
+        let hours = |k: &str, d: f64| {
+            if cad[k] == "off" {
+                0.0
+            } else {
+                cad[k].as_f64().unwrap_or(d)
+            }
+        };
         let levels = [
             ("components", "component", hours("component_hours", 2.0)),
             ("containers", "container", hours("container_hours", 4.0)),
@@ -179,7 +203,14 @@ impl Store {
             .unwrap_or(1.0);
         let levels = levels.map(|(c, l, h)| (c, l, h * scale));
         let mut eligible = Vec::new();
+        let mut off: Vec<&str> = Vec::new();
         for (coll, level, h) in levels {
+            // off: the project does not run this level on a timer (the daily project run
+            // still tests everything beneath it, spec §11.3)
+            if h <= 0.0 {
+                off.push(level);
+                continue;
+            }
             for (id, l) in &lifecycle {
                 if !id.starts_with(&format!("{coll}/")) {
                     continue;
@@ -190,7 +221,11 @@ impl Store {
                 }
             }
         }
-        let project_secs = (hours("project_hours", 24.0) * 3600.0).min(24.0 * 3600.0) as i64;
+        // the daily full-project run is always kept: never off, never rarer than daily
+        let project_hours = Some(hours("project_hours", 24.0))
+            .filter(|h| *h > 0.0)
+            .unwrap_or(24.0);
+        let project_secs = ((project_hours * 3600.0).min(24.0 * 3600.0) as i64).max(60);
         let mut out = vec![
             self.upsert_schedule(project, "project", "project", project_secs, "default")
                 .await?,
@@ -228,8 +263,11 @@ impl Store {
         // nodes that fell back to planned / in build are not tested
         self.g_aql(
             "FOR s IN @@s FILTER s.project == @p AND s.always != true AND s.target NOT IN @keep
-               UPDATE s WITH {enabled: false, disabled_reason: 'not ready for test'} IN @@s",
-            json!({"@s": SCHEDULES, "p": project, "keep": keep.into_iter().collect::<Vec<_>>()}),
+                 AND s.disabled_reason != @paused
+               UPDATE s WITH {enabled: false, disabled_reason: s.level IN @off
+                   ? 'this level is off in the test cadence' : 'not ready for test'} IN @@s",
+            json!({"@s": SCHEDULES, "p": project, "keep": keep.into_iter().collect::<Vec<_>>(),
+                   "paused": PAUSED, "off": off}),
         )
         .await?;
         Ok(out)
@@ -281,6 +319,7 @@ impl Store {
             .unwrap_or(json!({}));
         let demand: f64 = levels
             .iter()
+            .filter(|(_, _, h)| *h > 0.0)
             .map(|(coll, _, h)| counts[*coll].as_f64().unwrap_or(0.0) * (24.0 / h.max(0.01)) * cost)
             .sum();
         // the daily run is outside the budget; only the tiers are scaled
@@ -322,6 +361,33 @@ impl Store {
             let Some(s) = claimed else { continue };
             let project = s["project"].as_str().unwrap_or_default().to_string();
             let action = s["action"].as_str().unwrap_or("test_run").to_string();
+            // the run this schedule queued last still waits, unclaimed (the project's tests
+            // are left to a worker of its own, and none took it): a second one would only
+            // wait beside it. The schedule moves on and says how often that happened.
+            if let Some(last) = s["last_work_item"].as_str() {
+                let waiting = self
+                    .g_get(crate::queue::WORK_ITEMS, last)
+                    .await?
+                    .is_some_and(|w| w["state"] == "queued");
+                if waiting {
+                    let ran = chrono::Utc::now();
+                    let interval = s["interval_secs"].as_i64().unwrap_or(3600);
+                    self.g_patch(
+                        SCHEDULES,
+                        s["_key"].as_str().unwrap_or_default(),
+                        &json!({"owner": null, "lease_expires": null,
+                                "next_due": ts(ran + chrono::Duration::seconds(interval)),
+                                "waiting_since": if s["waiting_since"].is_string() {
+                                    s["waiting_since"].clone()
+                                } else {
+                                    s["last_run"].clone()
+                                },
+                                "skipped": s["skipped"].as_i64().unwrap_or(0) + 1}),
+                    )
+                    .await?;
+                    continue;
+                }
+            }
             let task = if action == "test_run" {
                 json!({"scope": s["target"], "schedule": s["_key"], "formal": true})
             } else {
@@ -346,7 +412,8 @@ impl Store {
                 s["_key"].as_str().unwrap_or_default(),
                 &json!({"owner": null, "lease_expires": null, "last_run": ts(ran),
                         "next_due": ts(ran + chrono::Duration::seconds(interval)),
-                        "last_work_item": item["_key"], "runs": s["runs"].as_i64().unwrap_or(0) + 1}),
+                        "last_work_item": item["_key"], "runs": s["runs"].as_i64().unwrap_or(0) + 1,
+                        "waiting_since": null}),
             )
             .await?;
             fired.push(item);

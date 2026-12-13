@@ -2054,7 +2054,8 @@ async fn kodehub_sync_and_import_are_commands_of_the_cli() {
     )
     .await;
     assert!(ok, "{out}");
-    assert!(out.contains("2 code unit(s) sent"), "{out}");
+    // the two functions, and the package's manifest, which comes in whole (D-152)
+    assert!(out.contains("3 code unit(s) sent"), "{out}");
     let staged = t
         .store
         .aql(
@@ -2063,6 +2064,9 @@ async fn kodehub_sync_and_import_are_commands_of_the_cli() {
         )
         .await
         .unwrap();
-    assert_eq!(staged, [json!("double"), json!("triple")]);
+    assert_eq!(
+        staged,
+        [json!("Cargo.toml"), json!("double"), json!("triple")]
+    );
     t.stop().await;
 }

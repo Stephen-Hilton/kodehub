@@ -571,11 +571,11 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
     } else {
         store.tree(None).await?
     };
-    let health = if live {
-        store.node_health().await?
-    } else {
-        Default::default()
-    };
+    // the current release, loaded once for health, lifecycle and test counts
+    let view = store.view(None).await?;
+    let now_health = kodehub_store::queries::health_of(&view);
+    let no_health = Default::default();
+    let health = if live { &now_health } else { &no_health };
     let project_node = store.project_node()?;
     let docs = store
         .aql(
@@ -804,9 +804,9 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
                "revision": p["revision"], "kind": "philosophy"})
     });
     // in-node badges (spec §8.3): lifecycle and requirement counts
-    let lifecycle = store.node_lifecycle().await?;
+    let lifecycle = store.node_lifecycle_of(&view, &now_health).await?;
     let req_counts = store.requirement_counts().await?;
-    let test_counts = store.test_counts().await?;
+    let test_counts = kodehub_store::Store::test_counts_of(&view);
     let busy = match store.project_id() {
         Some(p) => store.in_progress_by_node(&p).await?,
         None => Default::default(),

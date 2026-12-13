@@ -527,6 +527,21 @@ pub async fn start(base: Client, opts: StartOptions) -> anyhow::Result<i32> {
         .env("KODEHUB_AGENT_SESSION", &session)
         .env("KODEHUB_WORKDIR", &workdir)
         .kill_on_drop(true);
+    // the agent runs the commands the intro names (`kodehub checkout`, `kodehub submit`)
+    // with this same program, wherever it is installed: it is first on the agent's PATH and
+    // named in KODEHUB_BIN
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let mut paths = vec![dir.to_path_buf()];
+            paths.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
+        cmd.env("KODEHUB_BIN", exe);
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| anyhow::anyhow!("cannot start `{shell} -ic …`: {e}"))?;

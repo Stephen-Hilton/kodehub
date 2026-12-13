@@ -262,8 +262,12 @@ async fn the_cli_wraps_any_shell_command_heartbeats_while_it_lives_and_the_lease
 
     // a harmless command, as a harness would be started: it uses the tools through the
     // CLI's local endpoint (the only thing it is given), then stays alive for a while
-    let command = r#""$KODEHUB_BIN" tool claim '{}' > claim.json && "$KODEHUB_BIN" tool lock '{"nodes": ["code/hash_password"]}' > lock.json && env | grep -c '^KODEHUB_TOKEN=' > leaked.txt; sleep 4"#;
+    // the CLI it is wrapped by is the `kodehub` it finds: named in KODEHUB_BIN and first on
+    // its PATH, set by the wrapper and by nothing else
+    let command = r#""$KODEHUB_BIN" tool claim '{}' > claim.json && kodehub tool lock '{"nodes": ["code/hash_password"]}' > lock.json && env | grep -c '^KODEHUB_TOKEN=' > leaked.txt; command -v kodehub > which.txt; sleep 4"#;
     let mut child = kodehub(home.path())
+        .env_remove("KODEHUB_BIN")
+        .env("PATH", "/usr/bin:/bin")
         .env("SHELL", "/bin/sh")
         .args(["agent", "start", "--name", "harmless", "--dir"])
         .arg(work.path())
@@ -316,6 +320,12 @@ async fn the_cli_wraps_any_shell_command_heartbeats_while_it_lives_and_the_lease
     // the process ends: the CLI exits with its code and the heartbeat stops
     let status = tokio::task::block_in_place(|| child.wait().unwrap());
     assert!(status.success());
+    let which = std::fs::read_to_string(work.path().join("which.txt")).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(which.trim()).unwrap(),
+        std::fs::canonicalize(kodehub_bin()).unwrap(),
+        "the agent's `kodehub` is the CLI that wraps it"
+    );
     let mut stderr = String::new();
     use std::io::Read;
     child

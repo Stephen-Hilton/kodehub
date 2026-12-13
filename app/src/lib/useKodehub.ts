@@ -28,16 +28,19 @@ export interface KodehubData {
   connected: boolean;
   error: string | null;
   loading: boolean;
+  /** The slices that have arrived at least once. Until a slice is here its value above is
+   *  only the empty starting value, and nothing may present it as fact ("0 tests"). */
+  loaded: Partial<Record<Slice, boolean>>;
 }
 
 const SLICES = ["map", "requirements", "proposals", "agents", "settings", "timeline", "environments", "versions"] as const;
-type Slice = (typeof SLICES)[number];
+export type Slice = (typeof SLICES)[number];
 
 /** `enabled` false holds every load back (the project page renders its document first, C6.4). */
 export function useKodehub(at: string | null, enabled = true) {
   const [d, setD] = useState<Omit<KodehubData, "connected">>({
     map: null, requirements: [], tags: [], summary: {}, proposals: [], agents: { agents: [] }, settings: null,
-    timeline: [], environments: [], versions: [], error: null, loading: true,
+    timeline: [], environments: [], versions: [], error: null, loading: true, loaded: {},
   });
   const atRef = useRef(at);
   atRef.current = at;
@@ -65,11 +68,12 @@ export function useKodehub(at: string | null, enabled = true) {
     setD((prev) => {
       let next = { ...prev, loading: false };
       let error: string | null = null;
-      for (const r of results) {
-        if (r.status === "fulfilled") next = { ...next, ...r.value };
+      const loaded = { ...prev.loaded };
+      results.forEach((r, i) => {
+        if (r.status === "fulfilled") { next = { ...next, ...r.value }; loaded[which[i]] = true; }
         else error = String(r.reason?.message ?? r.reason);
-      }
-      return { ...next, error };
+      });
+      return { ...next, loaded, error };
     });
   }, []);
 

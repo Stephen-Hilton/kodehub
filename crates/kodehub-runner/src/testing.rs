@@ -432,6 +432,7 @@ impl Runner {
                     start.elapsed().as_millis() as u64,
                 ))
             }
+            other => Err(crate::not_built(other)),
         }
     }
 

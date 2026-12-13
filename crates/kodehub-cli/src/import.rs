@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use kodehub_core::model::Language;
 use serde_json::{json, Value};
 use syn::spanned::Spanned;
 
@@ -91,29 +92,89 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Parse a checked-out tree into code units.
-pub fn parse_tree(root: &Path) -> Result<Vec<Value>> {
+/// The files of a repository: what Git tracks when `root` is a Git work tree (so build
+/// output, dependencies and local files that are ignored never come in), otherwise every
+/// file below it outside the usual build and dependency folders.
+fn repository_files(root: &Path) -> Result<Vec<PathBuf>> {
+    if root.join(".git").exists() {
+        // what Git tracks, and what it would track: a new file not yet committed is part
+        // of the repository being read, an ignored one is not
+        if let Ok(out) = crate::sync::git_out(
+            root,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+        ) {
+            let mut files: Vec<PathBuf> = out
+                .split('\0')
+                .filter(|f| !f.is_empty())
+                .map(PathBuf::from)
+                .filter(|f| root.join(f).is_file())
+                .collect();
+            files.sort();
+            files.dedup();
+            if !files.is_empty() {
+                return Ok(files);
+            }
+        }
+    }
     let mut files = Vec::new();
     walk(root, root, &mut files)?;
+    Ok(files)
+}
+
+/// A file larger than this is not imported as a node (H-3: large files do not go into the
+/// graph as text).
+const MAX_WHOLE_FILE: usize = 512 * 1024;
+
+/// Parse a checked-out tree into code units.
+pub fn parse_tree(root: &Path) -> Result<Vec<Value>> {
+    let files = repository_files(root)?;
+    // a repository of several Cargo packages (a workspace) names every Rust unit with its
+    // package first, since two packages may each have a `main` or a `Client`
+    let mut packages = std::collections::BTreeSet::new();
+    for f in &files {
+        if f.extension().and_then(|x| x.to_str()) == Some("rs") {
+            packages.insert(rust_package(root, f).0);
+        }
+    }
+    let qualify = packages.len() > 1;
     let mut units = Vec::new();
     let mut py_files = Vec::new();
     for f in &files {
-        let ext = f.extension().and_then(|x| x.to_str()).unwrap_or("");
         let rel = f.to_string_lossy().to_string();
-        match ext {
-            "rs" => {
+        let Some(language) = Language::of_file(&rel) else {
+            // documents, images, lock files and files with no known language are not code
+            continue;
+        };
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        if name == "package-lock.json" || name.ends_with(".lock") {
+            continue;
+        }
+        match language {
+            Language::Rust => {
                 let src = std::fs::read_to_string(root.join(f))?;
-                match parse_rust(&rel, &src, &rust_package(root, f)) {
+                let (package, package_dir) = rust_package(root, f);
+                let module = rust_module(&rel, &package_dir);
+                let prefix = if qualify {
+                    Some(package.replace('-', "_"))
+                } else {
+                    None
+                };
+                match parse_rust_in(&rel, &src, &package, &module, prefix.as_deref()) {
                     Ok(mut u) => units.append(&mut u),
-                    Err(_) => units.push(opaque(&rel, "rust", &src)),
+                    Err(_) => units.push(opaque(&rel, language, &src)),
                 }
             }
-            "py" => py_files.push(rel),
-            "toml" | "lock" | "md" | "txt" | "json" | "yaml" | "yml" | "cfg" | "ini" => {}
+            Language::Python => py_files.push(rel),
             _ => {
                 if let Ok(src) = std::fs::read_to_string(root.join(f)) {
-                    if src.len() < 512 * 1024 && !src.is_empty() {
-                        units.push(opaque(&rel, ext, &src));
+                    if src.len() < MAX_WHOLE_FILE && !src.trim().is_empty() {
+                        units.push(opaque(&rel, language, &src));
                     }
                 }
             }
@@ -122,46 +183,211 @@ pub fn parse_tree(root: &Path) -> Result<Vec<Value>> {
     if !py_files.is_empty() {
         units.extend(parse_python(root, &py_files)?);
     }
+    unique_ids(&mut units);
+    resolve_members(&mut units);
+    link_whole_files(&mut units);
+    if !qualify {
+        // one package: its units keep their short names, and are told apart from a Python
+        // unit of the same name by an id that starts with the package (`demo::double`)
+        for u in units.iter_mut() {
+            if u["language"] == "rust" && u["decomposed"] == true {
+                u["id"] = json!(format!(
+                    "{}::{}",
+                    u["package"].as_str().unwrap_or(""),
+                    u["name"].as_str().unwrap_or("")
+                ));
+            }
+        }
+    }
     Ok(units)
 }
 
-fn opaque(rel: &str, lang: &str, src: &str) -> Value {
-    json!({"id": rel.to_string(), "language": lang, "kind": "module", "name": rel,
+fn opaque(rel: &str, language: Language, src: &str) -> Value {
+    json!({"id": rel.to_string(), "language": language.as_str(), "kind": "module", "name": rel,
            "file": rel, "decomposed": false, "body": src, "signature": "", "references": []})
 }
 
-/// The Cargo package a Rust file belongs to (nearest Cargo.toml `name`).
-fn rust_package(root: &Path, f: &Path) -> String {
+/// No two units share an id: a later unit with a name already taken (two `impl` blocks
+/// giving one type the same method name, or two definitions behind different `cfg`s) is
+/// named after the trait it implements, and failing that numbered.
+fn unique_ids(units: &mut [Value]) {
+    let mut seen = std::collections::BTreeSet::new();
+    for u in units.iter_mut() {
+        let id = u["id"].as_str().unwrap_or("").to_string();
+        if seen.insert(id.clone()) {
+            continue;
+        }
+        let mut candidates = Vec::new();
+        if let (Some(t), Some((head, last))) = (u["trait"].as_str(), id.rsplit_once("::")) {
+            candidates.push(format!("{head}::{t}::{last}"));
+        }
+        let base = candidates.first().cloned().unwrap_or_else(|| id.clone());
+        let mut n = 2;
+        let new = loop {
+            let c = candidates.pop().unwrap_or_else(|| {
+                n += 1;
+                format!("{base}_{}", n - 1)
+            });
+            if seen.insert(c.clone()) {
+                break c;
+            }
+        };
+        u["id"] = json!(new);
+        u["name"] = json!(new);
+    }
+}
+
+/// A method names the type it belongs to (`member_of`, the type's unit id) when that type
+/// is defined in the repository: in the same module first, otherwise the only type of that
+/// name in the package.
+fn resolve_members(units: &mut [Value]) {
+    let mut types: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
+    for u in units.iter() {
+        if matches!(u["kind"].as_str(), Some("class" | "enum" | "trait")) && u["language"] == "rust"
+        {
+            let id = u["id"].as_str().unwrap_or("").to_string();
+            let short = id.rsplit("::").next().unwrap_or(&id).to_string();
+            types
+                .entry((u["package"].as_str().unwrap_or("").to_string(), short))
+                .or_default()
+                .push((u["module"].as_str().unwrap_or("").to_string(), id));
+        }
+    }
+    for u in units.iter_mut() {
+        let Some(ty) = u["member_of_type"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let key = (u["package"].as_str().unwrap_or("").to_string(), ty);
+        let module = u["module"].as_str().unwrap_or("");
+        let found = types.get(&key).and_then(|c| {
+            c.iter()
+                .find(|(m, _)| m == module)
+                .or(if c.len() == 1 { c.first() } else { None })
+                .map(|(_, id)| id.clone())
+        });
+        u["member_of"] = json!(found);
+    }
+}
+
+/// What a file kept whole refers to among the other whole files: a TypeScript or JavaScript
+/// file names the files it imports by relative path, and any file names another by its path
+/// in the repository (a Makefile that runs `scripts/k8s.sh`, a manifest that names a
+/// Dockerfile). These become `depends_on` edges.
+fn link_whole_files(units: &mut [Value]) {
+    let paths: Vec<String> = units
+        .iter()
+        .filter(|u| u["kind"] == "module")
+        .filter_map(|u| u["id"].as_str().map(str::to_string))
+        .collect();
+    let known: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    let import = regex::Regex::new(r#"(?:from|import|require\()\s*["'](\.{1,2}/[^"']+)["']"#)
+        .expect("a valid pattern");
+    for u in units.iter_mut() {
+        if u["kind"] != "module" {
+            continue;
+        }
+        let id = u["id"].as_str().unwrap_or("").to_string();
+        let body = u["body"].as_str().unwrap_or("").to_string();
+        let mut refs = std::collections::BTreeSet::new();
+        if matches!(u["language"].as_str(), Some("typescript" | "javascript")) {
+            let dir = id.rsplit_once('/').map(|x| x.0).unwrap_or("");
+            for c in import.captures_iter(&body) {
+                let joined = normalize_path(dir, &c[1]);
+                for cand in [
+                    joined.clone(),
+                    format!("{joined}.ts"),
+                    format!("{joined}.tsx"),
+                    format!("{joined}.js"),
+                    format!("{joined}.mjs"),
+                    format!("{joined}/index.ts"),
+                    format!("{joined}/index.tsx"),
+                ] {
+                    if known.contains(cand.as_str()) && cand != id {
+                        refs.insert(cand);
+                        break;
+                    }
+                }
+            }
+        }
+        for p in &paths {
+            if *p != id && p.contains('/') && body.contains(p.as_str()) {
+                refs.insert(p.clone());
+            }
+        }
+        u["references"] = json!(refs);
+    }
+}
+
+/// `dir` joined with a relative path, with `.` and `..` resolved.
+fn normalize_path(dir: &str, rel: &str) -> String {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+/// The Cargo package a Rust file belongs to (nearest Cargo.toml with a `[package]` name),
+/// and that package's folder relative to the repository root.
+fn rust_package(root: &Path, f: &Path) -> (String, String) {
     let mut d = root.join(f);
     while d.pop() {
         let ct = d.join("Cargo.toml");
         if let Ok(t) = std::fs::read_to_string(&ct) {
-            if let Some(n) = t.lines().find_map(|l| {
-                l.trim().strip_prefix("name").map(|x| {
-                    x.trim_start_matches([' ', '='])
-                        .trim_matches('"')
-                        .to_string()
-                })
-            }) {
-                return n;
+            let mut in_package = false;
+            for l in t.lines() {
+                let l = l.trim();
+                if l.starts_with('[') {
+                    in_package = l == "[package]";
+                } else if in_package {
+                    if let Some(x) = l.strip_prefix("name") {
+                        let x = x.trim_start();
+                        if let Some(x) = x.strip_prefix('=') {
+                            let dir = d.strip_prefix(root).unwrap_or(Path::new(""));
+                            return (
+                                x.trim().trim_matches('"').to_string(),
+                                dir.to_string_lossy().to_string(),
+                            );
+                        }
+                    }
+                }
             }
         }
         if d == root {
             break;
         }
     }
-    "crate".into()
+    ("crate".into(), String::new())
 }
 
-/// Rust module path of a file (`src/a/b.rs` → `a::b`; `lib.rs`/`main.rs`/`mod.rs` collapse).
-fn rust_module(rel: &str) -> String {
-    let p = rel
-        .split("src/")
-        .last()
+/// Rust module path of a file inside its package: `src/a/b.rs` is `a::b`, `lib.rs`,
+/// `main.rs` and `mod.rs` name their folder, and a file outside `src` keeps its folder
+/// (`tests/api.rs` is `tests::api`, `src/bin/tool.rs` is `bin::tool`).
+fn rust_module(rel: &str, package_dir: &str) -> String {
+    let inside = rel
+        .strip_prefix(package_dir)
         .unwrap_or(rel)
-        .trim_end_matches(".rs");
+        .trim_start_matches('/');
+    let p = match inside.strip_prefix("src/") {
+        Some(x) => x,
+        // a file with no package around it (a synced Kodehub layout): as before, what
+        // follows the last `src/`
+        None if package_dir.is_empty() && inside.contains("src/") => {
+            inside.rsplit("src/").next().unwrap_or(inside)
+        }
+        None => inside,
+    };
+    let p = p.trim_end_matches(".rs");
     p.split('/')
         .filter(|s| !matches!(*s, "lib" | "main" | "mod"))
+        // a binary may be named with a hyphen (`src/bin/core-gateway.rs`); a module is not
+        .map(|s| s.replace('-', "_"))
         .collect::<Vec<_>>()
         .join("::")
 }
@@ -175,16 +401,11 @@ fn slice(src: &str, span: proc_macro2::Span) -> String {
     let mut out = String::new();
     for (i, l) in lines.iter().enumerate().take(e.line).skip(s.line - 1) {
         let ln = i + 1;
-        let from = if ln == s.line {
-            s.column.min(l.len())
-        } else {
-            0
-        };
-        let to = if ln == e.line {
-            e.column.min(l.len())
-        } else {
-            l.len()
-        };
+        // spans count characters; a line with a character outside ASCII is cut by
+        // characters, not bytes
+        let at = |col: usize| l.char_indices().nth(col).map(|x| x.0).unwrap_or(l.len());
+        let from = if ln == s.line { at(s.column) } else { 0 };
+        let to = if ln == e.line { at(e.column) } else { l.len() };
         out.push_str(&l[from..to.max(from)]);
         if ln != e.line {
             out.push('\n');
@@ -208,7 +429,7 @@ fn inner_block(block: &str) -> String {
     lines
         .iter()
         .map(|l| {
-            if l.len() >= indent {
+            if l.len() >= indent && l.is_char_boundary(indent) {
                 &l[indent..]
             } else {
                 l.trim_start()
@@ -222,12 +443,13 @@ fn inner_block(block: &str) -> String {
 
 fn idents(tokens: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     let mut cur = String::new();
-    for c in tokens.chars() {
+    for c in tokens.chars().chain(std::iter::once(' ')) {
         if c.is_alphanumeric() || c == '_' {
             cur.push(c);
         } else if !cur.is_empty() {
-            if !cur.chars().next().unwrap().is_ascii_digit() && !out.contains(&cur) {
+            if !cur.chars().next().unwrap().is_ascii_digit() && seen.insert(cur.clone()) {
                 out.push(cur.clone());
             }
             cur.clear();
@@ -236,118 +458,324 @@ fn idents(tokens: &str) -> Vec<String> {
     out
 }
 
+/// One file of a single package with no name in front (as `kodehub import` of a
+/// one-package repository reads it).
 pub fn parse_rust(rel: &str, src: &str, package: &str) -> Result<Vec<Value>> {
-    let file = syn::parse_file(src)?;
-    let module = rust_module(rel);
-    let qual = |n: &str| {
-        if module.is_empty() {
-            n.to_string()
-        } else {
-            format!("{module}::{n}")
-        }
+    let module = rust_module(rel, "");
+    let mut units = parse_rust_in(rel, src, package, &module, None)?;
+    unique_ids(&mut units);
+    resolve_members(&mut units);
+    Ok(units)
+}
+
+/// What is kept of an item beside its signature and body.
+struct ItemFacts {
+    public: bool,
+    is_test: bool,
+    /// Outer attributes as written, without doc comments.
+    attrs: Vec<String>,
+    doc: String,
+}
+
+fn item_facts(src: &str, attrs: &[syn::Attribute], vis: Option<&syn::Visibility>) -> ItemFacts {
+    let mut facts = ItemFacts {
+        public: matches!(vis, Some(syn::Visibility::Public(_))),
+        is_test: false,
+        attrs: Vec::new(),
+        doc: String::new(),
     };
-    let mut out = Vec::new();
-    let mut push = |kind: &str,
-                    name: String,
-                    sig: String,
-                    body: String,
-                    member_of: Option<String>,
-                    span_text: &str| {
-        out.push(json!({
-            "id": format!("{package}::{name}"), "language": "rust", "kind": kind, "name": name,
-            "package": package, "module": module, "file": rel, "decomposed": true,
-            "signature": sig, "body": body, "member_of": member_of,
-            "references": idents(span_text),
-        }));
-    };
-    for item in &file.items {
-        match item {
-            syn::Item::Fn(f) => {
-                let sig = slice(src, f.sig.inputs.span());
-                let ret = slice(src, f.sig.output.span());
-                let sig = format!("({sig}) {ret}").trim().to_string();
-                let body = inner_block(&slice(src, f.block.span()));
-                push(
-                    "function",
-                    qual(&f.sig.ident.to_string()),
-                    sig,
-                    body.clone(),
-                    None,
-                    &body,
-                );
-            }
-            syn::Item::Struct(s) => {
-                let text = slice(src, s.span());
-                let body = text
-                    .split_once('{')
-                    .map(|x| format!("{{{}", x.1))
-                    .unwrap_or_default();
-                push(
-                    "class",
-                    qual(&s.ident.to_string()),
-                    String::new(),
-                    inner_block(&body),
-                    None,
-                    &text,
-                );
-            }
-            syn::Item::Enum(e) => {
-                let text = slice(src, e.span());
-                let body = text
-                    .split_once('{')
-                    .map(|x| format!("{{{}", x.1))
-                    .unwrap_or_default();
-                push(
-                    "enum",
-                    qual(&e.ident.to_string()),
-                    String::new(),
-                    inner_block(&body),
-                    None,
-                    &text,
-                );
-            }
-            syn::Item::Trait(t) => {
-                let text = slice(src, t.span());
-                let body = text
-                    .split_once('{')
-                    .map(|x| format!("{{{}", x.1))
-                    .unwrap_or_default();
-                push(
-                    "trait",
-                    qual(&t.ident.to_string()),
-                    String::new(),
-                    inner_block(&body),
-                    None,
-                    &text,
-                );
-            }
-            syn::Item::Impl(im) => {
-                let ty = slice(src, im.self_ty.span());
-                for it in &im.items {
-                    if let syn::ImplItem::Fn(m) = it {
-                        let sig = format!(
-                            "({}) {}",
-                            slice(src, m.sig.inputs.span()),
-                            slice(src, m.sig.output.span())
-                        )
-                        .trim()
-                        .to_string();
-                        let body = inner_block(&slice(src, m.block.span()));
-                        push(
-                            "function",
-                            qual(&format!("{ty}::{}", m.sig.ident)),
-                            sig,
-                            body.clone(),
-                            Some(format!("{package}::{}", qual(&ty))),
-                            &body,
-                        );
+    for a in attrs {
+        if a.path().is_ident("doc") {
+            if let syn::Meta::NameValue(nv) = &a.meta {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) = &nv.value
+                {
+                    if !facts.doc.is_empty() {
+                        facts.doc.push('\n');
                     }
+                    facts
+                        .doc
+                        .push_str(s.value().strip_prefix(' ').unwrap_or(&s.value()));
                 }
             }
-            _ => {}
+            continue;
+        }
+        if a.path().segments.last().is_some_and(|s| s.ident == "test") {
+            facts.is_test = true;
+        }
+        facts.attrs.push(slice(src, a.span()));
+    }
+    facts
+}
+
+struct RustFile<'a> {
+    rel: &'a str,
+    src: &'a str,
+    package: &'a str,
+    /// The package name written in front of every unit name (a repository of several
+    /// packages), or nothing.
+    prefix: Option<&'a str>,
+    out: Vec<Value>,
+}
+
+impl RustFile<'_> {
+    fn name(&self, module: &str, item: &str) -> String {
+        [self.prefix.unwrap_or(""), module, item]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("::")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        kind: &str,
+        module: &str,
+        item: &str,
+        signature: String,
+        body: String,
+        facts: &ItemFacts,
+        refs_from: &str,
+        extra: Value,
+    ) {
+        let name = self.name(module, item);
+        let mut rust = json!({});
+        if !facts.attrs.is_empty() {
+            rust["attrs"] = json!(facts.attrs);
+        }
+        if !facts.doc.is_empty() {
+            rust["doc"] = json!(facts.doc);
+        }
+        let mut u = json!({
+            "id": name, "language": "rust", "kind": kind, "name": name,
+            "package": self.package, "module": module, "file": self.rel, "decomposed": true,
+            "signature": signature, "body": body,
+            "visibility": if facts.public { "public" } else { "internal" },
+            "references": idents(refs_from),
+        });
+        if let Some(o) = extra.as_object() {
+            for (k, v) in o {
+                if k == "rust" {
+                    if let Some(r) = v.as_object() {
+                        for (rk, rv) in r {
+                            rust[rk] = rv.clone();
+                        }
+                    }
+                } else {
+                    u[k] = v.clone();
+                }
+            }
+        }
+        if rust.as_object().is_some_and(|o| !o.is_empty()) {
+            u["rust"] = rust;
+        }
+        self.out.push(u);
+    }
+
+    /// Everything between an item's name and its body: generics, parameters, the return
+    /// type and a `where` clause, as written.
+    fn fn_signature(&self, sig: &syn::Signature, block: &syn::Block) -> String {
+        let whole = slice(self.src, sig.span());
+        let name = sig.ident.to_string();
+        let after = whole
+            .find(&format!("fn {name}"))
+            .map(|i| &whole[i + 3 + name.len()..])
+            .unwrap_or("");
+        let _ = block;
+        after.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn function(&mut self, module: &str, item: &str, f: FnParts, extra: Value) {
+        let facts = item_facts(self.src, f.attrs, f.vis);
+        let body = inner_block(&slice(self.src, f.block.span()));
+        let mut signature = self.fn_signature(f.sig, f.block);
+        let mut extra = extra;
+        if f.sig.asyncness.is_some() {
+            extra["rust"]["async"] = json!(true);
+        }
+        if f.sig.unsafety.is_some() {
+            extra["rust"]["unsafe"] = json!(true);
+        }
+        let kind = if facts.is_test {
+            // a test node has no signature (it takes nothing and returns nothing)
+            signature = String::new();
+            "test"
+        } else {
+            "function"
+        };
+        let refs = format!("{signature}\n{body}");
+        self.push(kind, module, item, signature, body, &facts, &refs, extra);
+    }
+
+    /// A `struct`, `enum` or `trait`: the signature is what stands between the name and
+    /// the braces (generics, bounds), the body what is inside them. A struct without
+    /// braces (a tuple or unit struct) keeps its declaration in `rust.decl`.
+    fn type_item(
+        &mut self,
+        kind: &str,
+        module: &str,
+        ident: &syn::Ident,
+        attrs: &[syn::Attribute],
+        vis: &syn::Visibility,
+        span: proc_macro2::Span,
+    ) {
+        let facts = item_facts(self.src, attrs, Some(vis));
+        let text = slice(self.src, span);
+        let name = ident.to_string();
+        let keyword = match kind {
+            "class" => "struct",
+            k => k,
+        };
+        let after = text
+            .find(&format!("{keyword} {name}"))
+            .map(|i| &text[i + keyword.len() + 1 + name.len()..])
+            .unwrap_or("");
+        let (signature, body, extra) = match after.find('{') {
+            Some(open) if !after[..open].contains('(') && !after[..open].contains(';') => (
+                after[..open]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                inner_block(&after[open..]),
+                json!({}),
+            ),
+            _ => (
+                String::new(),
+                String::new(),
+                json!({"rust": {"decl": after.trim()}}),
+            ),
+        };
+        self.push(kind, module, &name, signature, body, &facts, &text, extra);
+    }
+
+    fn items(&mut self, module: &str, items: &[syn::Item]) {
+        for item in items {
+            match item {
+                syn::Item::Fn(f) => self.function(
+                    module,
+                    &f.sig.ident.to_string(),
+                    FnParts {
+                        attrs: &f.attrs,
+                        vis: Some(&f.vis),
+                        sig: &f.sig,
+                        block: &f.block,
+                    },
+                    json!({}),
+                ),
+                syn::Item::Struct(s) => {
+                    self.type_item("class", module, &s.ident, &s.attrs, &s.vis, s.span())
+                }
+                syn::Item::Enum(e) => {
+                    self.type_item("enum", module, &e.ident, &e.attrs, &e.vis, e.span())
+                }
+                syn::Item::Trait(t) => {
+                    self.type_item("trait", module, &t.ident, &t.attrs, &t.vis, t.span())
+                }
+                syn::Item::Impl(im) => {
+                    let ty = type_name(&slice(self.src, im.self_ty.span()), &im.self_ty);
+                    let of_trait = im
+                        .trait_
+                        .as_ref()
+                        .and_then(|t| t.1.segments.last())
+                        .map(|s| s.ident.to_string());
+                    for it in &im.items {
+                        if let syn::ImplItem::Fn(m) = it {
+                            let mut extra = json!({"member_of_type": ty});
+                            if let Some(t) = &of_trait {
+                                extra["trait"] = json!(t);
+                                extra["rust"]["impl_of"] = json!(t);
+                            }
+                            self.function(
+                                module,
+                                &format!("{ty}::{}", m.sig.ident),
+                                FnParts {
+                                    attrs: &m.attrs,
+                                    // a trait's methods are as visible as the trait
+                                    vis: if of_trait.is_some() {
+                                        None
+                                    } else {
+                                        Some(&m.vis)
+                                    },
+                                    sig: &m.sig,
+                                    block: &m.block,
+                                },
+                                extra,
+                            );
+                        }
+                    }
+                }
+                // an inline module (`mod tests { … }`): its items, one module deeper
+                syn::Item::Mod(m) => {
+                    if let Some((_, inner)) = &m.content {
+                        let deeper = if module.is_empty() {
+                            m.ident.to_string()
+                        } else {
+                            format!("{module}::{}", m.ident)
+                        };
+                        self.items(&deeper, inner);
+                    }
+                }
+                _ => {}
+            }
         }
     }
-    Ok(out)
+}
+
+struct FnParts<'a> {
+    attrs: &'a [syn::Attribute],
+    vis: Option<&'a syn::Visibility>,
+    sig: &'a syn::Signature,
+    block: &'a syn::Block,
+}
+
+/// The name of the type an `impl` block is for: the last segment of its path without
+/// generic arguments (`Foo<T>` is `Foo`, `crate::a::Bar` is `Bar`); any other type is
+/// written with its letters and digits only.
+fn type_name(text: &str, ty: &syn::Type) -> String {
+    if let syn::Type::Path(p) = ty {
+        if let Some(s) = p.path.segments.last() {
+            return s.ident.to_string();
+        }
+    }
+    let clean: String = text
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches('_').to_string();
+    if clean.is_empty() {
+        "impl".into()
+    } else {
+        clean
+    }
+}
+
+fn parse_rust_in(
+    rel: &str,
+    src: &str,
+    package: &str,
+    module: &str,
+    prefix: Option<&str>,
+) -> Result<Vec<Value>> {
+    let file = syn::parse_file(src)?;
+    let mut f = RustFile {
+        rel,
+        src,
+        package,
+        prefix,
+        out: Vec::new(),
+    };
+    f.items(module, &file.items);
+    Ok(f.out)
 }
 
 const PY_PARSER: &str = r#"
@@ -373,6 +801,12 @@ for rel in sys.argv[2:]:
         lines = seg.split("\n")[fn.body[0].lineno - fn.lineno:] if fn.body else []
         import textwrap
         return textwrap.dedent("\n".join(lines)).strip()
+    if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in tree.body):
+        # a script with no function or class of its own is kept whole
+        if src.strip():
+            out.append({"id": rel, "language": "python", "kind": "module", "name": rel, "file": rel,
+                        "decomposed": False, "body": src, "signature": "", "references": []})
+        continue
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = ast.get_source_segment(src, node.args) or ""
@@ -439,9 +873,185 @@ mod tests {
             .unwrap()
             .contains(&json!("helper")));
         let m = u.iter().find(|x| x["name"] == "Counter::bump").unwrap();
-        assert_eq!(m["member_of"], "demo::Counter");
+        // the type it belongs to, by that unit's id
+        assert_eq!(m["member_of"], "Counter");
         assert_eq!(m["body"], "self.n += 1;\nself.n");
-        assert_eq!(rust_module("crates/x/src/a/b.rs"), "a::b");
-        assert_eq!(rust_module("src/lib.rs"), "");
+        assert_eq!(rust_module("crates/x/src/a/b.rs", "crates/x"), "a::b");
+        assert_eq!(rust_module("src/lib.rs", ""), "");
+        assert_eq!(
+            rust_module("crates/x/tests/api.rs", "crates/x"),
+            "tests::api"
+        );
+        assert_eq!(
+            rust_module("crates/x/src/bin/core-gateway.rs", "crates/x"),
+            "bin::core_gateway"
+        );
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// A workspace of two packages, with tests, a trait implementation, and files in other
+    /// languages: Rust is decomposed and named by package and module, tests are tests, and
+    /// every other code file comes in whole with what it refers to.
+    #[test]
+    fn a_workspace_is_decomposed_and_other_languages_come_in_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            root,
+            "crates/alpha/Cargo.toml",
+            "[package]\nname = \"my-alpha\"\n",
+        );
+        write(
+            root,
+            "crates/alpha/src/lib.rs",
+            "//! Alpha.\n\n/// A client.\n///\n/// More.\npub struct Client(pub u32);\n\nimpl Client {\n    /// Make one.\n    pub fn new() -> Self { Client(0) }\n    pub async fn get(&self, k: &str) -> u32 { self.0 }\n}\n\nimpl Default for Client {\n    fn default() -> Self { Self::new() }\n}\n\npub mod inner {\n    pub fn helper() -> u32 { 1 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn makes_one() { assert_eq!(Client::new().0, 0); }\n    #[tokio::test]\n    async fn gets() { assert_eq!(Client::new().get(\"k\").await, 0); }\n}\n",
+        );
+        write(
+            root,
+            "crates/alpha/tests/api.rs",
+            "#[test]\nfn from_outside() { assert!(true); }\n\nfn fixture() -> u32 { 2 }\n",
+        );
+        write(
+            root,
+            "crates/beta/Cargo.toml",
+            "[package]\nname = \"beta\"\n",
+        );
+        write(
+            root,
+            "crates/beta/src/main.rs",
+            "struct Client;\n\nfn main() { run(); }\n\nfn run() {}\n",
+        );
+        write(root, "app/src/App.tsx", "import { api } from \"./lib/api\";\nimport \"./theme.css\";\nexport const App = () => api();\n");
+        write(root, "app/src/lib/api.ts", "export const api = () => 1;\n");
+        write(root, "app/src/theme.css", "body { margin: 0 }\n");
+        write(
+            root,
+            "scripts/up.sh",
+            "#!/bin/sh\nkubectl apply -f deploy/hub.yaml\n",
+        );
+        write(root, "deploy/hub.yaml", "kind: Deployment\n");
+        write(root, "tools/run.py", "import sys\nprint(sys.argv)\n");
+        write(root, "README.md", "# not code\n");
+        write(root, "Cargo.lock", "# not code\n");
+        write(root, "logo.png", "not code");
+        let units = parse_tree(root).unwrap();
+        let by_id: BTreeMap<&str, &Value> = units
+            .iter()
+            .map(|u| (u["id"].as_str().unwrap(), u))
+            .collect();
+        let ids: Vec<&str> = by_id.keys().copied().collect();
+        // names carry the package (hyphens as underscores) and the module; the two `Client`s
+        // and the binary's `main` stay apart
+        for id in [
+            "my_alpha::Client",
+            "my_alpha::Client::new",
+            "my_alpha::Client::get",
+            "my_alpha::Client::default",
+            "my_alpha::inner::helper",
+            "my_alpha::tests::makes_one",
+            "my_alpha::tests::gets",
+            "my_alpha::tests::api::from_outside",
+            "my_alpha::tests::api::fixture",
+            "beta::Client",
+            "beta::main",
+            "beta::run",
+        ] {
+            assert!(ids.contains(&id), "{id} missing from {ids:?}");
+        }
+        // a test is a test (with any test attribute), a helper in a test file is a function
+        assert_eq!(by_id["my_alpha::tests::makes_one"]["kind"], "test");
+        assert_eq!(by_id["my_alpha::tests::gets"]["kind"], "test");
+        assert_eq!(by_id["my_alpha::tests::api::from_outside"]["kind"], "test");
+        assert_eq!(by_id["my_alpha::tests::api::fixture"]["kind"], "function");
+        // a method belongs to the type of its own package, and keeps what Rust said of it
+        let get = by_id["my_alpha::Client::get"];
+        assert_eq!(get["member_of"], "my_alpha::Client");
+        assert_eq!(get["rust"]["async"], true);
+        assert_eq!(get["visibility"], "public");
+        assert_eq!(by_id["my_alpha::Client::default"]["trait"], "Default");
+        assert_eq!(by_id["my_alpha::Client"]["kind"], "class");
+        assert_eq!(
+            by_id["my_alpha::Client"]["rust"]["doc"],
+            "A client.\n\nMore."
+        );
+        assert_eq!(by_id["beta::run"]["visibility"], "internal");
+        // other languages come in whole, named by their path, with what they refer to
+        let app = by_id["app/src/App.tsx"];
+        assert_eq!(app["kind"], "module");
+        assert_eq!(app["language"], "typescript");
+        assert_eq!(app["decomposed"], false);
+        assert_eq!(
+            app["references"],
+            json!(["app/src/lib/api.ts", "app/src/theme.css"])
+        );
+        assert_eq!(
+            by_id["scripts/up.sh"]["references"],
+            json!(["deploy/hub.yaml"])
+        );
+        assert_eq!(by_id["scripts/up.sh"]["language"], "shell");
+        assert_eq!(by_id["deploy/hub.yaml"]["language"], "yaml");
+        assert_eq!(by_id["crates/beta/Cargo.toml"]["language"], "toml");
+        // a Python script with no function of its own is kept whole too
+        assert_eq!(by_id["tools/run.py"]["kind"], "module");
+        // documents, images and lock files are not code
+        for not in ["README.md", "Cargo.lock", "logo.png"] {
+            assert!(!ids.contains(&not), "{not} was imported");
+        }
+        // every id is used once
+        assert_eq!(ids.len(), units.len());
+    }
+
+    /// In a Git work tree the files read are the ones Git tracks or would track: a new
+    /// file that is not committed yet comes in, an ignored one does not.
+    #[test]
+    fn a_git_work_tree_gives_tracked_and_new_files_but_not_ignored_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .current_dir(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        write(root, ".gitignore", "target/\n");
+        write(root, "scripts/run.sh", "echo committed\n");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        write(root, "scripts/new.sh", "echo not committed yet\n");
+        write(root, "target/out.sh", "echo build output\n");
+        let units = parse_tree(root).unwrap();
+        let ids: Vec<&str> = units.iter().map(|u| u["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["scripts/new.sh", "scripts/run.sh"]);
+    }
+
+    /// One package alone keeps the short names it always had.
+    #[test]
+    fn a_single_package_is_not_qualified() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Cargo.toml", "[package]\nname = \"solo\"\n");
+        write(
+            dir.path(),
+            "src/lib.rs",
+            "pub fn double(x: i32) -> i32 { x * 2 }\n",
+        );
+        let units = parse_tree(dir.path()).unwrap();
+        assert_eq!(units.len(), 2, "{units:?}");
+        let double = units.iter().find(|u| u["name"] == "double").unwrap();
+        assert_eq!(double["id"], "solo::double");
     }
 }

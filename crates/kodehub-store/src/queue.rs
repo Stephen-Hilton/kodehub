@@ -78,6 +78,10 @@ pub struct NewWorkItem {
     /// The tests, requirements or use cases that decide the work is done (H-6).
     #[serde(default)]
     pub acceptance_tests: Vec<String>,
+    /// Created already claimed by this owner (for an hour): work the caller does itself
+    /// in the same request, which no agent may pick up in between.
+    #[serde(default, skip_serializing)]
+    pub claimed_by: Option<String>,
 }
 
 fn normal() -> i64 {
@@ -161,6 +165,13 @@ impl Store {
         doc["state"] = json!("queued");
         doc["owner"] = Value::Null;
         doc["lease_expires"] = Value::Null;
+        if let Some(owner) = &w.claimed_by {
+            doc["state"] = json!("claimed");
+            doc["owner"] = json!(owner);
+            doc["lease_expires"] = json!((chrono::Utc::now() + chrono::Duration::hours(1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            doc["attempts"] = json!(1);
+        }
         doc["created_at"] = json!(now);
         doc["updated_at"] = json!(now);
         doc["combined_with"] = json!([]);
@@ -586,6 +597,7 @@ impl Store {
             },
             target: w["target"].as_str().map(str::to_string),
             release,
+            claimed_by: None,
             title: None,
             // a retry is decided by the same tests as the attempt it follows
             acceptance_tests: w["acceptance_tests"]

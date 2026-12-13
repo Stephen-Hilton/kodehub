@@ -5,6 +5,13 @@ import type { MapData, MapNode } from "./api";
 export const LEVELS = ["context", "container", "component", "symbol"] as const;
 export type Level = (typeof LEVELS)[number];
 
+/** The short name of a language under a code node: Rust and Python as before (`rs`, `py`),
+ *  the languages kept as whole files (an imported module) by a short name of their own. */
+export function languageShort(language: string): string {
+  const short: Record<string, string> = { rust: "rs", python: "py", typescript: "ts", javascript: "js", shell: "sh", yaml: "yaml", dockerfile: "docker", makefile: "make" };
+  return short[language] ?? language;
+}
+
 export function levelIndex(l: string): number {
   return LEVELS.indexOf(l as Level);
 }
@@ -36,6 +43,26 @@ export function shownOnMap(n: MapNode, showTests: boolean): boolean {
   if (n.ghost) return true;
   if (showTests) return true;
   return n.kind !== "test" && !(n.tags ?? []).includes("fixture");
+}
+
+/** Code nodes beyond which a map is "large": an imported repository has thousands. */
+export const LARGE_MAP = 400;
+
+/** A large map opens folded to its containers and is laid out from what is shown, so it fits
+ *  the screen and unfolds where the reader looks. A small map keeps every node's place whether
+ *  shown or not, as before. */
+export function isLargeMap(data: MapData, showTests: boolean): boolean {
+  let n = 0;
+  for (const x of data.nodes) if (x.level === "symbol" && shownOnMap(x, showTests) && ++n > LARGE_MAP) return true;
+  return false;
+}
+
+/** The ids of the nodes shown at `depth` with `expanded` unfolded. */
+export function visibleIds(data: MapData, depth: number, expanded: Set<string>, showTests: boolean): Set<string> {
+  const byId = new Map(data.nodes.map((n) => [n.id, n]));
+  const out = new Set<string>();
+  for (const n of data.nodes) if (shownOnMap(n, showTests) && isVisible(n, byId, depth, expanded)) out.add(n.id);
+  return out;
 }
 
 export interface ElementsOptions {
@@ -86,7 +113,7 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
         kids,
         // a colour set on the node or inherited from above (N-5); absent when there is none
         ...(n.color && n.level !== "symbol" && n.level !== "use_case" ? { color: n.color } : {}),
-        sub: n.level === "symbol" ? `${n.kind ?? ""}${n.language ? " · " + (n.language === "rust" ? "rs" : "py") : ""}`
+        sub: n.level === "symbol" ? `${n.kind ?? ""}${n.language ? " · " + languageShort(n.language) : ""}`
           : n.level === "use_case" ? `use case · ${n.use_case_state ?? "draft"}` : `${kids} inside`,
       },
       classes,
@@ -122,8 +149,9 @@ const BOX_GAP = 90;
  * - inside a component: layered columns by dependency depth (callers/tests left, types right)
  * - components of a container side by side (callers first), containers stacked, contexts side by side
  */
-export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6): Map<string, Pos> {
-  const nodes = data.nodes.filter((n) => shownOnMap(n, showTests));
+export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6, visible?: Set<string>): Map<string, Pos> {
+  // a large map is laid out folded: only what is shown takes room (see `isLargeMap`)
+  const nodes = data.nodes.filter((n) => shownOnMap(n, showTests) && (!visible || visible.has(n.id)));
   const ids = new Set(nodes.map((n) => n.id));
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const children = new Map<string, MapNode[]>();
@@ -196,8 +224,11 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6): 
   const boxFor = (n: MapNode): Box => {
     const kids = children.get(n.id) ?? [];
     if (kids.length === 0) {
-      const lw = n.level === "symbol" || n.level === "use_case" ? nodeWidth(n.label) : 160;
-      return { w: lw, h: ROW, place: (x, y) => out.set(n.id, { x: x + lw / 2, y: y + ROW / 2 }) };
+      const leaf = n.level === "symbol" || n.level === "use_case";
+      // a folded box (large map) is drawn 180 by 70 with its name inside
+      const lw = leaf ? nodeWidth(n.label) : visible ? Math.max(200, n.label.length * 9.5 + 40) : 160;
+      const lh = !leaf && visible ? 96 : ROW;
+      return { w: lw, h: lh, place: (x, y) => out.set(n.id, { x: x + lw / 2, y: y + lh / 2 }) };
     }
     const leaves = kids.filter((k) => k.level === "symbol");
     const useCases = kids.filter((k) => k.level === "use_case");
@@ -229,7 +260,34 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6): 
     const across = { w: sub.reduce((a, b) => a + b.w, 0) + BOX_GAP * (sub.length - 1), h: Math.max(0, ...sub.map((b) => b.h)) };
     const down = { w: Math.max(0, ...sub.map((b) => b.w)), h: sub.reduce((a, b) => a + b.h, 0) + BOX_GAP * (sub.length - 1) };
     const horizontal = n.level !== "context" && (sub.length < 2 || fit(across.w, across.h) >= fit(down.w, down.h));
-    if (sub.length) {
+    if (visible && sub.length > 4) {
+      // a folded map: many boxes wrap into rows, as many across as suits the map's shape
+      const GAP = 46;
+      const rowsFor = (cols: number) => {
+        const rows: Box[][] = [];
+        for (let i = 0; i < sub.length; i += cols) rows.push(sub.slice(i, i + cols));
+        const w = Math.max(...rows.map((r) => r.reduce((a, b) => a + b.w, 0) + GAP * (r.length - 1)));
+        const h = rows.reduce((a, r) => a + Math.max(...r.map((b) => b.h)), 0) + GAP * (rows.length - 1);
+        return { rows, w, h };
+      };
+      let best = rowsFor(1);
+      for (let cols = 2; cols <= sub.length; cols++) {
+        const g = rowsFor(cols);
+        if (fit(g.w, g.h) > fit(best.w, best.h)) best = g;
+      }
+      parts.push({
+        w: best.w, h: best.h,
+        place: (x, y) => {
+          let cy = y;
+          for (const r of best.rows) {
+            const rh = Math.max(...r.map((b) => b.h));
+            let cx = x;
+            for (const b of r) { b.place(cx, cy + (rh - b.h) / 2); cx += b.w + GAP; }
+            cy += rh + GAP;
+          }
+        },
+      });
+    } else if (sub.length) {
       const w = horizontal ? sub.reduce((a, b) => a + b.w, 0) + BOX_GAP * (sub.length - 1) : Math.max(...sub.map((b) => b.w));
       const h = horizontal ? Math.max(...sub.map((b) => b.h)) : sub.reduce((a, b) => a + b.h, 0) + BOX_GAP * (sub.length - 1);
       parts.push({

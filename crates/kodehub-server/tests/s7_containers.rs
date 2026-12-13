@@ -190,3 +190,74 @@ async fn containers_build_once_test_many_and_rework_new_failures() {
     );
     t.stop().await;
 }
+
+/// Code that came in whole from a repository and that the hub cannot build (names qualified
+/// by package and module do not make one flat crate) fails its formal run, and the failure
+/// is recorded. It is not a regression: no rework is queued, on the first run or later.
+#[tokio::test]
+async fn code_that_never_built_fails_without_queueing_rework() {
+    let t = TestServer::start("s7nb").await;
+    let objects = tempfile::tempdir().unwrap();
+    let o = orchestrator(&t, objects.path());
+    let unit = |name: &str, kind: &str, body: &str, refs: serde_json::Value| {
+        json!({"id": name, "name": name, "language": "rust", "kind": kind, "package": "ws",
+               "module": "m", "file": "crates/ws/src/m.rs", "decomposed": true,
+               "signature": if kind == "test" { "()" } else { "() -> u32" },
+               "body": body, "visibility": "public", "references": refs})
+    };
+    let done = t
+        .uok(
+            "POST",
+            "/api/git/import",
+            Some(json!({
+                "repo_url": "file:///tmp/ws", "commit": "0".repeat(40),
+                "units": [
+                    unit("ws::m::one", "function", "1", json!([])),
+                    unit("ws::m::tests::one_is_one", "test", "assert_eq!(one(), 1);", json!(["one"])),
+                ],
+                "mapping": {
+                    "contexts": [{"name": "Ws"}],
+                    "containers": [{"name": "ws-lib", "parent": "Ws"}],
+                    "components": [{"name": "m", "parent": "ws-lib", "units": ["crates/ws/src/m.rs"]}],
+                },
+            })),
+        )
+        .await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["applied"]["imported"], 2, "{done}");
+
+    let fix_items = || async {
+        let p = t.store.project_id().unwrap();
+        t.store
+            .list_work_items(Some(&p), None, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|w| w["kind"] == "fix_failure")
+            .count()
+    };
+    for round in 1..=2 {
+        let r = run_item(&t, &o, "project").await;
+        assert_eq!(r["tests"], 1, "round {round}: {r}");
+        assert_eq!(r["failed"], 1, "round {round}: {r}");
+        assert!(
+            r["regressions"].as_array().unwrap().is_empty(),
+            "round {round}: never built, so not a regression: {r}"
+        );
+        assert_eq!(fix_items().await, 0, "round {round}");
+    }
+    // the failure is on record, with the build's own words
+    let logs = t
+        .store
+        .aql(
+            "FOR r IN @@test_logs FILTER r.formal == true AND r.kind == 'test' RETURN r",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    assert!(!logs.is_empty());
+    assert!(logs.iter().all(
+        |l| l["status"] == "fail" && l["output"].as_str().unwrap().starts_with("build failed")
+    ));
+    t.stop().await;
+}

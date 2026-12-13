@@ -90,6 +90,8 @@ pub fn render(p: &Prepared, req: &RenderRequest) -> Result<BTreeMap<String, Stri
             })
             .unwrap_or_default();
         match s.kind {
+            // a file kept whole is not part of a rendered package
+            Kind::Module => {}
             Kind::Test => {
                 tests.push_str(&format!(
                     "\n\n{header}\ndef {}():\n{}\n",

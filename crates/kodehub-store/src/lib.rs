@@ -14,6 +14,7 @@ pub mod docs;
 pub mod gitsync;
 pub mod governance;
 pub mod guardrails;
+pub mod handoff;
 pub mod hubdump;
 pub mod hubs;
 pub mod identity;

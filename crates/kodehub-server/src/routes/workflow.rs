@@ -156,11 +156,17 @@ pub struct NextQ {
 pub async fn next_work(
     State(s): State<AppState>,
     Extension(p): Extension<ProjectCtx>,
+    Extension(who): Extension<Principal>,
     Query(q): Query<NextQ>,
 ) -> ApiResult<Value> {
+    let session = who.session.as_ref().map(|k| format!("agent_sessions/{k}"));
     let w = s
         .store
-        .next_work(&p.id, q.agent_type.as_deref().filter(|t| !t.is_empty()))
+        .next_work(
+            &p.id,
+            q.agent_type.as_deref().filter(|t| !t.is_empty()),
+            session.as_deref(),
+        )
         .await?;
     Ok(Json(json!({"work_item": w})))
 }
@@ -390,7 +396,8 @@ pub async fn submit(
             "proposal.updated",
             json!({"work_item": key, "state": "reviewing"}),
         );
-        // the hub's own review and tests take it from here (hard rule 6)
+        // review and tests take it from here (hard rule 6): the hub's own, or, for what
+        // `hub_runs` leaves to the project, a review item and the project's worker's results
         s.execute_proposal(&key);
     }
     Ok(Json(v))

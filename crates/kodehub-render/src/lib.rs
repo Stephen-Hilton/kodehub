@@ -161,6 +161,12 @@ pub fn render(req: &RenderRequest) -> Result<RenderedProject, RenderError> {
     let mut files = match req.language {
         Language::Rust => rust::render(&p, req)?,
         Language::Python => python::render(&p, req)?,
+        other => {
+            return Err(RenderError::Invalid(format!(
+                "{} is kept as whole files and is not rendered",
+                other.as_str()
+            )))
+        }
     };
     let members: Vec<ManifestMember> = p
         .order

@@ -297,7 +297,11 @@ export const UNITS = [
   { value: "days", hours: 24 },
 ] as const;
 
-export interface CadenceRow { level: CadenceLevel; every: string; unit: string; onLanding?: boolean }
+/** `off`: the level has no timer (stored as "off"); only for component, container and context. */
+export interface CadenceRow { level: CadenceLevel; every: string; unit: string; onLanding?: boolean; off?: boolean }
+/** Levels that can be turned off: the ones between code and the project (the daily
+ *  full-project run is always kept, and code runs when it lands or on its own interval). */
+export const canBeOff = (level: CadenceLevel) => level === "component" || level === "container" || level === "context";
 
 /** The stored `test_cadence` object → editable rows. */
 export function cadenceRows(v: Record<string, unknown> | null | undefined): CadenceRow[] {
@@ -306,6 +310,7 @@ export function cadenceRows(v: Record<string, unknown> | null | undefined): Cade
     const raw = level === "code" ? v?.code : v?.[`${level}_hours`];
     if (raw === undefined || raw === null) continue;
     if (raw === "on_landing") { rows.push({ level, every: "", unit: "hours", onLanding: true }); continue; }
+    if (raw === "off") { rows.push({ level, every: "", unit: "hours", off: true }); continue; }
     const h = Number(raw);
     const unit = h >= 24 && h % 24 === 0 ? "days" : h < 1 ? "minutes" : "hours";
     const n = h / (UNITS.find((u) => u.value === unit)!.hours);
@@ -319,6 +324,7 @@ export function cadenceValue(rows: CadenceRow[]): { value?: Record<string, unkno
   const out: Record<string, unknown> = {};
   for (const r of rows) {
     if (r.level === "code" && r.onLanding) { out.code = "on_landing"; continue; }
+    if (r.off && canBeOff(r.level)) { out[`${r.level}_hours`] = "off"; continue; }
     const n = Number(r.every);
     if (!r.every.trim() || !Number.isFinite(n) || n <= 0) return { error: `${r.level}: enter an interval above 0` };
     const hours = n * (UNITS.find((u) => u.value === r.unit)?.hours ?? 1);
@@ -424,4 +430,19 @@ export function withHubRole(hubRuns: HubRunsValue, agentType: string, hub: boole
   const now: string[] = Array.isArray(base.agent_roles) ? base.agent_roles : [...HUB_AGENT_ROLES];
   const next = HUB_AGENT_ROLES.filter((r) => (r === role ? hub : now.includes(r)));
   return { ...base, agent_roles: next.length === HUB_AGENT_ROLES.length ? null : next };
+}
+
+/** Above this many schedules the Configuration graph draws one node per level, not one per
+ *  schedule. */
+export const MANY_SCHEDULES = 12;
+interface ScheduleLike { action?: string | null; level?: string | null }
+/** The level a schedule is of: its action when it is not a test run (`backup`), else its level. */
+export const scheduleLevel = (x: ScheduleLike): string => (x.action && x.action !== "test_run" ? String(x.action) : String(x.level ?? "node"));
+/** Schedules by level, in the order project, context, container, component, then the rest. */
+export function scheduleGroups<T extends ScheduleLike>(schedules: T[]): [string, T[]][] {
+  const by = new Map<string, T[]>();
+  for (const x of schedules) by.set(scheduleLevel(x), [...(by.get(scheduleLevel(x)) ?? []), x]);
+  const order = ["project", "context", "container", "component"];
+  const rank = (l: string) => (order.indexOf(l) + 1) || 99;
+  return [...by.entries()].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]));
 }

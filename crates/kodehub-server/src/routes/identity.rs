@@ -203,6 +203,28 @@ pub async fn users(
     Ok(Json(json!(rows)))
 }
 
+#[derive(Deserialize)]
+pub struct SetAdmin {
+    pub admin: bool,
+}
+
+/// Make a person a system admin, or take that away (a system admin only). The first account
+/// of a hub is its admin; this is how a second person becomes one, for example the owner of
+/// a hub whose first account was someone else's.
+pub async fn set_admin(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(user): Path<String>,
+    Json(b): Json<SetAdmin>,
+) -> ApiResult<Value> {
+    if !(p.is_human() && p.is_admin) {
+        return Err(forbid(
+            "only a system admin, signed in as a person, changes who is an admin",
+        ));
+    }
+    Ok(Json(s.store.set_admin(&user, b.admin).await?))
+}
+
 // ---------------------------------------------------------------------- projects
 
 pub async fn list_projects(

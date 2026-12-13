@@ -28,20 +28,64 @@ pub fn short_name(display_name: &str) -> &str {
     s.rsplit('.').next().unwrap_or(s)
 }
 
-/// File extension of a language.
+/// The name a new node gets from the file it is written in. A checkout names a file by its
+/// node, `::` written `__` (`pkg::module::item` is `pkg__module__item.rs`), so a new file
+/// named the same way carries its node's whole name: when the file's name ends in
+/// `__<item>`, what is in front is the item's path. Otherwise the node is named by the item
+/// alone.
+pub fn name_from_file(path: &str, item: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map(|x| x.0).unwrap_or(file);
+    // a file that differs from another only in case carries its place (`~2`)
+    let stem = match stem.rsplit_once('~') {
+        Some((s, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => s,
+        _ => stem,
+    };
+    match stem.strip_suffix(item).and_then(|p| p.strip_suffix("__")) {
+        Some(prefix) if !prefix.is_empty() && !item.is_empty() => {
+            format!("{}::{item}", prefix.replace("__", "::"))
+        }
+        _ => item.to_string(),
+    }
+}
+
+/// File extension of a decomposed language. A file kept whole (an opaque module) keeps its
+/// own name, extension included, so this is empty for every other language.
 pub fn extension(language: Language) -> &'static str {
     match language {
         Language::Rust => "rs",
         Language::Python => "py",
+        _ => "",
     }
 }
 
-/// The language a file extension names.
+/// The language a file's name says it is written in.
 pub fn language_of(path: &str) -> Option<Language> {
-    match path.rsplit('.').next() {
-        Some("rs") => Some(Language::Rust),
-        Some("py") => Some(Language::Python),
-        _ => None,
+    Language::of_file(path)
+}
+
+/// The file name of a node in a checkout: a decomposed item is `<name>.<ext>` with `::`
+/// written `__`; a file kept whole keeps its own name, with its folders written `__`
+/// (`app/src/App.tsx` is `app__src__App.tsx`), so the extension still names its language.
+pub fn file_name(kind: Kind, language: Language, display_name: &str) -> String {
+    let whole = kind == Kind::Module;
+    let file: String = display_name
+        .replace("::", "__")
+        .replace('/', "__")
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' || c == '-' || (whole && c == '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    // a file kept whole keeps its own extension: the extension names its language
+    if whole {
+        file
+    } else {
+        format!("{file}.{}", extension(language))
     }
 }
 
@@ -102,6 +146,10 @@ pub fn render(
         })
         .collect();
     let sig = signature.trim();
+    if kind == Kind::Module || !language.is_decomposed() {
+        // a file kept whole: the body is the file
+        return format!("{}\n", body.trim_end_matches('\n'));
+    }
     match language {
         Language::Rust => {
             let (attr, kw, sig) = match kind {
@@ -109,7 +157,7 @@ pub fn render(
                 Kind::Function => ("", "fn", sig.to_string()),
                 Kind::Class => ("", "struct", sig.to_string()),
                 Kind::Enum => ("", "enum", sig.to_string()),
-                Kind::Trait => ("", "trait", sig.to_string()),
+                Kind::Trait | Kind::Module => ("", "trait", sig.to_string()),
             };
             let head = format!("{attr}{kw} {name}{sig} {{");
             format!("{head}\n{}\n}}\n", indent(body, 4))
@@ -123,6 +171,17 @@ pub fn render(
             let body = if body.trim().is_empty() { "pass" } else { body };
             format!("{kw} {name}{sig}:\n{}\n", indent(body, 4))
         }
+        _ => unreachable!("files kept whole are returned above"),
+    }
+}
+
+/// A file kept whole, read back: the body is the text as it is hashed.
+pub fn parse_whole(text: &str) -> NodeFile {
+    NodeFile {
+        name: String::new(),
+        kind: Kind::Module,
+        signature: String::new(),
+        body: crate::canonical::normalize_text(text),
     }
 }
 
@@ -160,6 +219,8 @@ pub fn parse(language: Language, text: &str) -> Option<NodeFile> {
     let comment = match language {
         Language::Rust => "//",
         Language::Python => "#",
+        // a language that is not decomposed: the file is one node (its name is the file's)
+        _ => return Some(parse_whole(text)),
     };
     // leading comments, attributes and decorators are not part of the stored signature
     let mut is_test = false;
@@ -255,6 +316,7 @@ pub fn parse(language: Language, text: &str) -> Option<NodeFile> {
                 },
             })
         }
+        _ => unreachable!("files kept whole are returned above"),
     }
 }
 
@@ -423,5 +485,34 @@ mod tests {
         assert_eq!(similarity(a, a), 1.0);
         assert!(similarity(a, b) >= 0.8, "{}", similarity(a, b));
         assert!(similarity(a, "class X:\n    pass\n") < 0.2);
+    }
+
+    #[test]
+    fn a_whole_file_keeps_its_own_name() {
+        assert_eq!(
+            file_name(Kind::Module, Language::Typescript, "app/src/App.tsx"),
+            "app__src__App.tsx"
+        );
+        assert_eq!(file_name(Kind::Function, Language::Rust, "a::b"), "a__b.rs");
+    }
+
+    #[test]
+    fn a_new_file_named_like_its_neighbours_carries_the_whole_name() {
+        // the file a checkout would write for the node gives the node's name back
+        for name in [
+            "kodehub_core::nodefile::tests::keeps_its_name",
+            "a::b",
+            "alone",
+        ] {
+            let file = file_name(Kind::Test, Language::Rust, name);
+            let item = short_name(name);
+            assert_eq!(name_from_file(&format!("tests/x/y/{file}"), item), name);
+        }
+        assert_eq!(name_from_file("src/c/pkg__m__f~2.rs", "f"), "pkg::m::f");
+        // a file named by the item alone, or by something else, names the item
+        assert_eq!(name_from_file("src/c/f.rs", "f"), "f");
+        assert_eq!(name_from_file("src/c/helpers.rs", "f"), "f");
+        assert_eq!(name_from_file("src/c/prefix_f.rs", "f"), "f");
+        assert_eq!(name_from_file("src/c/__f.rs", "f"), "f");
     }
 }

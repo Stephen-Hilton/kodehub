@@ -126,3 +126,11 @@ impl Runner {
         self.home.join("render")
     }
 }
+
+/// The error for a language that is kept as whole files: nothing of it is built or run.
+pub(crate) fn not_built(language: kodehub_core::model::Language) -> RunnerError {
+    RunnerError::Invalid(format!(
+        "{} is kept as whole files: Kodehub does not build or run it",
+        language.as_str()
+    ))
+}

@@ -411,6 +411,21 @@ impl Store {
     /// closure, plus how many of the tests are built.
     pub async fn test_counts(&self) -> Result<BTreeMap<String, Value>> {
         let v = self.view(None).await?;
+        Ok(Self::test_counts_of(&v))
+    }
+
+    /// [`Store::test_counts`] of a view the caller already loaded.
+    pub fn test_counts_of(v: &crate::queries::View) -> BTreeMap<String, Value> {
+        let incoming = v.g.incoming();
+        let mut tested: std::collections::HashMap<&str, Vec<&str>> = Default::default();
+        for e in &v.g.edges {
+            if e.kind == kodehub_core::model::CodeEdgeKind::TestedWith {
+                tested
+                    .entry(e.from.as_str())
+                    .or_default()
+                    .push(e.to.as_str());
+            }
+        }
         let tally = |set: &BTreeSet<String>| {
             let (mut p, mut f, mut b) = (0u64, 0u64, 0u64);
             let mut last: Option<String> = None;
@@ -439,7 +454,20 @@ impl Store {
             let set: BTreeSet<String> = if s.kind == Kind::Test {
                 [s.id.clone()].into()
             } else {
-                v.g.tests_reaching(&s.id).into_iter().collect()
+                // what `CodeGraph::tests_reaching` gives, over edges indexed once
+                let mut set: BTreeSet<String> =
+                    v.g.dependents_in(&incoming, &s.id)
+                        .into_iter()
+                        .filter(|d| v.g.symbols.get(d).is_some_and(|x| x.kind == Kind::Test))
+                        .collect();
+                set.extend(
+                    tested
+                        .get(s.id.as_str())
+                        .into_iter()
+                        .flatten()
+                        .map(|t| t.to_string()),
+                );
+                set
             };
             let id = crate::queries::node_id(&v.g, &s.id);
             out.insert(
@@ -472,7 +500,7 @@ impl Store {
                 json!({"own": tally(&own), "total": tally(&total)}),
             );
         }
-        Ok(out)
+        out
     }
 
     /// The tests covering a node (a code node: the tests reaching it; a C4 node: every test
@@ -904,6 +932,15 @@ impl Store {
     pub async fn node_lifecycle(&self) -> Result<BTreeMap<String, Value>> {
         let v = self.view(None).await?;
         let health = crate::queries::health_of(&v);
+        self.node_lifecycle_of(&v, &health).await
+    }
+
+    /// [`Store::node_lifecycle`] of a view and its health the caller already has.
+    pub async fn node_lifecycle_of(
+        &self,
+        v: &crate::queries::View,
+        health: &BTreeMap<String, Value>,
+    ) -> Result<BTreeMap<String, Value>> {
         let leaves = self
             .aql(
                 "FOR s IN UNION((FOR x IN @@code RETURN x), (FOR x IN @@tests RETURN x))

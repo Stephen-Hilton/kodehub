@@ -1469,3 +1469,56 @@ async fn a_database_from_the_previous_build_is_migrated() {
     assert_eq!(again.get_node(&n1).await.unwrap()["label"], "0.1.0");
     again.drop_db().await.unwrap();
 }
+
+/// Found in the UAT (D-167). A project that is deleted and made again takes the same id, so
+/// its release has the same id too and soon the same tree revision. A process that had read
+/// the first project's tree (the scheduler, next to the orchestrator) must not go on reading
+/// the second project from its cache: the versions it names are gone.
+#[tokio::test]
+async fn a_project_made_again_under_the_same_id_is_not_read_from_the_tree_cached_for_the_first() {
+    let s = temp_store("b1twin").await.unwrap();
+    let body_of = |g: &kodehub_core::graph::CodeGraph| {
+        let sym = g
+            .symbols
+            .values()
+            .find(|x| x.display_name == "check_password")
+            .expect("check_password");
+        g.versions[&sym.version].body.clone()
+    };
+    let first = s.create_project("Twin", "").await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let a = s.for_project(&first);
+    import_dir(&a, &seed_dir()).await.unwrap();
+    edit(&a, "check_password", None, "first").await;
+    let release = a.current_release().await.unwrap();
+    let rev = a.get_node(&release).await.unwrap()["tree_rev"].clone();
+    // another process: the same database, its own cache
+    let mut other = s.for_project(&first);
+    other.trees = Default::default();
+    assert!(body_of(&other.load_code_graph().await.unwrap()).contains("first"));
+
+    s.delete_project(&first).await.unwrap();
+    let second = s.create_project("Twin", "").await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(second, first, "the id is taken again");
+    let b = s.for_project(&second);
+    import_dir(&b, &seed_dir()).await.unwrap();
+    edit(&b, "check_password", None, "second").await;
+    assert_eq!(b.current_release().await.unwrap(), release);
+    assert_eq!(
+        b.get_node(&release).await.unwrap()["tree_rev"],
+        rev,
+        "the same release id at the same revision: only its birth tells the two apart"
+    );
+    // the other process reads the project that is there now
+    let g = other
+        .load_code_graph()
+        .await
+        .expect("the new project's tree, not the old one's");
+    assert!(body_of(&g).contains("second"), "{}", body_of(&g));
+    s.drop_db().await.unwrap();
+}

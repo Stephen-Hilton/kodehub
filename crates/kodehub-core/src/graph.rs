@@ -93,6 +93,26 @@ impl CodeGraph {
         roots: &[String],
         include_tests: bool,
     ) -> Result<BTreeMap<String, String>, GraphError> {
+        self.closure_in(&self.outgoing(), roots, include_tests)
+    }
+
+    /// The edges leaving each symbol. Built once for a walk, so a walk costs the edges it
+    /// follows and not the whole edge list at every step.
+    pub fn outgoing(&self) -> std::collections::HashMap<&str, Vec<&CodeEdge>> {
+        let mut out: std::collections::HashMap<&str, Vec<&CodeEdge>> =
+            std::collections::HashMap::with_capacity(self.symbols.len());
+        for e in &self.edges {
+            out.entry(e.from.as_str()).or_default().push(e);
+        }
+        out
+    }
+
+    fn closure_in(
+        &self,
+        outgoing: &std::collections::HashMap<&str, Vec<&CodeEdge>>,
+        roots: &[String],
+        include_tests: bool,
+    ) -> Result<BTreeMap<String, String>, GraphError> {
         let mut resolved: BTreeMap<String, String> = BTreeMap::new();
         let mut queue: VecDeque<(String, Option<String>)> = VecDeque::new();
         for r in roots {
@@ -113,7 +133,7 @@ impl CodeGraph {
                 continue;
             }
             resolved.insert(id.clone(), version);
-            for e in self.out_edges(&id) {
+            for e in outgoing.get(id.as_str()).into_iter().flatten() {
                 let follow = e.kind.is_build_dependency()
                     || (include_tests && e.kind == CodeEdgeKind::TestedWith);
                 if follow {
@@ -168,9 +188,16 @@ impl CodeGraph {
 
     /// Closure hash of every symbol, for storing on symbol documents.
     pub fn all_closure_hashes(&self) -> Result<BTreeMap<String, String>, GraphError> {
+        let outgoing = self.outgoing();
         self.symbols
             .keys()
-            .map(|id| Ok((id.clone(), self.closure_hash(id)?)))
+            .map(|id| {
+                let members = self.closure_in(&outgoing, std::slice::from_ref(id), false)?;
+                Ok((
+                    id.clone(),
+                    self.hash_members(&format!("root:{id}"), &members),
+                ))
+            })
             .collect()
     }
 
@@ -185,6 +212,7 @@ impl CodeGraph {
                 Kind::Class => 1,
                 Kind::Function => 2,
                 Kind::Test => 3,
+                Kind::Module => 4,
             };
             (k, s.display_name.clone(), id.clone())
         };
@@ -226,12 +254,34 @@ impl CodeGraph {
 
     /// Symbols whose closure includes `id` (inverse closure), excluding `id` itself.
     pub fn dependents(&self, id: &str) -> BTreeSet<String> {
-        let mut seen = BTreeSet::new();
+        self.dependents_in(&self.incoming(), id)
+    }
+
+    /// The build-dependency edges arriving at each symbol (see [`CodeGraph::dependents_in`]).
+    pub fn incoming(&self) -> std::collections::HashMap<&str, Vec<&str>> {
+        let mut inc: std::collections::HashMap<&str, Vec<&str>> =
+            std::collections::HashMap::with_capacity(self.symbols.len());
+        for e in &self.edges {
+            if e.kind.is_build_dependency() {
+                inc.entry(e.to.as_str()).or_default().push(e.from.as_str());
+            }
+        }
+        inc
+    }
+
+    /// [`CodeGraph::dependents`] with the incoming edges built once by the caller, for
+    /// asking about many symbols of one graph.
+    pub fn dependents_in(
+        &self,
+        incoming: &std::collections::HashMap<&str, Vec<&str>>,
+        id: &str,
+    ) -> BTreeSet<String> {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut queue = VecDeque::from([id.to_string()]);
         while let Some(cur) = queue.pop_front() {
-            for e in self.in_edges(&cur) {
-                if e.kind.is_build_dependency() && seen.insert(e.from.clone()) {
-                    queue.push_back(e.from.clone());
+            for from in incoming.get(cur.as_str()).into_iter().flatten() {
+                if seen.insert(from.to_string()) {
+                    queue.push_back(from.to_string());
                 }
             }
         }

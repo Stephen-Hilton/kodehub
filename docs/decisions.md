@@ -4,6 +4,352 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-167 A release's cached tree is told from the tree of an earlier project of the same id
+- **Context:** Found in the S12 fix round, on the live hub. The KodeHub project was deleted
+  and created again; the hub gave it the same id (`kodehub_2`), so its release has the same
+  id too, and after one accepted change the same tree revision as the release of the
+  project before it. Each process caches a release's tree by release id and revision. The
+  scheduler had read the earlier project's tree, kept using it, and failed every ten
+  minutes with "schedules for kodehub_2: invalid: bad code node: invalid type: null": the
+  versions its cached tree named were deleted. The project got no schedules. The
+  orchestrator was not affected (a process that writes a tree replaces its cache entry).
+- **Decision:** A cached tree also carries when its release was created, and is used only
+  for a release created at that moment. Project ids are still taken again after a delete
+  (not changed: an id is the name a person sees in links and settings).
+- **Consequence:** Tested in `kodehub-store/tests/b1_releases.rs`
+  (`a_project_made_again_under_the_same_id_is_not_read_from_the_tree_cached_for_the_first`:
+  two stores with their own caches on one database; without the fix it fails with the
+  error above). One more small read per tree load.
+
+## D-166 The hub still cannot build the KodeHub workspace; its tests are run by the project's worker (for the owner)
+- **Context:** S12 fix round. The verifier asked for one code change accepted into the release
+  of the KodeHub project, by either of two routes: build the workspace render (D-153), or let
+  formal results reported by the project's own worker satisfy the acceptance gate.
+- **Decision:** The second route (D-162). The workspace render stays deferred: rendering a
+  multi-crate Cargo workspace with its features, build scripts, the TypeScript application
+  and the files kept whole is a piece of work of its own, not a UAT fix, and nothing in the
+  build spec's steps S1 to S12 asks for it. `hub_runs.testing` and `hub_runs.build_release`
+  stay false for the KodeHub project.
+- **Consequence:** What the hub does not do for KodeHub: run its tests, build its images,
+  deploy it. What it does: hold the graph, queue and lock the work, hand each change to the
+  project's own review agent, hold the change at `testing` until the project's worker has
+  reported a formal pass of every affected test with the change applied, and accept it into
+  the release all or nothing. The worker here is `scripts/uat/report-tests.py --work-item`,
+  which reports what `cargo test` printed in the repository; the hub trusts a worker
+  identity for that (O-7) and cannot check that the run really had the change applied.
+  Proposed fix for later: the workspace render, after which `hub_runs.testing` can be on.
+
+## D-165 A new work item lists the requirements up to its context, and a new file carries its whole name
+- **Context:** Found in the UAT. (1) A new work item on a code node listed about 180
+  acceptance tests: every requirement up the whole chain, including the 170 or so attached
+  to the project node (hard rules and decisions). (2) `kodehub new-file
+  kodehub_core__nodefile__tests__x.rs` registered the test under the name the item has in
+  the file (`x`), while the import names the same test `kodehub_core::nodefile::tests::x`;
+  the worker's report by full name then found no such test.
+- **Decision:** (1) The default acceptance list of a work item is the target's own tests and
+  the requirements that apply to the target or to what it is inside, up to its context
+  (as before, `s6_workflow.rs`), without the ones that apply to the whole project. Those
+  still apply to the change (the acceptance gate is not changed, and the node's inherited
+  requirements show them); they are just not copied into every item. Only a target with
+  nothing nearer takes the project's. A caller that names its own list is not affected.
+  (2) A new file named like its neighbours,
+  `<package>__<module>__<item>.<ext>`, gives the node the whole name
+  (`nodefile::name_from_file`); a file named only after its item keeps the short name, as
+  before. The CLI's intro says so.
+- **Consequence:** Tested in `s12_handoff.rs` (`a_new_item_names_the_requirements_up_to_its_context_and_a_new_file_its_whole_name`)
+  and `nodefile.rs`. A work item made before this keeps the list it was made with.
+
+## D-164 Locks: released when the change is handed in; an agent that just stops keeps them for three heartbeats (for the owner)
+- **Context:** Found in the UAT: the lock on `components/kodehub_2.core-nodefile` was still
+  there after the agent had submitted and its process had ended. (The verifier could not see
+  it: the list is `GET /api/workflow/locks`, not `/api/locks`.)
+- **Decision:** `submit` that hands the work item in (state `in_review`) removes the locks
+  that session took for that work item: the change is with the reviewer and the tests now,
+  and the nodes are free for the next item. Not changed: an agent process that ends without
+  handing in keeps its session, its claim and its locks until three heartbeats are missed
+  (H-10, the lease). That is the spec's rule and `s6_cli.rs` tests it ("not ended by the
+  exit itself"): an agent whose process is restarted within the lease goes on where it was.
+- **Consequence:** Tested in `s12_handoff.rs` (the lock list is empty after the hand-in). A lock
+  taken without naming a work item is not released by a hand-in; it ends with the session.
+  If a change comes back for rework, the agent that takes it locks again (the intro says so).
+
+## D-163 Test cadence: a level can be off, a waiting run is not queued again, and a full report from outside finishes it
+- **Context:** Found in the UAT (D-160 left it open). With `hub_runs.testing` false the hub
+  still planned 63 schedules for KodeHub. The daily project run cannot be paused (v0.1 spec
+  §11.3: always kept), so every day one more `test_run` joined the queue and nothing took
+  it. `scripts/uat/pause-schedules.py` paused the others one by one.
+- **Decision:** (1) In `test_cadence`, `component_hours`, `container_hours` and
+  `context_hours` accept `"off"` next to a number of hours: the level then has no timer and
+  its schedules are disabled with the reason "this level is off in the test cadence".
+  `project_hours` cannot be off, and 0 stays an error (removing a key still means "the
+  default", as documented). The Configuration screen has an "off" box on those three rows.
+  (2) A schedule whose last run is still queued does not queue another: it moves its next
+  due time on, counts the skip (`skipped`) and shows since when it waits (`waiting_since`).
+  (3) When a project's worker reports results from outside for every test of the release
+  (`POST /api/test-results`), the scheduled project run that waited since before that
+  report is finished with those results: where the hub does not run the tests, that report
+  is the daily run.
+  (4) A change accepted on the worker's results queues no run "on landing" where the hub
+  does not test the project: the gate has just taken formal results for exactly those
+  versions and closure hashes. (Where the hub tests, a landed version is tested at once, as
+  before; `s10_system.rs`.)
+- **Consequence:** The KodeHub project sets the three levels off (`create-kodehub.sh`), so it
+  has one test schedule, the daily project run, and at most one run waiting.
+  `pause-schedules.py` is removed. Not done: the hub does not turn the levels off by itself
+  when `hub_runs.testing` is false, because a project's own worker may well take component
+  runs (`kodehub-worker` claims `test_run` items); the owner chooses. Tested in
+  `s6_queue.rs`, `s12_handoff.rs`, `settings.rs`, `settingsMeta.test.ts`. Two schedule
+  properties added to the ontology.
+
+## D-162 A submitted change goes to the project's own review agent and worker when the hub runs neither (supersedes D-159's "not changed")
+- **Context:** S12 fix round; D-159 recorded the defect. `hub_runs.agent_roles` was honoured
+  only where the hub claims queued work. After `kodehub submit` the engine started its own
+  review agent whatever the setting said, recorded "review: failed" when that agent could
+  not start, and no change handed in through the CLI could be accepted in a project whose
+  tests the hub does not run.
+- **Decision:** The engine asks `hub_runs` at each step of a proposal.
+  (1) Review. If the hub does not run the `review` role, it queues a work item of agent type
+  `review` (kind `review_change`, once per state of the proposal) and waits. An agent of the
+  project claims it through the CLI like any work, reads the proposal, and answers with
+  `POST /api/work-items/{key}/proposal/reviews` (MCP `submit_review`). The hub takes that
+  answer as the blind review when the caller's session holds the review item, is not the
+  session that handed the change in (it is refused the claim, and `next` does not offer it),
+  and the proposal has not changed since the item was queued. The review is recorded with
+  source `project_reviewer`. Blindness here means another session with its own context: the
+  hub cannot see into a customer's agent, so it cannot prove more.
+  (2) Rework. If the review asks for changes and the hub does not run the `coding` role, the
+  coding work item goes back to `queued` with the findings in `task.rework`; the agent that
+  takes it gets the change as handed in on `checkout`, and hands in again.
+  (3) Tests. If `hub_runs.testing` is false, the hub runs nothing and waits at `testing`
+  until every test the change affects has a formal result for the proposed versions,
+  reported by a worker of the project (`POST /api/test-results` with `work_item`). A fail
+  goes back as rework; while results are missing the proposal says which
+  (`waiting_for: "test_results"`, `missing_tests`). The acceptance gate itself is unchanged
+  (hard rule 6): every affected formal test passes, the blind review passed, no orphan code.
+  (4) With `blind_review` off the `reviewing` state is passed through without any agent.
+  (5) An agent that could not be started is logged "not run", never "failed".
+  (6) With `hub_runs.build_release` false the hub does not warm a build after acceptance.
+- **Consequence:** Tested in `crates/kodehub-server/tests/s12_handoff.rs` with a recorded
+  flow and no model credential. A project that leaves the review role to its own agents and
+  has none waits at `reviewing` with a queued review item, visibly, and never with a failed
+  review. A person may still answer a review from the UI; that is advisory, as before, and
+  does not pass the gate. Where the hub runs the roles (the default) nothing changes.
+  Not done: `kodehub-worker` (the worker a customer runs in a cluster) is not asked to test
+  a change that is still a proposal; it tests the release (`test_run` items). The tests of
+  a change reach the hub through `POST /api/test-results` with `work_item`, from whatever
+  ran them. Other roles the hub does not run for a project (`test_author`,
+  `documentation`) wait in the queue for the project's own agents, as they did.
+
+## D-161 The S3 check removes its buckets; what it had left behind filled the cluster's disk
+- **Context:** Found in the UAT, when `make check` failed at the cluster smoke test ("the
+  object store switch failed"). `s5_seaweedfs.rs` makes two buckets a run
+  (`kodehub-test-<time>` and `…-own`) and never removed them. SeaweedFS gives a bucket seven
+  volumes of 1 GB and allocates each in full, so every `make up` and every `make check` took
+  14 GB of the Docker disk for good. After 48 runs 93 test buckets held 648 GB, the disk
+  (911 GB, shared by everything in Docker) was 100% full, SeaweedFS had marked its volumes
+  read-only and refused every write.
+- **Decision:** `scripts/k8s.sh seaweed-check` removes every bucket named
+  `kodehub-test-<digits>` or `kodehub-test-<digits>-own` before the test (what an interrupted
+  run left) and after it, through SeaweedFS's own shell in its pod
+  (`s3.bucket.delete`); `scripts/k8s.sh sweep-test-buckets` does only that. No other bucket
+  is touched. In the UAT the 93 buckets were removed this way (216 GB used afterwards) and
+  the SeaweedFS deployment was restarted once (`kubectl rollout restart`), because it kept
+  its volumes read-only after the space came back.
+- **Consequence:** The check leaves the store as it found it (shown by the run: "2 test
+  bucket(s) removed", 28 volumes before and after). Left as they are: the bucket
+  `verif-s7-1797000832` of an earlier verifier run (7 GB), and the 1 GB allocation per
+  volume itself, which makes the three buckets of the product (`kodehub-objects`,
+  `kodehub-cold` and the default collection) cost 21 GB of disk for a few megabytes of
+  objects. A smaller volume size is a setting of the SeaweedFS deployment
+  (`-master.volumeSizeLimitMB`); it is not changed here, since it only concerns a laptop.
+  A hub that ran out of object-store space said only "the object store switch failed"; the
+  orchestration agent does not watch the store's free space (later work).
+
+## D-160 Schedules: a person's pause is kept, and many schedules are drawn as one node per level
+- **Context:** Found in the UAT. The KodeHub project has 155 components; the default cadence
+  gave 61 of them a test schedule. (1) Pausing a schedule lasted until the cadence was
+  planned again: `upsert_action_schedule` wrote `enabled: true` over it. (2) The
+  Configuration graph drew one node per schedule in one row, which made every node on it
+  too small to read.
+- **Decision:** (1) A pause by a person sets `disabled_reason: "paused"`; planning the cadence
+  again changes the interval and keeps the pause, and the "not ready for test" sweep leaves
+  it alone. Resuming clears it. (2) Above 12 schedules the Configuration graph draws one
+  node per level ("component runs · 61 schedules · 0 active"), which opens the list of its
+  schedules, each with its own Pause and Test now. At 12 or fewer nothing changes.
+- **Consequence:** Tested in `s6_queue.rs`, `settingsMeta.test.ts` and
+  `app/e2e/import_large.spec.ts`. Not changed: a project whose `hub_runs.testing` is false
+  still gets schedules, and their runs wait in the queue for the project's own worker; where
+  there is none they wait for ever. Queued as later work in KodeHub.
+
+## D-159 A submitted change is reviewed by the hub's own agent, whatever `hub_runs` says (for the owner)
+- **Context:** Found in the UAT (plan S12). `hub_runs.agent_roles` says which agent roles this
+  installation runs for a project; the KodeHub project sets it to none, because its agents
+  are started on the owner's machine through the CLI. The setting is applied where the hub
+  claims queued work. It is not applied after `kodehub submit`: the proposal goes to
+  `reviewing` and the hub's engine starts its own review agent at once (and, when the review
+  asks for changes, its own coding agent, which rewrites what the customer's agent handed
+  in). In the cluster that agent needs the project owner's model credential; without one the
+  proposal stops with "blocked: no Claude subscription token is configured for this
+  project's owner".
+- **Decision:** Not changed in this pass: sending a review to the customer's own review agent
+  (a queued `review` work item, claimed through the CLI, answered with
+  `POST /api/work-items/{key}/proposal/reviews`) changes the engine's state machine and the
+  rework loop, and is more than a UAT fix. Recorded as a defect, with the fix proposed here
+  and queued in the KodeHub project as later work.
+- **Consequence:** With blind review on (the default), a change handed in through the CLI
+  waits in `reviewing` until the owner stores a model credential in Configuration →
+  Credentials (the hub's review agent then runs in a container), or turns `blind_review` off
+  for the project. `docs/12-uat-kodehub-in-kodehub.md` says so under "What does not work yet".
+
+## D-158 The KodeHub project: who owns it, what the hub runs for it, where later work goes
+- **Context:** The UAT creates a project named KodeHub that holds this repository. The owner's
+  account (`stephen`) exists in the hub and its password is not known to the build; one
+  release stream has one open release and no future release nodes (D-142); the task asks for
+  later work "attached to future releases".
+- **Decision:** (1) A new account `uat` creates and owns the project; its generated password is
+  in `.kode/uat/credentials` (mode 600, never in Git) and the project is shared with
+  `stephen` as admin. The system admin an earlier smoke test left behind made `stephen` and
+  `uat` system admins through the new API of D-157. (2) `hub_runs` for the project is
+  `{testing: false, build_release: false, agent_roles: []}`, set before anything is queued:
+  the hub's own agents take no work of this project (agents are started with
+  `kodehub agent start`), and the hub does not build or test it, because it cannot (D-153).
+  Its tests are run with cargo in the repository and reported as formal results from
+  outside (O-7, `POST /api/test-results`, by the worker identity `uat-ci`;
+  `scripts/uat/report-tests.py`). The hub's own component test schedules are paused; the
+  daily project run cannot be (spec §11.3) and queues one run a day for a worker the
+  project does not have. (3) Later work (O-10, H-27, and the open rows of
+  `docs/11-build-spec-audit-and-plan.md`) is a queued work item of low priority (10) with
+  `task.release: "after 0.1"`, verified by the requirement it comes from. A release node for
+  a future release would break D-142.
+- **Consequence:** The owner signs in as `stephen` and sees KodeHub among their projects, or as
+  `uat` with the stored password. Moving ownership to `stephen` is one `PATCH
+  /api/projects/{id}` by an admin when the owner wants it.
+
+## D-157 A system admin makes another person a system admin
+- **Context:** The first account of a hub is its system admin, and nothing could make a second
+  one. In the hub in use the first account was one a smoke test had left behind, so the
+  owner's own account could not take a hub backup, choose the object store or see the
+  Configuration graph's hub nodes.
+- **Decision:** `PUT /api/users/{user}/admin {"admin": true|false}`, for a system admin signed
+  in as a person (not a token of an agent). Only people can be admins, and the last admin
+  cannot be removed (409).
+- **Consequence:** Tested in `s2_http_auth.rs`
+  (`a_system_admin_makes_another_person_an_admin`). There is no screen for it yet: it is an
+  API call.
+
+## D-156 A wrapped agent finds the CLI that wraps it
+- **Context:** The intro tells an agent to run `kodehub checkout` and `kodehub submit`. The
+  wrapper (`kodehub agent start`) started the agent with the caller's PATH; where the CLI
+  was not installed on the PATH (a build tree, a download) the agent could not run it, and
+  the tests set `KODEHUB_BIN` themselves, which hid this.
+- **Decision:** The wrapper puts the directory of its own executable first on the agent's PATH
+  and sets `KODEHUB_BIN` to the executable.
+- **Consequence:** Tested in `s6_cli.rs` (the wrapped command runs with a bare PATH and no
+  `KODEHUB_BIN`, and finds both).
+
+## D-155 File names in a checkout: whole files, and names that differ only in case
+- **Context:** A checkout writes one node per file, `<name>.<ext>` with `::` written `__`. Two
+  things broke on this repository: a whole file (D-152) has a path for a name, and 21 pairs
+  of nodes in one component differ only in case (`Submit` the request type, `submit` the
+  handler). On macOS and Windows the second file of a pair overwrote the first, and
+  `kodehub submit --partial` then reported 3045 unchanged files of 3066 without a word about
+  the 21 it never saw.
+- **Decision:** A whole file keeps its own name with its folders written `__`
+  (`app/src/App.tsx` is `app__src__App.tsx`), so the extension still names the language.
+  Of nodes with the same parent whose keys differ only in case, every one after the first
+  (in key order) carries its place in the file name: `…__submit~2.rs`. The place comes from
+  the node keys, so it is the same in every checkout and in the Git export.
+- **Consequence:** Tested in `s9_git.rs`. The whole project round-trips on a file system that
+  ignores case (C-8, `docs/12-uat-kodehub-in-kodehub.md`). The CLI still does not check that
+  two files it writes are the same file to the file system; with this rule the hub no
+  longer sends such a pair.
+
+## D-154 A project of thousands of nodes: import in batches, and a Design graph that opens folded
+- **Context:** Importing this repository (about 3,070 units) took more than ten minutes and the
+  Design graph could not draw it: acceptance wrote each node in its own request, `GET
+  /api/map` took 142 s and node health 68 s (each walked every edge once per node), and
+  Cytoscape laid out 3,000 nodes in one row. CLAUDE.md lists performance at large scale as a
+  non-goal; a project the size of the product itself is not large scale.
+- **Decision:** (1) Acceptance of new nodes, their versions, edges and tree placement is
+  written in batches inside the same transaction (`insert_many_ignore`, 500 documents a
+  request, every document still validated against the ontology). (2) The map and health
+  reads index the edges once and load the view once. (3) A map with more than 400 code
+  nodes opens folded at Containers; only what is shown is drawn and laid out; a double-click
+  unfolds a container to its components and a component to its code; the search unfolds
+  the way to what it finds. Smaller maps open exactly as before (D-087's rendering is
+  untouched).
+- **Consequence:** The import takes about 10 s on the deployed hub, the map 1.1 s and health
+  0.8 s. Tested in `mapModel.test.ts` and `app/e2e/import_large.spec.ts`. Above a few tens
+  of thousands of nodes the map would need paging; not built.
+
+## D-153 The hub cannot build code imported from a workspace; a bundle that never built is not a regression
+- **Context:** Found in the UAT. The hub builds a test by rendering the test and everything it
+  reaches into one flat crate (v0.05 design, `kodehub-render`). That works for code written
+  in the graph. Code imported from a real repository is not expressible this way: nodes are
+  named `package::module::Item`, a file's `use` lines, constants, statics, type aliases and
+  macros are not nodes, and other crates (serde, tokio) are not in the bundle. Every formal
+  test of the imported code fails with "build failed". Within ten minutes of the first
+  import the scheduled runs had queued 181 `fix_failure` work items of priority 100.
+- **Decision:** (1) Not fixed in this pass, and said plainly: the hub cannot build or test this
+  repository from its graph. The fix is to keep what a file has beside its items (a file
+  node that holds the `use` lines and the other items in order, with the decomposed items
+  as its members), to render a workspace as its own crates and files, and to build it with
+  its dependencies in the build container. That is a release of its own; it is queued in the
+  KodeHub project as later work. (2) Fixed: a test whose bundle does not build and that has
+  never run formally is recorded as failed and is not a new failure. No rework is queued and
+  no agent is blamed, on the first run or later; nothing worked before, so nothing regressed.
+  A test that passed once and then fails, or fails to build, is a regression as before.
+- **Consequence:** Tested in `s7_containers.rs`
+  (`code_that_never_built_fails_without_queueing_rework`). In the KodeHub project the tests
+  of imported code show as failed (the build's own message is in the test log), and hard
+  rule 6 therefore refuses every change to imported code: its affected formal tests cannot
+  pass. Requirements, use cases, decisions, documents, planning and the release can be
+  worked on in KodeHub now; changes to its code through the gate cannot, until the
+  workspace build exists. A wrapped agent can still report the tests it ran in the
+  repository (`report_test_results`); the report is kept with the work item and does not
+  decide acceptance.
+
+## D-152 What a Git import reads and how it names it
+- **Context:** `kodehub import` was written for one small package. This repository is a Cargo
+  workspace of twelve packages with a TypeScript application, shell scripts, YAML manifests
+  and Dockerfiles; names repeat across packages (`main`, `Config`, `tests::…`), and files in
+  other languages were left in staging and never became nodes.
+- **Decision:** (1) In a workspace of more than one package a Rust item is named
+  `package::module::Item` (package name with `-` written `_`, as Rust does); one package
+  alone keeps its short names. (2) A file in a language the importer does not decompose is
+  one code node of kind `module` (new `Kind::Module`; languages typescript, javascript,
+  shell, yaml, toml, json, css, html, dockerfile, makefile, sql, text added to the ontology),
+  named by its path in the repository; so is a Python file with no top-level function or
+  class. A file over 512 KiB, or in a language not listed, is not imported (H-3). (3) In a Git work tree
+  the files read are the ones Git tracks or would track (`git ls-files --cached --others
+  --exclude-standard`): a new file not yet committed comes in, an ignored one does not.
+  (4) Calls are inferred from the names a body uses, resolved from the nearest module
+  outwards. `x.name(…)` counts only when `name` is a method in the graph and is not a
+  standard-library method name (`map`, `collect`, `is_empty`, … : a stop list), which
+  removed about 1,700 false edges. (5) A test hangs by `tested_with` from the code it calls;
+  a test that calls none hangs from the component its mapping says it `exercises`. (6) An
+  import creates no triggers or agent work beyond its own work item.
+- **Consequence:** 3,066 units of this repository become 2,683 code nodes and 383 tests with
+  no orphan. Inference by name is approximate: a call through a trait object or a macro is
+  not seen, and two methods of one name in one module resolve to the first. `docs/ontology.md`
+  lists the new kind and languages.
+
+## D-151 The person who imports can supply the C4 mapping
+- **Context:** §13.1 has the import agent propose the mapping of imported units to contexts,
+  containers and components. That needs a model credential and an agent run; for a
+  repository whose architecture is already written down (this one: `deploy/README.md`, A1.1,
+  A7) the person importing knows the mapping, and tests must pass with no model at all.
+- **Decision:** `kodehub import <path> --mapping <file>` sends the mapping with the units
+  (`POST /api/git/import` field `mapping`: contexts, containers, and components with the
+  files or unit ids of each, an optional description, and for a component of tests the
+  components it `exercises`). The hub applies it in the same request through the same
+  proposal and acceptance path the import agent's answer takes; the import work item is
+  created and finished, and no agent is asked. Only a person may send a mapping (403 for an
+  agent's token). Units no component names go to a component "unmapped imported code".
+  `--dry-run` prints what would be sent, which is what `scripts/uat/mapping.py` reads.
+- **Consequence:** Tested in `s9_git.rs` (`the_importer_supplies_the_mapping_when_no_agent_can`).
+  Without `--mapping` the import agent is asked, as before.
+
 ## D-150 C-2 against C-29: the CLI's MCP endpoint serves the one catalogue (for the owner)
 - **Context:** C-2 asks for a small tool surface on the CLI's MCP endpoint (intro, next work,
   claim and heartbeat, intent, lock, check out, submit, report results). The endpoint serves
@@ -544,7 +890,7 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 - **Decision:**
   1. The test now compares every property's type and, for an enumeration, its values, and
      every node kind A10.2 names at an end of an edge. Each difference must be in the list
-     `TYPE_DIFFERENCES` in `kodehub-core/src/ontology.rs` (23 entries, each with its reason);
+     `TYPE_DIFFERENCES` in `kodehub-core/src/ontology.rs` (24 entries since D-152 added the code kind `module`, each with its reason);
      a difference that is not listed, and a listed one that no longer exists, both fail.
      There are no edge-end differences.
   2. `secrets.kind` is now an enumeration (`api_key`, `subscription_token`, `git_token`,

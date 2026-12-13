@@ -79,9 +79,27 @@ impl Store {
     }
 }
 
-/// Apply an import agent's mapping:
-/// `{import, contexts: [{name, description}], containers: [{name, parent}],
-///   components: [{name, parent, units: [unit id or id prefix]}]}`.
+/// The first paragraph of a doc comment, on one line.
+fn first_paragraph(doc: &str) -> String {
+    doc.split("\n\n")
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Apply a C4 mapping of an import, from the import agent or from the person who imports:
+/// `{import, contexts: [{name, description}], containers: [{name, parent, description}],
+///   components: [{name, parent, description, units: [unit id, id prefix or file],
+///                 exercises: [names or ids of the nodes its tests exercise]}]}`.
+///
+/// A unit goes to the first component that names it. Rust and Python units become code and
+/// test nodes; a file in any other language becomes one code node of kind `module`, kept
+/// whole and marked not decomposed (v0.1 spec §13.1). `calls` and `depends_on` edges are
+/// read from the bodies when the proposal is accepted, as for any change. A test that calls
+/// no code node directly is attached (`tested_with`) to what its component `exercises`:
+/// by default the component itself, or its parent when the component holds only tests.
 pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> Result<Value> {
     let import = m["import"]
         .as_str()
@@ -104,15 +122,24 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
             crate::arango::qualify(&project, &crate::slug(name))
         )
     };
+    let named = |list: &str, x: &str| {
+        m[list]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|c| c["name"] == x))
+    };
     let resolve_parent = |p: &Value, default: &str| -> String {
         match p.as_str() {
             Some(x) if x.contains('/') => s.db.qid(x).unwrap_or_else(|_| x.to_string()),
             Some(x) => {
                 // a bare name: a container if one is mapped by that name, else a context
-                let cont = m["containers"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|c| c["name"] == x));
-                id_of(if cont { "container" } else { "context" }, x)
+                id_of(
+                    if named("containers", x) {
+                        "container"
+                    } else {
+                        "context"
+                    },
+                    x,
+                )
             }
             None => default.to_string(),
         }
@@ -139,13 +166,36 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
     // units → component
     let mut assigned: BTreeMap<String, String> = BTreeMap::new();
     let mut components = Vec::new();
+    // component id → (its parent, the nodes its tests exercise when the mapping names them)
+    let mut exercises: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     for c in m["components"].as_array().cloned().unwrap_or_default() {
         let name = c["name"].as_str().unwrap_or("imported").to_string();
         let mut n = c.clone();
         n["level"] = json!("component");
-        n["parent"] = json!(resolve_parent(&c["parent"], &first_ctx));
+        let parent = resolve_parent(&c["parent"], &first_ctx);
+        n["parent"] = json!(parent);
         let cid = s.create_planned_node(&n).await?;
         components.push((cid.clone(), name.clone()));
+        let named_nodes: Vec<String> = c["exercises"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|x| {
+                        if x.contains('/') {
+                            s.db.qid(x).unwrap_or_else(|_| x.to_string())
+                        } else if named("components", x) {
+                            id_of("component", x)
+                        } else if named("containers", x) {
+                            id_of("container", x)
+                        } else {
+                            id_of("context", x)
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        exercises.insert(cid.clone(), (parent, named_nodes));
         for pat in c["units"].as_array().cloned().unwrap_or_default() {
             let pat = pat.as_str().unwrap_or("");
             for u in &units {
@@ -160,7 +210,7 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
             }
         }
     }
-    // anything the agent left out still lands somewhere visible
+    // anything the mapping left out still lands somewhere visible
     let leftovers: Vec<&Value> = units
         .iter()
         .filter(|u| !assigned.contains_key(u["id"].as_str().unwrap_or("")))
@@ -169,6 +219,7 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
         let n = json!({"level": "component", "name": "unmapped imported code", "parent": first_ctx, "planned_by": by});
         let cid = s.create_planned_node(&n).await?;
         components.push((cid.clone(), "unmapped imported code".into()));
+        exercises.insert(cid.clone(), (first_ctx.clone(), vec![]));
         for u in leftovers {
             assigned.insert(u["id"].as_str().unwrap_or("").to_string(), cid.clone());
         }
@@ -182,12 +233,11 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
                 "_key": rk, "title": format!("Preserve imported behaviour: {name}"),
                 "statement": format!("{name} keeps the behaviour of the code imported from {}.", units[0]["repo_url"].as_str().unwrap_or("Git")),
                 "intent": "Generated at import; replace with real requirements.", "kind": "technical",
-                "covered_revision": 1,
+                "covered_revision": 1, "tags": ["imported"],
             }))
             .await?;
         }
         let rid = format!("requirements/{rk}");
-        let _ = &project;
         s.db.insert_ignore(
             "applies_to",
             &json!({"_key": crate::edge_key("applies_to", &rid, cid), "_from": rid, "_to": cid}),
@@ -196,7 +246,7 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
         .await?;
         reqs.push(rk);
     }
-    // the import proposal: decomposed Rust / Python units become code versions
+    // the import proposal: every unit becomes a version of a new code or test node
     let cs = s
         .open_proposal(
             work_item,
@@ -215,62 +265,100 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
     let key = cs["_key"].as_str().unwrap_or_default().to_string();
     s.patch_proposal(&key, json!({"import": true, "import_id": import}))
         .await?;
-    let mut proposed = 0usize;
+    let mut pvs: Vec<ProposeVersion> = Vec::new();
     let mut opaque = 0usize;
     for u in &units {
         let uid = u["id"].as_str().unwrap_or("");
         let comp = assigned.get(uid).cloned().unwrap_or_default();
-        let lang: Option<Language> = match u["language"].as_str() {
-            Some("rust") => Some(Language::Rust),
-            Some("python") => Some(Language::Python),
-            _ => None,
-        };
+        let file = u["file"].as_str().unwrap_or("");
+        let language = u["language"]
+            .as_str()
+            .and_then(Language::from_name)
+            .or_else(|| Language::of_file(file))
+            .unwrap_or(Language::Text);
         let kind = match u["kind"].as_str() {
             Some("function") => Some(Kind::Function),
             Some("class") => Some(Kind::Class),
             Some("enum") => Some(Kind::Enum),
             Some("trait") => Some(Kind::Trait),
+            Some("test") => Some(Kind::Test),
             _ => None,
         };
-        let (Some(lang), Some(kind), true) = (lang, kind, u["decomposed"] == true) else {
-            // other languages: opaque modules, kept staged on their component, not decomposed
-            s.db.patch(
-                "import_staging",
-                u["_key"].as_str().unwrap_or_default(),
-                &json!({"state": "opaque", "component": comp}),
-                None,
-            )
-            .await?;
-            opaque += 1;
-            continue;
+        let decomposed = u["decomposed"] == true && language.is_decomposed();
+        let mut attributes = json!({"imported_from": u["file"], "import": import});
+        let kind = match kind {
+            Some(k) if decomposed => k,
+            // a file kept whole: one code node per file, marked as not yet decomposed
+            _ => {
+                attributes["decomposed"] = json!(false);
+                opaque += 1;
+                Kind::Module
+            }
         };
-        s.propose_version(
-            &key,
-            &ProposeVersion {
-                symbol: None,
-                display_name: u["name"].as_str().map(str::to_string),
-                kind: Some(kind),
-                language: Some(lang),
-                visibility: None,
-                signature: u["signature"].as_str().unwrap_or("").into(),
-                body: u["body"].as_str().unwrap_or("").into(),
-                attributes: Some(json!({"imported_from": u["file"], "import": import})),
-                component: Some(crate::key_of(&comp).to_string()),
-                member_of: None,
-                verifies: vec![],
-                tests_for: vec![],
-                description: Some(format!(
-                    "Imported from {}",
-                    u["file"].as_str().unwrap_or("")
-                )),
-                by: Some(by.to_string()),
-            },
-        )
-        .await?;
-        proposed += 1;
+        if u["rust"].is_object() {
+            attributes["rust"] = u["rust"].clone();
+        }
+        let doc = first_paragraph(u["rust"]["doc"].as_str().unwrap_or(""));
+        pvs.push(ProposeVersion {
+            symbol: None,
+            display_name: u["name"].as_str().map(str::to_string),
+            kind: Some(kind),
+            language: Some(language),
+            visibility: serde_json::from_value(u["visibility"].clone()).ok(),
+            signature: u["signature"].as_str().unwrap_or("").into(),
+            body: u["body"].as_str().unwrap_or("").into(),
+            attributes: Some(attributes),
+            component: Some(crate::key_of(&comp).to_string()),
+            member_of: u["member_of"]
+                .as_str()
+                .filter(|_| kind != Kind::Test && kind != Kind::Module)
+                .map(|t| crate::proposals::new_symbol_key(language, t)),
+            verifies: vec![],
+            tests_for: vec![],
+            description: Some(if doc.is_empty() {
+                format!("Imported from {file}")
+            } else {
+                doc
+            }),
+            by: Some(by.to_string()),
+        });
     }
+    let proposed = s.propose_new_versions(&key, &pvs).await?;
     if proposed > 0 {
         s.accept_import(&key, by).await?;
+        // a test that no code node is tested with is attached to what its component
+        // exercises, so every imported test hangs from something (`tested_with`)
+        let loose = s
+            .aql(
+                "FOR t IN @@tests FILTER t.work_item == @w
+                   FILTER LENGTH(FOR e IN @@tested_with FILTER e._to == t._id LIMIT 1 RETURN 1) == 0
+                   LET c = FIRST(FOR e IN @@contains FILTER e._to == t._id RETURN e._from)
+                   RETURN {test: t._id, component: c,
+                           only_tests: LENGTH(FOR e IN @@contains FILTER e._from == c
+                                                AND STARTS_WITH(e._to, 'code/') LIMIT 1 RETURN 1) == 0}",
+                json!({"w": crate::key_of(&key)}),
+            )
+            .await?;
+        let mut edges = Vec::new();
+        for l in &loose {
+            let (Some(t), Some(c)) = (l["test"].as_str(), l["component"].as_str()) else {
+                continue;
+            };
+            let targets: Vec<String> = match exercises.get(c) {
+                Some((_, named)) if !named.is_empty() => named.clone(),
+                Some((parent, _))
+                    if l["only_tests"] == true && !parent.starts_with("projects/") =>
+                {
+                    vec![parent.clone()]
+                }
+                _ => vec![c.to_string()],
+            };
+            for from in targets {
+                edges.push(json!({"_key": crate::edge_key("tested_with", &from, t),
+                                  "_from": from, "_to": t}));
+            }
+        }
+        s.db.insert_many_ignore("tested_with", &edges, None).await?;
     }
     s.aql(
         "FOR u IN @@import_staging FILTER u.import == @i AND u.state == 'staged'
@@ -279,7 +367,7 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
     )
     .await?;
     Ok(
-        json!({"work_item": key, "imported": proposed, "opaque": opaque,
+        json!({"work_item": key, "imported": proposed - opaque.min(proposed), "opaque": opaque,
               "components": components.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "nodes": made}),
     )
 }

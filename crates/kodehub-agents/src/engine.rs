@@ -204,7 +204,21 @@ impl Engine {
                     json!({"role": role.as_str(), "label": label, "input": task.input, "error": e.to_string(), "at": now_iso()})
                 }
             };
-            let _ = self.store.log_activity(cs, json!({"role": role.as_str(), "message": format!("{label}: {}", if res.is_ok() { "done" } else { "failed" })}), Some(entry)).await;
+            // an agent that could not be started (no credential) did not fail at its task:
+            // nothing was reviewed or written, and the record says so
+            let outcome = match &res {
+                Ok(_) => "done",
+                Err(AgentError::Blocked(_)) => "not run (the agent could not be started)",
+                Err(_) => "failed",
+            };
+            let _ = self
+                .store
+                .log_activity(
+                    cs,
+                    json!({"role": role.as_str(), "message": format!("{label}: {outcome}")}),
+                    Some(entry),
+                )
+                .await;
             (self.emit)("proposal.updated", json!({"key": cs}));
         }
         res
@@ -806,6 +820,10 @@ impl Engine {
         for _ in 0..40 {
             let (cs, st) = self.state(cs_key).await?;
             let rounds = cs["rounds"].as_i64().unwrap_or(0);
+            // what this installation runs for the project (A6): the roles and the test runs
+            // it does not run are left to the project's own agents and worker (D-162)
+            let project = cs["project"].as_str().unwrap_or_default().to_string();
+            let runs = self.store.hub_runs(&project).await?;
             match st {
                 ProposalState::Draft => {
                     self.plan(cs_key).await?;
@@ -837,6 +855,13 @@ impl Engine {
                         if !out_of_plan.is_empty() {
                             return self.request_reapproval(cs_key, &out_of_plan).await;
                         }
+                    } else if !runs.runs_agent("coding") {
+                        // the change goes back to whoever codes for this project
+                        let rework = cs["rework"].clone();
+                        if self.store.return_for_rework(cs_key, &rework).await? {
+                            (self.emit)("work.queued", json!({"key": cs_key, "rework": true}));
+                        }
+                        return Ok("awaiting rework by the project's own coding agent".into());
                     } else {
                         let rework = cs["rework"].clone();
                         let findings = rework["findings"].as_array().cloned().unwrap_or_default();
@@ -861,7 +886,33 @@ impl Engine {
                     .await?;
                 }
                 ProposalState::Reviewing => {
-                    let open = self.reviewer(cs_key, rounds).await?;
+                    // spec §5.8: when review is off, the reviewing state is skipped
+                    if !self.store.blind_review_on(&project).await? {
+                        self.to(
+                            cs_key,
+                            ProposalState::Testing,
+                            "orchestrator",
+                            "blind review is off for this project",
+                        )
+                        .await?;
+                        continue;
+                    }
+                    let open = if runs.runs_agent("review") {
+                        self.reviewer(cs_key, rounds).await?
+                    } else {
+                        match self.store.project_review_verdict(cs_key).await? {
+                            Some(open) => open,
+                            None => {
+                                let r = self.store.queue_project_review(cs_key).await?;
+                                (self.emit)(
+                                    "work.queued",
+                                    json!({"key": r["_key"], "agent_type": "review", "review_of": cs_key}),
+                                );
+                                (self.emit)("proposal.updated", json!({"key": cs_key}));
+                                return Ok("awaiting the project's own review agent".into());
+                            }
+                        }
+                    };
                     if open.is_empty() {
                         self.to(cs_key, ProposalState::Testing, "reviewer", "review passed")
                             .await?;
@@ -890,7 +941,18 @@ impl Engine {
                     }
                 }
                 ProposalState::Testing => {
-                    let (passed, failures) = self.run_tests(cs_key).await?;
+                    let (passed, failures) = if runs.testing {
+                        self.run_tests(cs_key).await?
+                    } else {
+                        match self.reported_tests(cs_key).await? {
+                            Some(outcome) => outcome,
+                            None => {
+                                return Ok(
+                                    "awaiting test results from the project's own worker".into()
+                                )
+                            }
+                        }
+                    };
                     if passed {
                         self.record_decisions(cs_key).await?;
                         self.to(
@@ -1522,6 +1584,87 @@ impl Engine {
         Ok((failed.is_empty() && !outcomes.is_empty(), report))
     }
 
+    /// The affected tests of a project this installation does not test: their formal results
+    /// are the ones the project's own worker reported for the proposed versions
+    /// (`POST /api/test-results` with `work_item`). `None` while any is still to come;
+    /// otherwise (all passed, failure report), as [`Engine::run_tests`] gives it.
+    async fn reported_tests(&self, cs_key: &str) -> Result<Option<(bool, String)>> {
+        let (checks, g, _) = self.store.accept_checks(cs_key).await?;
+        let name = |t: &String| {
+            g.symbols
+                .get(t)
+                .map(|s| s.display_name.clone())
+                .unwrap_or_else(|| t.clone())
+        };
+        if !checks.failing_tests.is_empty() {
+            let report = checks
+                .failing_tests
+                .iter()
+                .map(|t| format!("--- {} failed (reported by the project's worker)", name(t)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.activity(
+                cs_key,
+                "tester",
+                &format!(
+                    "{} of {} affected test(s) failed in the results the project's worker reported",
+                    checks.failing_tests.len(),
+                    checks.affected_tests.len()
+                ),
+            )
+            .await;
+            self.store
+                .patch_proposal(cs_key, json!({"waiting_for": null}))
+                .await?;
+            return Ok(Some((false, report)));
+        }
+        if checks.affected_tests.is_empty() {
+            return Ok(Some((
+                false,
+                "no test reaches this change: a change needs a test that tests it".into(),
+            )));
+        }
+        if !checks.missing_tests.is_empty() {
+            let cs = self.store.get_proposal(cs_key).await?;
+            let missing: Vec<String> = checks.missing_tests.iter().map(name).collect();
+            if cs["waiting_for"] != "test_results" || cs["missing_tests"] != json!(missing) {
+                self.store
+                    .patch_proposal(
+                        cs_key,
+                        json!({"waiting_for": "test_results", "missing_tests": missing}),
+                    )
+                    .await?;
+                self.activity(
+                    cs_key,
+                    "tester",
+                    &format!(
+                        "This installation does not run this project's tests: waiting for the \
+                         project's own worker to report {} of {} affected test(s) for this \
+                         change (POST /api/test-results with work_item)",
+                        checks.missing_tests.len(),
+                        checks.affected_tests.len()
+                    ),
+                )
+                .await;
+            }
+            return Ok(None);
+        }
+        self.store
+            .patch_proposal(cs_key, json!({"waiting_for": null, "missing_tests": null}))
+            .await?;
+        self.activity(
+            cs_key,
+            "tester",
+            &format!(
+                "{} of {} affected test(s) pass (formal results reported by the project's worker)",
+                checks.affected_tests.len(),
+                checks.affected_tests.len()
+            ),
+        )
+        .await;
+        Ok(Some((true, String::new())))
+    }
+
     /// Record a Decision for every blocking/major finding that was resolved.
     async fn record_decisions(&self, cs_key: &str) -> Result<()> {
         let cs = self.store.get_proposal(cs_key).await?;
@@ -1631,7 +1774,17 @@ impl Engine {
             "Promoted — every candidate became stable in one transaction",
         )
         .await;
-        if self.opts.warm_cache {
+        // (not for a project whose builds this installation does not run, A6)
+        let builds = match cs["project"].as_str() {
+            Some(p) => self
+                .store
+                .hub_runs(p)
+                .await
+                .map(|r| r.build_release)
+                .unwrap_or(true),
+            None => true,
+        };
+        if self.opts.warm_cache && builds {
             let touched: Vec<String> = cs["accepted_versions"]
                 .as_object()
                 .map(|o| o.keys().cloned().collect())

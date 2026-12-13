@@ -424,7 +424,10 @@ impl Orchestrator {
                 tally.passed += 1;
             } else {
                 tally.failed += 1;
-                if self.is_new_failure(&t.id).await? {
+                if self
+                    .is_new_failure(&t.id, report.build_log.is_some())
+                    .await?
+                {
                     tally.regressions.push(json!(t.id));
                 }
             }
@@ -610,8 +613,12 @@ impl Orchestrator {
     }
 
     /// A failure is new when the test's previous formal result (at any closure) was a pass,
-    /// or it never ran formally before.
-    async fn is_new_failure(&self, test: &str) -> anyhow::Result<bool> {
+    /// or it never ran formally before. One case is not new: the bundle did not build and
+    /// the test has never run. Nothing worked before and no change broke it, so there is
+    /// nothing to send back for rework: this is code the hub was given whole and cannot
+    /// build yet (an imported repository, D-153). The failure is still recorded, and the
+    /// node's health shows it.
+    async fn is_new_failure(&self, test: &str, unbuilt: bool) -> anyhow::Result<bool> {
         let prev = self
             .store
             .aql(
@@ -620,7 +627,11 @@ impl Orchestrator {
                 json!({"s": test}),
             )
             .await?;
-        Ok(prev.first().and_then(Value::as_str) != Some("fail"))
+        Ok(match prev.first().and_then(Value::as_str) {
+            Some("fail") => false,
+            Some(_) => true,
+            None => !unbuilt,
+        })
     }
 
     async fn queue_rework(

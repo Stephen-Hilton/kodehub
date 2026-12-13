@@ -1587,7 +1587,8 @@ mod tests {
         // A10.2 names no languages; the decomposed ones are Rust and Python
         "components.language: enum python|rust (A10.2: enum)",
         "components.lifecycle: text (A10.2: enum active|retired)",
-        "code.language: enum python|rust (A10.2: enum)",
+        "code.kind: enum class|enum|function|module|trait (A10.2: enum class|enum|function|trait)",
+        "code.language: enum css|dockerfile|html|javascript|json|makefile|python|rust|shell|sql|text|toml|typescript|yaml (A10.2: enum)",
         "code.lifecycle: text (A10.2: enum active|retired)",
         "tests.lifecycle: text (A10.2: enum active|retired)",
         // pass, fail, error, skipped as the test containers report them

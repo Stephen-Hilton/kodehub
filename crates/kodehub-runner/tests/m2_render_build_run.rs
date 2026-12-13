@@ -63,6 +63,7 @@ async fn seed_compiles_rust_and_imports_python() {
                 "{}", rendered.files["src/lib.rs"]
             ),
             Language::Python => assert!(rendered.files["kodehub_gen/auth_sdk.py"].contains("from . import login as sign_in")),
+            other => unreachable!("{other:?} is not rendered"),
         }
         let b = r.build(&g, &t).await.unwrap();
         assert!(b.ok, "{lang:?} build failed:\n{}", b.log);

@@ -201,7 +201,8 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
     assert_eq!(dbl["version"]["body"], "helper(x) * 2");
     let tree = t.store.tree(None).await.unwrap();
     assert!(tree.version(dbl["node"].as_str().unwrap()).is_some());
-    // the C4 mapping, a generated requirement per component, no orphans, opaque JS kept aside
+    // the C4 mapping, a generated requirement per component, no orphans; the JavaScript file
+    // is not decomposed and comes in whole, as one `module` code node
     for n in [
         "contexts/demo",
         "containers/demo-lib",
@@ -211,15 +212,38 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
         assert!(t.store.get_node(n).await.is_ok(), "{n}");
     }
     assert!(t.store.orphans().await.unwrap().is_empty());
-    let opaque = t
+    let whole = t
+        .ok("GET", "/api/symbols/javascript-web-index.js", None)
+        .await;
+    assert_eq!(whole["symbol"]["kind"], "module", "{whole}");
+    assert_eq!(whole["symbol"]["language"], "javascript");
+    assert_eq!(whole["version"]["body"], "export const x = 1;");
+    assert_eq!(whole["version"]["attributes"]["decomposed"], false);
+    assert_eq!(
+        whole["version"]["attributes"]["imported_from"],
+        "web/index.js"
+    );
+    // the mapping did not name it: it lands in a component of its own, in view
+    let home = t
         .store
         .aql(
-            "FOR u IN @@import_staging FILTER u.state == 'opaque' RETURN u.file",
+            "FOR e IN @@contains FILTER e._to == @n AND STARTS_WITH(e._from, 'components/')
+               RETURN DOCUMENT(e._from).name",
+            json!({"n": whole["node"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home, vec![json!("unmapped imported code")]);
+    let staged = t
+        .store
+        .aql(
+            "FOR u IN @@import_staging COLLECT s = u.state WITH COUNT INTO n RETURN [s, n]",
             json!({}),
         )
         .await
         .unwrap();
-    assert_eq!(opaque, vec![json!("web/index.js")]);
+    assert_eq!(staged.len(), 1, "{staged:?}");
+    assert_eq!(staged[0][0], "imported");
     assert!(t.ok("GET", "/api/invariants", None).await["ok"] == true);
     // importing the same repository again is refused: later changes come in through the sync
     let (s, v) = t.ui("POST", "/api/git/import", Some(scanned)).await;
@@ -348,6 +372,160 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
         .await
         .unwrap()
         .is_empty());
+    t.stop().await;
+}
+
+/// Where nothing in the hub can map an import (Local, with no model credential), the person
+/// importing says where each file goes: `kodehub import --mapping`. The hub applies it in
+/// the same request, as that person, with no agent and no model. Tests come in as tests
+/// and hang from what they exercise; files in other languages come in whole and can be
+/// checked out and changed like any node.
+#[tokio::test]
+async fn the_importer_supplies_the_mapping_when_no_agent_can() {
+    let t = TestServer::start("s9map").await;
+    let pid = t.store.project_id().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(src.path().join("tests")).unwrap();
+    std::fs::write(
+        src.path().join("tests/api.rs"),
+        "#[test]\nfn doubles() {\n    assert_eq!(demo::double(2), 4);\n}\n\n#[test]\nfn starts() {\n    assert!(true);\n}\n",
+    )
+    .unwrap();
+    // a type and a function whose names differ only in case
+    std::fs::create_dir_all(src.path().join("src")).unwrap();
+    std::fs::write(
+        src.path().join("src/shape.rs"),
+        "pub struct Area {\n    pub w: u32,\n}\n\npub fn area() -> u32 {\n    1\n}\n",
+    )
+    .unwrap();
+    fixture_repo(src.path());
+    let mut scanned = kodehub_cli::import::scan(src.path().to_str().unwrap(), None).unwrap();
+    let mapping = json!({
+    "contexts": [{"name": "Demo", "description": "The demo."}],
+    "containers": [{"name": "demo-lib", "parent": "Demo", "description": "The library."}],
+    "components": [
+        {"name": "math", "parent": "demo-lib", "description": "Arithmetic.",
+         "units": ["src/lib.rs", "src/shape.rs", "Cargo.toml"]},
+        {"name": "math-tests", "parent": "demo-lib", "units": ["tests/api.rs"],
+         "exercises": ["math"]},
+        {"name": "py-util", "parent": "demo-lib", "units": ["app.util"]},
+        {"name": "web", "parent": "demo-lib", "units": ["web/index.js"]}
+    ]});
+    scanned["mapping"] = mapping;
+    // an agent may not: a mapping places code, and that is a person's call here
+    let (s, v) = t
+        .req("POST", "/api/git/import", Some(scanned.clone()))
+        .await;
+    assert_eq!(s, 403, "{v}");
+    let done = t
+        .uok("POST", "/api/git/import", Some(scanned.clone()))
+        .await;
+    assert_eq!(done["state"], "done", "{done}");
+    // the JavaScript file and the manifest come in whole; nothing was left unmapped
+    assert_eq!(done["applied"]["opaque"], 2, "{done}");
+    assert_eq!(done["applied"]["imported"], 11, "{done}");
+    assert_eq!(done["applied"]["components"].as_array().unwrap().len(), 4);
+    // one work item, finished, never offered to an agent
+    let items = t.store.list_work_items(Some(&pid), None, 50).await.unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["state"], "done", "{}", items[0]);
+    assert_eq!(items[0]["proposal"]["state"], "accepted");
+    // the descriptions the mapping gave are on the nodes
+    let math = t.store.get_node("components/math").await.unwrap();
+    assert_eq!(math["description"], "Arithmetic.");
+    // a test is a test node. One that names the code it calls hangs from that code; one
+    // that names none hangs from the component the mapping said its tests exercise
+    let tested_from = |key: &'static str| {
+        let t = &t;
+        async move {
+            let test = t.ok("GET", &format!("/api/symbols/{key}"), None).await;
+            assert_eq!(test["symbol"]["kind"], "test", "{test}");
+            t.store
+                .aql(
+                    "FOR e IN @@tested_with FILTER e._to == @t RETURN e._from",
+                    json!({"t": test["node"]}),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let double = t.ok("GET", "/api/symbols/double", None).await;
+    assert_eq!(
+        tested_from("tests-api-doubles").await,
+        vec![double["node"].clone()]
+    );
+    assert_eq!(
+        tested_from("tests-api-starts").await,
+        vec![json!(math["_id"])]
+    );
+    // it calls what it names, and the method belongs to its type
+    let edges = t
+        .store
+        .aql(
+            "LET calls = (FOR e IN @@calls RETURN [DOCUMENT(e._from).display_name, DOCUMENT(e._to).display_name])
+             LET members = (FOR e IN @@member_of RETURN [DOCUMENT(e._from).display_name, DOCUMENT(e._to).display_name])
+             RETURN {calls, members}",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let calls = edges[0]["calls"].as_array().unwrap();
+    assert!(calls.contains(&json!(["double", "helper"])), "{calls:?}");
+    assert!(
+        calls.contains(&json!(["tests::api::doubles", "double"])),
+        "{calls:?}"
+    );
+    let members = edges[0]["members"].as_array().unwrap();
+    assert!(
+        members.contains(&json!(["Counter::bump", "Counter"])),
+        "{members:?}"
+    );
+    assert!(
+        members.contains(&json!(["app.util.Cart.total", "app.util.Cart"])),
+        "{members:?}"
+    );
+    assert!(t.store.orphans().await.unwrap().is_empty());
+    assert!(t.ok("GET", "/api/invariants", None).await["ok"] == true);
+    // the whole file is a node with a file form: it is in a checkout under its own name
+    let js = t
+        .ok("GET", "/api/symbols/javascript-web-index.js", None)
+        .await;
+    assert_eq!(js["symbol"]["kind"], "module");
+    let tree = t.store.tree(None).await.unwrap();
+    let file = t
+        .store
+        .node_file(&tree, js["node"].as_str().unwrap())
+        .await
+        .unwrap()
+        .expect("a whole file has a file form");
+    assert_eq!(
+        file["path"], "src/demo/demo-lib/web/web__index.js",
+        "{file}"
+    );
+    assert_eq!(file["content"], "export const x = 1;\n");
+    // two nodes of one component named alike but for case are two files on any file
+    // system: the second says so in its name, the same way in every checkout
+    let mut paths = Vec::new();
+    for key in ["shape-Area", "shape-area"] {
+        let node = t.ok("GET", &format!("/api/symbols/{key}"), None).await;
+        let file = t
+            .store
+            .node_file(&tree, node["node"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        paths.push(file["path"].as_str().unwrap().to_string());
+    }
+    assert_eq!(
+        paths,
+        [
+            "src/demo/demo-lib/math/shape__Area.rs",
+            "src/demo/demo-lib/math/shape__area~2.rs"
+        ]
+    );
+    // a second import of the same repository is refused, mapping or not
+    let (s, v) = t.ui("POST", "/api/git/import", Some(scanned)).await;
+    assert_eq!(s, 409, "{v}");
     t.stop().await;
 }
 

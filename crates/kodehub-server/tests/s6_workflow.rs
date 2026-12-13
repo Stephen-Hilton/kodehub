@@ -1372,6 +1372,30 @@ async fn submit_all_at_once_or_one_file_at_a_time_and_code_needs_unit_tests() {
     .await;
     let vp = file_of("code/verify_password");
     let tst = file_of("tests/test_hashes_are_salted_argon2id");
+    // handing the first item in released the locks taken for it (D-164): the nodes are
+    // free while that change is reviewed, and the next item locks them again
+    assert_eq!(
+        t.ok("GET", "/api/workflow/locks", None).await["locks"],
+        json!([]),
+        "no lock outlives the hand-in of its work item"
+    );
+    let (s, v) = as_session(&t, &a, "POST", "/api/workflow/submit", json!({"work_item": item2, "files": [
+        {"node": vp["node"], "path": vp["path"], "content": vp["content"].as_str().unwrap().replacen('{', "{\n    let _once = 1;", 1)},
+    ]})).await;
+    assert_eq!(s, 409, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("you have not locked"),
+        "{v}"
+    );
+    let (s, v) = as_session(
+        &t,
+        &a,
+        "POST",
+        "/api/workflow/locks",
+        json!({"nodes": ["components/password-hashing"], "work_item": item2}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
     let (s, v) = as_session(&t, &a, "POST", "/api/workflow/submit", json!({"work_item": item2, "files": [
         {"node": vp["node"], "path": vp["path"], "content": vp["content"].as_str().unwrap().replacen('{', "{\n    let _once = 1;", 1)},
         {"node": tst["node"], "path": tst["path"], "content": tst["content"].as_str().unwrap().replacen('{', "{\n    let _also = 1;", 1)},

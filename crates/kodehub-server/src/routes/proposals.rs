@@ -221,10 +221,36 @@ pub struct ReviewBody {
 pub async fn submit_review(
     State(s): State<AppState>,
     headers: axum::http::HeaderMap,
+    who: Option<axum::Extension<kodehub_store::Principal>>,
     Path(k): Path<String>,
     Json(b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
-    // reviews over the API are advisory unless a human submits them from the UI (review M6 #4)
+    // the project's own review agent answering the review item it claimed (where this
+    // installation leaves the review role to the project, D-162): an attested review, and
+    // the proposal moves on (to the tests, or back for rework)
+    if let Some(axum::Extension(who)) = &who {
+        if s.store.holds_review_of(&k, who).await? {
+            let v = s
+                .store
+                .project_review(&k, who, &b.findings, &b.summary)
+                .await?;
+            s.events
+                .emit("proposal.updated", json!({"key": k, "review": v["round"]}));
+            s.events
+                .emit("work.updated", json!({"work_item": v["review_item"]}));
+            s.execute_proposal(kodehub_store::key_of(&k));
+            return Ok(Json(v));
+        }
+        if who.session.is_some() {
+            // an agent session writes to a proposal only as its reviewer
+            return Err(ApiError::conflict(format!(
+                "claim the review work item of {k} before you answer it (`next_work` shows \
+                 it; the session that handed the change in cannot take it)"
+            )));
+        }
+    }
+    // other reviews over the API are advisory unless a human submits them from the UI
+    // (review M6 #4)
     let source = if crate::from_ui(&s, &headers) {
         "human"
     } else {

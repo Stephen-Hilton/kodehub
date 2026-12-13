@@ -98,6 +98,11 @@ pub struct TreeIndex {
     pub parent: BTreeMap<String, String>,
     /// Version id → content hash.
     pub content_hash: BTreeMap<String, String>,
+    /// When the release this tree was read from was created. A project deleted and made
+    /// again under the same id has a release with the same id and, soon, the same
+    /// revision; this tells its tree from the one cached before (D-167).
+    #[serde(default)]
+    pub born: String,
 }
 
 impl TreeIndex {
@@ -156,6 +161,9 @@ pub struct TreeChanges {
     pub removed: BTreeSet<String>,
     /// Work item the change belongs to (recorded on new `has_version` edges).
     pub work_item: Option<String>,
+    /// Where a changed node sits, when the caller has just placed it and knows (a new
+    /// node and the component it was put into): saves one lookup per node.
+    pub parents: BTreeMap<String, String>,
 }
 
 impl TreeChanges {
@@ -559,7 +567,8 @@ impl Store {
         let doc = self.get_node(&id).await?;
         let rev = doc["tree_rev"].as_i64().unwrap_or(0);
         if let Some((r, t)) = self.trees.lock().unwrap().get(&id) {
-            if *r == rev {
+            // the same revision of the same release, not of an earlier one of that id
+            if *r == rev && t.born == doc["created_at"].as_str().unwrap_or("") {
                 return Ok(t.clone());
             }
         }
@@ -581,9 +590,22 @@ impl Store {
             .await?;
         let project = self.db.require_project()?;
         let project_node = format!("{}/{project}", crate::schema::PROJECTS);
+        let born = self
+            .db
+            .aql(
+                "RETURN DOCUMENT(@pv).created_at",
+                json!({"pv": release_id}),
+                trx,
+            )
+            .await?
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let mut t = TreeIndex {
             root: release_id.to_string(),
             rev,
+            born,
             ..Default::default()
         };
         for r in &rows {
@@ -719,7 +741,10 @@ impl Store {
             .cloned()
             .collect();
         for n in &changed {
-            let p = self.identity_parent(n, Some(trx)).await?;
+            let p = match changes.parents.get(n) {
+                Some(p) => Some(p.clone()),
+                None => self.identity_parent(n, Some(trx)).await?,
+            };
             parent_of.insert(n.clone(), p);
         }
         // affected C4 ancestors: walk up the identity hierarchy from every changed node, and
@@ -848,29 +873,30 @@ impl Store {
                     Some(trx),
                 )
                 .await?;
-            for k in &kids {
-                self.db
-                    .insert_ignore(
-                        "contains",
-                        &json!({"_key": edge_key("contains", &vid, k), "_from": vid, "_to": k}),
-                        Some(trx),
-                    )
-                    .await?;
-            }
+            let edges: Vec<Value> = kids
+                .iter()
+                .map(|k| json!({"_key": edge_key("contains", &vid, k), "_from": vid, "_to": k}))
+                .collect();
+            self.db
+                .insert_many_ignore("contains", &edges, Some(trx))
+                .await?;
             new_version.insert(n.clone(), vid);
         }
         // leaves accepted into the tree: their has_version edges become accepted
-        for (n, v) in &changes.leaves {
-            if let Some(v) = v {
-                self.db
-                    .aql(
-                        "FOR e IN @@has_version FILTER e._from == @n AND e._to == @v
-                           UPDATE e WITH {state: 'accepted', accepted_at: @now, accepted_into: @pv} IN @@has_version",
-                        json!({"n": n, "v": v, "now": now_iso(), "pv": release_id}),
-                        Some(trx),
-                    )
-                    .await?;
-            }
+        let landed: Vec<Value> = changes
+            .leaves
+            .iter()
+            .filter_map(|(n, v)| v.as_ref().map(|v| json!({"n": n, "v": v})))
+            .collect();
+        for chunk in landed.chunks(500) {
+            self.db
+                .aql(
+                    "FOR x IN @pairs FOR e IN @@has_version FILTER e._from == x.n AND e._to == x.v
+                       UPDATE e WITH {state: 'accepted', accepted_at: @now, accepted_into: @pv} IN @@has_version",
+                    json!({"pairs": chunk, "now": now_iso(), "pv": release_id}),
+                    Some(trx),
+                )
+                .await?;
         }
         // the root: one edge per context, pointing at its new version
         let roots: BTreeSet<String> = eff_parent

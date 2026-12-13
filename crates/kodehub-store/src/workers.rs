@@ -187,14 +187,40 @@ impl Store {
     /// against the version and closure hash the test has in the open release: a result that
     /// says it ran at another closure hash is for other code and is refused. Returns
     /// `{recorded, refused}`.
+    ///
+    /// With `work_item`, the results are for a change that was handed in and is not accepted
+    /// yet: each is recorded against the version and closure hash the test has with that
+    /// work item's proposed versions applied. Where the installation does not run the
+    /// project's tests, these are the formal results hard rule 6 asks for (D-162).
     pub async fn report_external_results(
         &self,
         worker: &(String, String),
         platform: &str,
         results: &[Value],
+        work_item: Option<&str>,
     ) -> Result<Value> {
         let platform = crate::releases::platform_name(platform)?;
-        let g = self.load_code_graph().await?;
+        let g = match work_item {
+            Some(wi) => {
+                let p = self.get_proposal(wi).await?;
+                if matches!(p["state"].as_str(), Some("accepted" | "rejected")) {
+                    return Err(StoreError::Conflict(format!(
+                        "the change of work item {} is {}: report against the release (leave `work_item` out)",
+                        key_of(wi),
+                        p["state"].as_str().unwrap_or("")
+                    )));
+                }
+                self.overlay_graph(wi).await?.0
+            }
+            None => self.load_code_graph().await?,
+        };
+        let nowhere = match work_item {
+            Some(wi) => format!(
+                "no such test in the open release or in the change of work item {}",
+                key_of(wi)
+            ),
+            None => "no such test in the open release".to_string(),
+        };
         let by_name: std::collections::BTreeMap<&str, &str> = g
             .symbols
             .values()
@@ -215,14 +241,18 @@ impl Store {
                 .and_then(|k| g.symbols.get(k))
                 .filter(|s| s.kind == kodehub_core::model::Kind::Test)
             else {
-                refused.push(json!({"test": named, "reason": "no such test in the open release"}));
+                refused.push(json!({"test": named, "reason": nowhere}));
                 continue;
             };
             let closure = g.closure_hash(&sym.id).unwrap_or_default();
             if let Some(c) = r["closure_hash"].as_str() {
                 if c != closure {
                     refused.push(json!({"test": named, "closure_hash": closure,
-                        "reason": "the result is for other code: the closure hash it names is not the test's closure hash in the open release"}));
+                        "reason": if work_item.is_some() {
+                            "the result is for other code: the closure hash it names is not the test's closure hash with this change applied"
+                        } else {
+                            "the result is for other code: the closure hash it names is not the test's closure hash in the open release"
+                        }}));
                     continue;
                 }
             }
@@ -248,6 +278,7 @@ impl Store {
                         "duration_ms": r["duration_ms"].as_i64().unwrap_or(0),
                         "formal": true, "run_by": "external", "external": true,
                         "platform": platform, "worker": worker.0, "worker_name": worker.1,
+                        "work_item": work_item.map(key_of),
                     }),
                     None,
                 )
@@ -279,9 +310,92 @@ impl Store {
                                  "closure_hash": closure, "log": log["_id"]}),
             );
         }
+        // a full report from outside is the scheduled run of a project this installation
+        // does not test: the run that waits in the queue for a worker is done by it
+        let finished = match work_item {
+            None => self.finish_waiting_runs(&g, &worker.0, &platform).await?,
+            Some(_) => vec![],
+        };
         Ok(
             json!({"platform": platform, "worker": worker.0, "recorded": recorded,
-                  "refused": refused}),
+                  "refused": refused, "work_item": work_item.map(key_of),
+                  "finished_runs": finished}),
         )
+    }
+
+    /// Scheduled and requested test runs of the whole project that wait in the queue while
+    /// the installation does not test the project (`hub_runs.testing` false) are finished by
+    /// results reported from outside, once every test of the open release has a formal
+    /// result from outside at its current version and closure hash, newer than the run's
+    /// request. Returns the keys of the runs finished.
+    async fn finish_waiting_runs(
+        &self,
+        g: &kodehub_core::graph::CodeGraph,
+        worker: &str,
+        platform: &str,
+    ) -> Result<Vec<String>> {
+        let project = self.db.require_project()?;
+        if self.hub_runs(&project).await?.testing {
+            return Ok(vec![]);
+        }
+        let waiting = self
+            .g_aql(
+                "FOR w IN @@w FILTER w.project == @p AND w.state == 'queued'
+                     AND w.agent_type == 'test_run' AND w.target == 'project'
+                   SORT w.created_at RETURN w",
+                json!({"@w": crate::queue::WORK_ITEMS, "p": project}),
+            )
+            .await?;
+        if waiting.is_empty() {
+            return Ok(vec![]);
+        }
+        let pairs: Vec<Value> = g
+            .symbols
+            .values()
+            .filter(|s| s.kind == kodehub_core::model::Kind::Test)
+            .map(|s| json!({"v": s.version, "c": g.closure_hash(&s.id).unwrap_or_default()}))
+            .collect();
+        let mut done = Vec::new();
+        for w in waiting {
+            let since = w["created_at"].as_str().unwrap_or("");
+            let row = self
+                .aql(
+                    "LET runs = (FOR p IN @pairs
+                       RETURN FIRST(FOR r IN @@test_logs FILTER r.test_version == p.v
+                           AND r.closure_hash == p.c AND r.external == true AND r.formal != false
+                           AND r.kind != 'run' AND r.ran_at >= @since
+                           SORT r.ran_at DESC LIMIT 1 RETURN r.status))
+                     RETURN {total: LENGTH(runs), missing: LENGTH(runs[* FILTER CURRENT == null]),
+                             passed: LENGTH(runs[* FILTER CURRENT == 'pass'])}",
+                    json!({"pairs": pairs, "since": since}),
+                )
+                .await?
+                .into_iter()
+                .next()
+                .unwrap_or(Value::Null);
+            let total = row["total"].as_u64().unwrap_or(0);
+            if total == 0 || row["missing"].as_u64().unwrap_or(1) > 0 {
+                continue;
+            }
+            let key = w["_key"].as_str().unwrap_or_default().to_string();
+            let owner = format!("external:{worker}");
+            if self.try_claim(&w, &owner, 300).await?.is_none() {
+                continue;
+            }
+            let passed = row["passed"].as_u64().unwrap_or(0);
+            self.complete_work_item(
+                &key,
+                &owner,
+                json!(format!(
+                    "tested from outside by {worker} on {platform}: {passed} of {total} passed"
+                )),
+                json!({"tested": "project", "external": true, "worker": worker,
+                       "platform": platform, "tests": total, "passed": passed,
+                       "failed": total - passed}),
+            )
+            .await?;
+            done.push(key);
+        }
+        Ok(done)
     }
 }

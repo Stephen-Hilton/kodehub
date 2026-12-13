@@ -302,7 +302,7 @@ function Shell({ me }: { me: Json }) {
   return (
     <div className="app v01" style={{ gridTemplateRows: terminalOpen ? "auto auto minmax(0,1fr) auto auto auto" : undefined }}>
       <MissionBanner mission={data.map?.mission} requirements={data.requirements} connected={data.connected}
-        openProposals={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} />
+        openProposals={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} loaded={data.loaded} />
       <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} me={me} projects={projects}
         project={project} onProject={openProject} attention={attention} />
       <div className="main single">

@@ -11,6 +11,9 @@ pub enum Kind {
     Trait,
     Enum,
     Test,
+    /// A whole source file kept as one node, not decomposed into functions and types: a
+    /// file in a language Kodehub does not parse (v0.1 spec §13.1, "opaque module").
+    Module,
 }
 
 impl Kind {
@@ -21,10 +24,12 @@ impl Kind {
             Kind::Trait => "trait",
             Kind::Enum => "enum",
             Kind::Test => "test",
+            Kind::Module => "module",
         }
     }
     /// Types are rendered before functions when ordering is otherwise free.
     pub fn is_type(&self) -> bool {
+        // a module is a whole file, not a type: it is ordered with the functions
         matches!(self, Kind::Class | Kind::Trait | Kind::Enum)
     }
 }
@@ -34,14 +39,81 @@ impl Kind {
 pub enum Language {
     Rust,
     Python,
+    // Languages Kodehub keeps as whole files (opaque modules): never rendered, built or run.
+    Typescript,
+    Javascript,
+    Shell,
+    Yaml,
+    Toml,
+    Json,
+    Css,
+    Html,
+    Dockerfile,
+    Makefile,
+    Sql,
+    Text,
 }
+
+/// The languages a node may be written in, with the file extensions that name them.
+/// `Dockerfile` and `Makefile` are named by the file's own name.
+const LANGUAGES: &[(Language, &str, &[&str])] = &[
+    (Language::Rust, "rust", &["rs"]),
+    (Language::Python, "python", &["py"]),
+    (
+        Language::Typescript,
+        "typescript",
+        &["ts", "tsx", "mts", "cts"],
+    ),
+    (
+        Language::Javascript,
+        "javascript",
+        &["js", "jsx", "mjs", "cjs"],
+    ),
+    (Language::Shell, "shell", &["sh", "bash", "zsh"]),
+    (Language::Yaml, "yaml", &["yaml", "yml"]),
+    (Language::Toml, "toml", &["toml"]),
+    (Language::Json, "json", &["json"]),
+    (Language::Css, "css", &["css", "scss"]),
+    (Language::Html, "html", &["html", "htm"]),
+    (Language::Dockerfile, "dockerfile", &["dockerfile"]),
+    (Language::Makefile, "makefile", &["mk"]),
+    (Language::Sql, "sql", &["sql", "aql"]),
+    (Language::Text, "text", &[]),
+];
 
 impl Language {
     pub fn as_str(&self) -> &'static str {
-        match self {
-            Language::Rust => "rust",
-            Language::Python => "python",
+        LANGUAGES
+            .iter()
+            .find(|l| l.0 == *self)
+            .map(|l| l.1)
+            .unwrap_or("text")
+    }
+
+    /// Rust and Python are decomposed into functions and types, rendered, built and run.
+    /// Every other language is kept as whole files.
+    pub fn is_decomposed(&self) -> bool {
+        matches!(self, Language::Rust | Language::Python)
+    }
+
+    /// The language of a name as stored (`rust`, `typescript`, …).
+    pub fn from_name(name: &str) -> Option<Language> {
+        LANGUAGES.iter().find(|l| l.1 == name).map(|l| l.0)
+    }
+
+    /// The language a file's name says it is written in. `None` when the name says nothing
+    /// (a file kept whole can still be stored as `text`).
+    pub fn of_file(path: &str) -> Option<Language> {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let lower = file.to_ascii_lowercase();
+        if lower == "dockerfile" || lower.starts_with("dockerfile.") {
+            return Some(Language::Dockerfile);
         }
+        if lower == "makefile" || lower == "gnumakefile" {
+            return Some(Language::Makefile);
+        }
+        let ext = lower.rsplit_once('.').map(|x| x.1)?;
+        LANGUAGES.iter().find(|l| l.2.contains(&ext)).map(|l| l.0)
     }
 }
 
@@ -387,5 +459,11 @@ mod tests {
         assert!(!Accepted.can_transition_to(Rejected));
         assert!(Escalated.can_transition_to(Building));
         assert!(Ready.can_transition_to(Testing));
+    }
+
+    #[test]
+    fn only_classes_traits_and_enums_are_types() {
+        assert!(Kind::Class.is_type() && Kind::Trait.is_type() && Kind::Enum.is_type());
+        assert!(!Kind::Function.is_type() && !Kind::Test.is_type() && !Kind::Module.is_type());
     }
 }

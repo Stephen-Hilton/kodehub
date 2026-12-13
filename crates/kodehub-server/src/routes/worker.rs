@@ -8,7 +8,8 @@
 //! - `POST /api/worker/claim`: the next test run, with everything needed to build and run it.
 //! - `GET|PUT /api/worker/artifacts/{closure_hash}`: a bundle's artifact, down or up.
 //! - `POST /api/worker/heartbeat`, `/complete`, `/fail`: the life of the claim.
-//! - `POST /api/test-results`: results reported from outside (a customer's CI, a Mac).
+//! - `POST /api/test-results`: results reported from outside (a customer's CI, a Mac); with
+//!   `work_item`, for a change that was handed in and is not accepted yet.
 //!
 //! What a result is recorded against (test version, closure hash) is the hub's own plan,
 //! saved on the work item when it was claimed: a worker cannot report on other code.
@@ -359,6 +360,9 @@ pub struct External {
     /// knows.
     pub platform: String,
     pub results: Vec<Value>,
+    /// The work item whose handed-in change the tests ran on. Left out: the open release.
+    #[serde(default)]
+    pub work_item: Option<String>,
 }
 
 /// Formal test results reported from outside (O-7): a customer's CI, or a worker on a
@@ -378,10 +382,20 @@ pub async fn external_results(
         return Err(ApiError::bad_request("results: between 1 and 5000 results"));
     }
     let by = reporter(&s.store, &who, true).await?;
+    let work_item = b.work_item.as_deref().filter(|k| !k.trim().is_empty());
     let out = s
         .store
-        .report_external_results(&(by.id, by.name), &b.platform, &b.results)
+        .report_external_results(&(by.id, by.name), &b.platform, &b.results, work_item)
         .await?;
     s.events.emit("node.changed", json!({"change": "tests"}));
+    if let Some(k) = work_item {
+        // a change that waits for these results moves on (hard rule 6, D-162)
+        let key = kodehub_store::key_of(k).to_string();
+        s.events
+            .emit("proposal.updated", json!({"key": key, "tests": "reported"}));
+        if s.store.get_proposal(&key).await?["state"] == "testing" {
+            s.execute_proposal(&key);
+        }
+    }
     Ok((StatusCode::OK, Json(out)))
 }

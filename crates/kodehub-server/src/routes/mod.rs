@@ -71,6 +71,7 @@ pub fn api() -> Router<AppState> {
                 .patch(identity::patch_me),
         )
         .route("/api/users", get(identity::users))
+        .route("/api/users/{user}/admin", put(identity::set_admin))
         .route(
             "/api/projects",
             get(identity::list_projects).post(identity::create_project),

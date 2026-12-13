@@ -252,6 +252,15 @@ pub fn mcp_forbidden() -> Response {
 }
 
 /// True when a remote agent may make this (non-GET) call.
+/// `POST /api/work-items/{key}/proposal/reviews`: the answer to a review item.
+pub fn is_review_answer(method: &Method, path: &str) -> bool {
+    method == Method::POST
+        && path
+            .strip_prefix("/api/work-items/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(key, tail)| !key.is_empty() && tail == "proposal/reviews")
+}
+
 pub fn remote_agent_may_write(path: &str) -> bool {
     // a work item's proposal is driven by Kodehub's own agents and humans, never a remote
     // agent — it may create and follow work items only
@@ -445,7 +454,16 @@ pub async fn check(
     }
     // an agent session writes what a remote agent writes, whoever opened it
     let limited = principal.is_remote_agent() || principal.session.is_some();
-    if limited && method != Method::GET && !worker_call && !remote_agent_may_write(path) {
+    // one write to a proposal is an agent session's: the review of a change, by the session
+    // that claimed its review item (a project whose own agents review, D-162). The route
+    // refuses a session that does not hold that item.
+    let review_answer = principal.session.is_some() && is_review_answer(method, path);
+    if limited
+        && method != Method::GET
+        && !worker_call
+        && !review_answer
+        && !remote_agent_may_write(path)
+    {
         return refuse(forbidden(
             "remote agents add work items, edit requirements and start tests; \
              code, builds and deployments are changed only by Kodehub's internal agents",

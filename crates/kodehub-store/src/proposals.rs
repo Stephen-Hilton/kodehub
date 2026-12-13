@@ -14,7 +14,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kodehub_core::infer::references;
 use kodehub_core::model::{
     now_iso, CodeEdgeKind, Kind, Language, ProposalState, VersionContent, Visibility,
 };
@@ -98,9 +97,24 @@ impl AcceptChecks {
 
 /// Key a new code node will get on acceptance.
 pub fn new_symbol_key(language: Language, display_name: &str) -> String {
+    // a key holds letters, digits, `_`, `-` and `.`; anything else in a name (the `<T>` of
+    // a generic type, the `/` of a path) is written `-`
+    let clean = |s: String| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    };
     match language {
-        Language::Rust => display_name.replace("::", "-"),
-        Language::Python => format!("py-{}", display_name.replace('.', "-")),
+        Language::Rust => clean(display_name.replace("::", "-")),
+        Language::Python => clean(format!("py-{}", display_name.replace('.', "-"))),
+        // a file kept whole: `<language>-<its path>`
+        other => clean(format!("{}-{display_name}", other.as_str())),
     }
 }
 
@@ -546,6 +560,137 @@ impl Store {
         Ok(proposal)
     }
 
+    /// Propose many new code or test nodes at once (a Git import). The result is the same
+    /// as [`Store::propose_version`] for each, written with a few requests instead of
+    /// several per node. The entries carry no body: it is in the version documents. A name
+    /// that already exists in the project goes through `propose_version` (a change to that
+    /// node). Returns how many were proposed.
+    pub async fn propose_new_versions(
+        &self,
+        work_item: &str,
+        pvs: &[ProposeVersion],
+    ) -> Result<usize> {
+        let p = self.get_proposal(work_item).await?;
+        Self::ensure_editable(&p)?;
+        let wi = key_of(work_item).to_string();
+        let w = self.work_item(&wi).await?;
+        let release_id = self.work_item_version(&p).await?;
+        let tree = self.tree(Some(&release_id)).await?;
+        let existing: BTreeSet<(String, String)> = self
+            .aql(
+                "FOR s IN UNION((FOR x IN @@code RETURN x), (FOR x IN @@tests RETURN x))
+                   RETURN [s.language, s.display_name]",
+                json!({}),
+            )
+            .await?
+            .iter()
+            .map(|r| {
+                (
+                    r[0].as_str().unwrap_or("").to_string(),
+                    r[1].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        let mut proposals = p["proposals"].as_object().cloned().unwrap_or_default();
+        let mut docs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut checked: BTreeSet<String> = BTreeSet::new();
+        let mut one_by_one: Vec<&ProposeVersion> = Vec::new();
+        let mut n = 0usize;
+        for pv in pvs {
+            let name = pv
+                .display_name
+                .clone()
+                .filter(|x| !x.trim().is_empty())
+                .ok_or_else(|| StoreError::Invalid("new code needs display_name".into()))?;
+            let kind = pv
+                .kind
+                .ok_or_else(|| StoreError::Invalid("new code needs kind".into()))?;
+            let language = pv
+                .language
+                .ok_or_else(|| StoreError::Invalid("new code needs language".into()))?;
+            if pv.symbol.is_some()
+                || existing.contains(&(language.as_str().to_string(), name.clone()))
+            {
+                one_by_one.push(pv);
+                continue;
+            }
+            let pkey = self.db.pkey(&new_symbol_key(language, &name))?;
+            if let Some(other) = proposals.get(&pkey) {
+                return Err(StoreError::Invalid(format!(
+                    "`{name}` and `{}` would be the same node ({pkey}): give one another name",
+                    other["display_name"].as_str().unwrap_or("?")
+                )));
+            }
+            let node_id = format!("{}/{pkey}", Self::node_collection(kind));
+            let component = pv
+                .component
+                .as_deref()
+                .map(|c| self.db.pkey(key_of(c)))
+                .transpose()?;
+            // a lock held by another agent session binds an import too
+            if let Some(c) = &component {
+                if checked.insert(c.clone()) {
+                    self.refuse_locked_by_another(&tree, &format!("components/{c}"), &w)
+                        .await?;
+                }
+            }
+            let by = pv.by.clone().unwrap_or_else(|| "agent".into());
+            let attributes = match &pv.attributes {
+                Some(a) if a.is_object() => a.clone(),
+                _ => json!({}),
+            };
+            let content = VersionContent {
+                kind,
+                language,
+                signature: pv.signature.clone(),
+                body: pv.body.clone(),
+                attributes,
+            };
+            let norm = content.normalized();
+            let (vid, mut doc) = self.leaf_version_doc(&node_id, &content, &by)?;
+            self.offload_source(&mut doc).await?;
+            let mut entry = json!({
+                "base_version": null,
+                "symbol": pkey,
+                "node": node_id,
+                "new": true,
+                "display_name": name,
+                "kind": kind,
+                "language": language,
+                "visibility": pv.visibility.unwrap_or_default(),
+                "version": key_of(&vid),
+                "version_id": vid,
+                "signature": norm.signature,
+                "attributes": norm.attributes,
+                "component": component,
+                "member_of": pv.member_of.as_deref().map(|c| self.db.pkey(key_of(c))).transpose()?,
+                "verifies": pv.verifies.iter().map(|r| self.db.pkey(key_of(r))).collect::<Result<Vec<_>>>()?,
+                "tests_for": pv.tests_for.iter().map(|r| self.db.pkey(key_of(r))).collect::<Result<Vec<_>>>()?,
+                "description": pv.description,
+                "by": by,
+                "round": p["rounds"],
+                "at": now_iso(),
+            });
+            if doc["body_ref"].is_object() {
+                entry["body_ref"] = doc["body_ref"].clone();
+            }
+            let vcoll = vid.split_once('/').map(|x| x.0).unwrap_or_default();
+            docs.entry(vcoll.to_string()).or_default().push(doc);
+            proposals.insert(pkey, entry);
+            n += 1;
+        }
+        for (coll, list) in &docs {
+            self.db.insert_many_ignore(coll, list, None).await?;
+        }
+        self.patch_proposal(work_item, json!({"proposals": proposals}))
+            .await?;
+        for pv in one_by_one {
+            self.propose_version(work_item, pv).await?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// Withdraw a proposed version.
     pub async fn withdraw_proposal(&self, work_item: &str, symbol: &str) -> Result<()> {
         let p = self.get_proposal(work_item).await?;
@@ -619,7 +764,8 @@ impl Store {
             })
             .collect();
         // `source` is set by the server, never taken from a request body: only the engine's blind
-        // reviewer or a human in the UI can produce a review that satisfies hard rule 6.
+        // reviewer, a human in the UI, or the project's own review agent answering the review
+        // item it claimed can produce a review that satisfies hard rule 6.
         let review = json!({"round": round, "findings": fs, "summary": summary, "by": by, "at": now_iso(),
                             "source": source, "fingerprint": proposals_fingerprint(&p)});
         reviews.push(review.clone());
@@ -705,15 +851,21 @@ impl Store {
                 });
             }
         }
+        // names and classes do not change below, so they are indexed once
+        let index = kodehub_core::infer::RefIndex::new(&g);
         for (pkey, x) in &proposals {
             let lang: Language =
                 serde_json::from_value(x["language"].clone()).unwrap_or(Language::Rust);
-            let text = format!(
-                "{}\n{}",
-                x["signature"].as_str().unwrap_or(""),
-                x["body"].as_str().unwrap_or("")
-            );
-            let refs = references(&g, pkey, lang, &text);
+            // the text is read from the version: an entry written in bulk carries no body
+            let text = match (
+                x["body"].as_str(),
+                x["version"].as_str().and_then(|v| g.versions.get(v)),
+            ) {
+                (Some(body), _) => format!("{}\n{}", x["signature"].as_str().unwrap_or(""), body),
+                (None, Some(v)) => format!("{}\n{}", v.signature, v.body),
+                (None, None) => String::new(),
+            };
+            let refs = index.references(pkey, lang, &text);
             // keep pins of edges that survive the rewrite (review M6 #10)
             let pins: BTreeMap<(String, CodeEdgeKind), String> = g
                 .edges
@@ -914,10 +1066,17 @@ impl Store {
         let attested = reviews
             .last()
             .map(|r| {
+                // (`project_reviewer`: the session that claimed the review item where the
+                // installation leaves the review role to the project, D-162; it is never
+                // the session that handed the change in)
                 matches!(
                     r["source"].as_str(),
-                    Some("engine_reviewer") | Some("human")
+                    Some("engine_reviewer")
+                        | Some("human")
+                        | Some(crate::handoff::PROJECT_REVIEWER)
                 ) && !authors.contains(r["by"].as_str().unwrap_or(""))
+                    && (r["source"] != crate::handoff::PROJECT_REVIEWER
+                        || r["by"] != p["submitted_session"])
             })
             .unwrap_or(false);
         // a listed requirement whose revision is newer than its covered revision needs a
@@ -1126,6 +1285,28 @@ impl Store {
                 ..Default::default()
             };
             // 1. nodes and versions (each change must still be based on the version it saw)
+            //
+            // New nodes are written together: an import brings thousands, and a request per
+            // node and per edge would hold the transaction open for many minutes.
+            let fresh_keys: Vec<Value> = proposals
+                .iter()
+                .filter(|(_, x)| x["new"] == json!(true))
+                .map(|(pkey, x)| json!(format!("{}/{pkey}", node_coll(&x["kind"]))))
+                .collect();
+            let mut taken: BTreeSet<String> = BTreeSet::new();
+            for chunk in fresh_keys.chunks(1000) {
+                taken.extend(
+                    self.db
+                        .aql("FOR id IN @ids FILTER DOCUMENT(id) != null RETURN id",
+                             json!({"ids": chunk}), Some(&trx))
+                        .await?
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string)),
+                );
+            }
+            let mut fresh: BTreeSet<String> = BTreeSet::new();
+            let mut new_nodes: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
+            let mut new_versions: Vec<Value> = Vec::new();
             for (pkey, x) in &proposals {
                 let coll = node_coll(&x["kind"]);
                 let node_id = format!("{coll}/{pkey}");
@@ -1133,19 +1314,35 @@ impl Store {
                     format!("{}_versions/{}", if coll == "tests" { "test" } else { "code" },
                             x["version"].as_str().unwrap_or_default())
                 });
-                let exists = self.db.get(coll, pkey, Some(&trx)).await.is_ok();
-                if x["new"] != json!(true) {
-                    let cur = base_tree.version(&node_id).map(str::to_string);
-                    let base = x["base_version"].as_str();
-                    if base.is_some() && cur.as_deref() != base {
+                if x["new"] == json!(true) {
+                    if taken.contains(&node_id) {
                         return Err(StoreError::Conflict(format!(
-                            "`{}` changed since it was proposed; re-propose against the current version",
+                            "`{}` was created by another change since this was proposed; re-propose against it",
                             x["display_name"].as_str().unwrap_or(pkey)
                         )));
                     }
-                } else if exists {
+                    // the version was written when it was proposed, with this kind and language
+                    new_nodes.entry(coll).or_default().push(json!({
+                        "_key": pkey, "display_name": x["display_name"], "kind": x["kind"],
+                        "language": x["language"], "visibility": x["visibility"], "tags": [],
+                        "description": x["description"], "created_at": now_iso(),
+                        "created_by": by, "work_item": wi,
+                    }));
+                    new_versions.push(json!({
+                        "_key": edge_key("has_version", &node_id, &format!("{vid}|{wi}")),
+                        "_from": node_id, "_to": vid, "seq": 1, "state": "candidate",
+                        "work_item": wi, "created_at": now_iso(), "created_by": by,
+                    }));
+                    fresh.insert(pkey.clone());
+                    changes.leaves.insert(node_id.clone(), Some(vid.clone()));
+                    accepted.insert(pkey.clone(), key_of(&vid).to_string());
+                    continue;
+                }
+                let cur = base_tree.version(&node_id).map(str::to_string);
+                let base = x["base_version"].as_str();
+                if base.is_some() && cur.as_deref() != base {
                     return Err(StoreError::Conflict(format!(
-                        "`{}` was created by another change since this was proposed; re-propose against it",
+                        "`{}` changed since it was proposed; re-propose against the current version",
                         x["display_name"].as_str().unwrap_or(pkey)
                     )));
                 }
@@ -1153,25 +1350,22 @@ impl Store {
                                        key_of(&vid), Some(&trx)).await?;
                 self.hydrate_source(&mut vdoc).await?;
                 let content = version_content_from_doc(&vdoc)?;
-                if !exists {
-                    self.db.insert(coll, &json!({
-                        "_key": pkey, "display_name": x["display_name"], "kind": x["kind"],
-                        "language": x["language"], "visibility": x["visibility"], "tags": [],
-                        "description": x["description"], "created_at": now_iso(),
-                        "created_by": by, "work_item": wi,
-                    }), Some(&trx)).await.map_err(|e| if e.is_unique_violation() {
-                        StoreError::Conflict(format!("display name `{}` already taken", x["display_name"]))
-                    } else { e })?;
-                } else {
-                    let sym = self.db.get(coll, pkey, Some(&trx)).await?;
-                    if sym["kind"] != json!(content.kind) || sym["language"] != json!(content.language) {
-                        return Err(StoreError::Invalid(format!("version kind/language must match `{pkey}`")));
-                    }
+                let sym = self.db.get(coll, pkey, Some(&trx)).await?;
+                if sym["kind"] != json!(content.kind) || sym["language"] != json!(content.language) {
+                    return Err(StoreError::Invalid(format!("version kind/language must match `{pkey}`")));
                 }
                 self.put_leaf_version(&node_id, &content, by, Some(&wi), Some(&trx)).await?;
                 changes.leaves.insert(node_id.clone(), Some(vid.clone()));
                 accepted.insert(pkey.clone(), key_of(&vid).to_string());
             }
+            for (coll, docs) in &new_nodes {
+                self.db.insert_many_ignore(coll, docs, Some(&trx)).await.map_err(|e| {
+                    if e.is_unique_violation() {
+                        StoreError::Conflict("a display name of this proposal is already taken".into())
+                    } else { e }
+                })?;
+            }
+            self.db.insert_many_ignore("has_version", &new_versions, Some(&trx)).await?;
             // 2. code edges of touched nodes, from the overlay graph
             let id_of = |k: &str| -> String {
                 match g.symbols.get(k).map(|s| s.kind) {
@@ -1180,6 +1374,10 @@ impl Store {
                 }
             };
             for pkey in &touched {
+                // a node that did not exist has no edges to replace
+                if fresh.contains(pkey) {
+                    continue;
+                }
                 let sid = id_of(pkey);
                 for coll in ["calls", "depends_on"] {
                     // what the node called before this change, kept so a rollback of the
@@ -1194,6 +1392,7 @@ impl Store {
                 }
             }
             let touched_set: BTreeSet<&String> = touched.iter().collect();
+            let mut code_edges: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
             for e in &g.edges {
                 if touched_set.contains(&e.from) || touched_set.contains(&e.to) {
                     let coll = e.kind.collection();
@@ -1205,10 +1404,14 @@ impl Store {
                     if let Some(pin) = pin {
                         doc["pinned_version"] = json!(pin);
                     }
-                    self.db.insert_ignore(coll, &doc, Some(&trx)).await?;
+                    code_edges.entry(coll).or_default().push(doc);
                 }
             }
+            for (coll, docs) in &code_edges {
+                self.db.insert_many_ignore(coll, docs, Some(&trx)).await?;
+            }
             // 3. verified_by (requirement → test) and placement of new nodes
+            let mut placed: Vec<Value> = Vec::new();
             for (pkey, x) in &proposals {
                 let sid = id_of(pkey);
                 for r in x["verifies"].as_array().cloned().unwrap_or_default() {
@@ -1234,9 +1437,10 @@ impl Store {
                     };
                     match comp {
                         Some(c) => {
-                            self.db.insert_ignore("contains", &json!({
+                            placed.push(json!({
                                 "_key": edge_key("contains", &c, &sid), "_from": c, "_to": sid,
-                            }), Some(&trx)).await?;
+                            }));
+                            changes.parents.insert(sid.clone(), c);
                         }
                         None => {
                             return Err(StoreError::Invalid(format!(
@@ -1247,6 +1451,7 @@ impl Store {
                     }
                 }
             }
+            self.db.insert_many_ignore("contains", &placed, Some(&trx)).await?;
             // 4. explicit non-code edges
             for e in p["edges"].as_array().cloned().unwrap_or_default() {
                 let coll = e["collection"].as_str().unwrap_or_default();
@@ -1325,8 +1530,26 @@ impl Store {
             Ok(()) => {
                 self.db.commit(&trx).await?;
                 self.trees.lock().unwrap().remove(&pv);
-                // code tests run as soon as a version lands (spec §11.3)
-                if let Some(project) = self.project_id() {
+                // code tests run as soon as a version lands (spec §11.3). Imported code is
+                // taken as it was: there is nothing of Kodehub's to run on it yet, and one
+                // test run per imported node would bury the queue
+                // Where this installation does not test the project (`hub_runs.testing`
+                // false) the gate has just taken the project's own worker's formal results
+                // for exactly these versions at these closure hashes: a run "on landing"
+                // would test the same code again, and nobody here would take it (D-163).
+                // A change accepted past its tests is still queued for that worker.
+                let tested_outside = match self.project_id() {
+                    Some(project) if !bypass_gates => !self
+                        .hub_runs(&project)
+                        .await
+                        .map(|r| r.testing)
+                        .unwrap_or(true),
+                    _ => false,
+                };
+                if let Some(project) = self
+                    .project_id()
+                    .filter(|_| p["import"] != true && !tested_outside)
+                {
                     for sym in accepted.keys() {
                         let id = match g.symbols.get(sym).map(|s| s.kind) {
                             Some(Kind::Test) => format!("tests/{sym}"),

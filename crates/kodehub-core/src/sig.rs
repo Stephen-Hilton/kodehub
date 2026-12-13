@@ -159,12 +159,12 @@ pub fn parse_signature(language: Language, sig: &str) -> ParsedSignature {
                 [t] => (t.trim().to_string(), None),
                 [] => (String::new(), None),
             },
-            Language::Rust => (rest.to_string(), None),
+            _ => (rest.to_string(), None),
         };
         let name = name_part.trim_start_matches("mut ").trim().to_string();
         let (ty, by_ref, mutable) = match language {
             Language::Rust => parse_rust_type_ref(&ty_raw),
-            Language::Python => {
+            _ => {
                 if ty_raw.is_empty() {
                     (
                         TypeSpec::Unsupported {
@@ -356,7 +356,7 @@ pub fn parse_fields(language: Language, body: &str) -> Vec<Field> {
                 }
             }
         }
-        Language::Python => {
+        _ => {
             for line in body.lines() {
                 if line.starts_with(' ') || line.starts_with('\t') {
                     continue; // only class-level annotations

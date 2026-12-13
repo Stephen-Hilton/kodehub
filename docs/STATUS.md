@@ -1,6 +1,6 @@
 # Kodehub — build status
 
-_Last updated by the build agent on 2026-12-11, after step S11 (the completeness review and its per-id record)._
+_Last updated by the build agent on 2026-12-12, after the fix round of step S12 (the UAT: Kodehub in Kodehub, `docs/12-uat-kodehub-in-kodehub.md`)._
 
 This file says what is built and what shows it. The governing documents are the build spec
 (`docs/Kodehub Build Spec - Tiers, Ontology, Releases and UI.md`), its audit and plan
@@ -20,7 +20,21 @@ orchestrator, worker, build Job and test Jobs, an agent task in its own containe
 transcribed in the cluster; then the storage service against SeaweedFS). It begins and ends by
 listing the live hub's users and projects and fails if they differ.
 
-**Last run, 2026-12-11, at the end of step S10 (after its second round of fixes): green**
+**Last run, 2026-12-12, at the end of the fix round of step S12 (the UAT): green** ("make
+check: all green", exit 0, 15:07 to 16:45). In that run: 618 Rust tests passed in 152 result
+lines, none failed and none ignored; 59 web unit tests in 10 files; 55 Playwright tests; the
+MCP drift check found 62 tools identical on both endpoints; the cluster smoke test and the
+SeaweedFS check passed; the live hub had the same 32 users and 34 projects before and after,
+no test database was left, and the KodeHub project in it had the same node and edge counts
+and release root hash. Two runs earlier the same afternoon were not green: one stopped at
+`live-before` on test databases left by test runs that had failed while the fixes were
+written, and one passed every check and failed at `live-after` because a test added in the
+round did not drop its database (it now does). The first pass of S12 had ended with a green
+run in the morning (593 Rust tests, 54 web unit tests, 53 Playwright tests), after one that
+failed at the cluster smoke test because the S3 check's leftover buckets had filled the
+Docker disk (D-161, fixed).
+
+**The run before that, 2026-12-11, at the end of step S10 (after its second round of fixes): green**
 ("make check: all green", exit 0). In that run: the log's 141 Rust result lines add up to 496
 tests passed, none failed and none ignored; 40 web unit tests in 9 files; 34 Playwright tests;
 the MCP drift check found 48 tools identical on both endpoints; the cluster smoke test and the
@@ -47,7 +61,7 @@ the check now fails on any test database, old or new (D-130).
 | S9 Hosted service layer (A5, A6) | yes | `kodehub-server/tests/s9_forward.rs`, `s9_orchestration_agent.rs`, `s9_delivery.rs`, `kodehub-hosted-ops/tests/s9_modules.rs`, `kodehub-hosted-agent/tests/s9_hosted_agent.rs`, `app/e2e/s9_hosted.spec.ts`, `make test-forward` | Outage reservoir, pricing, licensing limits, marketplace, Kodehub's own backup of a hosted core (D-128) |
 | S10 System test | yes | `kodehub-server/tests/s10_system.rs`, `app/e2e/s10_system.spec.ts`, `make fresh-up`, `make live-before` / `live-after` | The live cluster was not deleted to prove `make up`; a second cluster was used (D-130) |
 | S11 Completeness review | yes | The per-id record in section 4 of `docs/11-build-spec-audit-and-plan.md` ("Every id, with its test"): every id with the name of its test. The gaps it closed: `kodehub-server/tests/gaps_api.rs` (9), `kodehub-store/tests/gaps_hub_repair.rs` (3), additions to `a11_documentation.rs`, `s7_guardrails.rs`, `s6_cli.rs`, `s9_modules.rs`, eleven Playwright tests at the end of `app/e2e/s3_ui.spec.ts`, the in-cluster CLI in the cluster smoke test, the hosted layer in `make fresh-up` | The "Not closed" list below and the plan's "Deferred or not built, with reason" table (D-133 to D-141) |
-| S12 Acceptance by use | not yet | | The step after this one |
+| S12 Acceptance by use (the UAT: Kodehub in Kodehub) | yes | `docs/12-uat-kodehub-in-kodehub.md`; the product fixes it led to: `kodehub-server/tests/s12_handoff.rs`, additions to `s6_workflow.rs`, `s6_cli.rs`, `s9_git.rs`, `kodehub-store/tests/s6_queue.rs`, `b1_releases.rs`, `app/e2e/import_large.spec.ts`, `app/e2e/s3_ui.spec.ts` (banner, cadence), `app/src/components/MissionBanner.test.tsx` | The hub cannot build or test this repository from its graph; its tests are run in the repository and reported by the project's worker (D-153, D-166). `docs/12`, section 10 |
 
 ## Gap closure, pass 2 (the second review)
 
@@ -419,7 +433,17 @@ cluster); `s9_git` covers import, export round trip and restore.
 - The orchestration agent reads the health of the namespace's own containers and the hub's
   queue, locks, budgets and backups. It reads no per-node CPU or memory metrics, adds no
   cluster nodes, and cannot move work between machines (D-128).
-- Opaque (non-Rust/Python) imported code stays staged, not decomposed.
+- A file in a language other than Rust or Python is imported whole, as one `module` node; it
+  is not decomposed (D-152).
+- The hub cannot build or test code imported from a multi-package workspace from its graph
+  (D-153, D-166). For such a project `hub_runs.testing` is off: its tests are run where the
+  code is and reported by the project's own worker, and with those results a change passes
+  the acceptance gate (D-162). This is the state of the KodeHub project
+  (`docs/12-uat-kodehub-in-kodehub.md`).
+- Where the hub does not run a project's `review` role, a submitted change is reviewed by
+  the project's own agent through a queued `review` work item (D-162). The hub can tell that
+  the reviewer is another session than the author; it cannot tell more about a customer's
+  agents. `kodehub-worker` is not asked to test a change that is still a proposal.
 - Hash-only referencing inside code bodies, multi-cluster deployment and IDE-grade editing remain
   out of scope.
 - `docker-compose.yml` is obsolete (everything runs in Kind) but still in the tree.

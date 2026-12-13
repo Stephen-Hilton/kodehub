@@ -369,6 +369,11 @@ pub struct GitImport {
     /// The code units the CLI parsed out of the repository on the customer's machine.
     #[serde(default)]
     pub units: Option<Vec<Value>>,
+    /// The C4 mapping, when the person who imports supplies it (`kodehub import --mapping`):
+    /// contexts, containers, and components with the units of each. The hub then places
+    /// the code at once and no import agent is asked.
+    #[serde(default)]
+    pub mapping: Option<Value>,
 }
 
 /// One-time import of a repository into this project (spec §13.1). The hub never clones
@@ -420,6 +425,25 @@ pub async fn git_import(
     let import = kodehub_store::new_key("imp");
     let meta = json!({"repo_url": url, "commit": b.commit});
     let staged = s.store.stage_import(&import, &meta, &units).await?;
+    // a mapping from the importer is applied by the hub in this request, under the caller's
+    // name: only a person may do the import agent's work this way
+    let own_mapping = match &b.mapping {
+        Some(m) if m.is_object() => {
+            if !who.is_human() {
+                return Err(ApiError::forbidden(
+                    "a mapping sent with the import is applied under a person's name: sign in as one, or leave the mapping to the import agent",
+                ));
+            }
+            true
+        }
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "mapping is an object: {contexts, containers, components}",
+            ))
+        }
+        None => false,
+    };
+    let me = who.id();
     let w = s
         .store
         .enqueue(&NewWorkItem {
@@ -430,11 +454,44 @@ pub async fn git_import(
             priority: kodehub_store::queue::PRIORITY_NORMAL,
             task: json!({"import": import, "repo_url": url, "commit": b.commit,
                          "summary": b.summary, "units": brief,
-                         "note": "answer with one import_mapping action naming this import"}),
-            requested_by: Some(who.id()),
+                         "note": if own_mapping { "mapped by the person who imported" }
+                                 else { "answer with one import_mapping action naming this import" }}),
+            requested_by: Some(me.clone()),
+            claimed_by: own_mapping.then(|| me.clone()),
             ..Default::default()
         })
         .await?;
+    let key = w["_key"].as_str().unwrap_or_default().to_string();
+    if let (true, Some(mut mapping)) = (own_mapping, b.mapping) {
+        mapping["import"] = json!(import);
+        let applied = match s.store.apply_import_mapping(&mapping, &key, &me).await {
+            Ok(a) => a,
+            Err(e) => {
+                // nothing of a refused mapping stays in the queue as work for an agent
+                let _ = s.store.cancel_work_item(&key, &me).await;
+                return Err(e.into());
+            }
+        };
+        s.store
+            .complete_work_item(
+                &key,
+                &me,
+                json!(format!(
+                    "Imported {url}: {} code and test node(s) and {} whole file(s), placed with the importer's own mapping.",
+                    applied["imported"], applied["opaque"]
+                )),
+                applied.clone(),
+            )
+            .await?;
+        s.events.emit(
+            "node.changed",
+            json!({"change": "imported", "work_item": key}),
+        );
+        return Ok(Json(
+            json!({"work_item": key, "import": import, "staged": staged,
+                              "state": "done", "applied": applied}),
+        ));
+    }
     Ok(Json(
         json!({"work_item": w["_key"], "import": import, "staged": staged,
                    "state": w["state"]}),

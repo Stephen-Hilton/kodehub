@@ -135,6 +135,8 @@ pub fn render(p: &Prepared, req: &RenderRequest) -> Result<BTreeMap<String, Stri
             .unwrap_or_default();
         let serde = v.attributes.get("serde").and_then(Value::as_bool) != Some(false);
         match s.kind {
+            // a file kept whole is not part of a rendered crate
+            Kind::Module => {}
             Kind::Test => {
                 tests.push(format!(
                     "    {header}\n    #[test]\n    fn {}() {{\n{}\n    }}\n",

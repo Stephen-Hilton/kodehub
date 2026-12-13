@@ -519,6 +519,15 @@ pub fn collect(workdir: &Path, only: &[String]) -> Result<Collected, String> {
                 still_gone.retain(|p| *p != old);
                 out.matched.push((old, u.clone(), signal));
             }
+            // a file in a language kept whole (JSON, YAML, a shell script) that nobody
+            // registered is not code handed in: an agent's own notes and its harness's
+            // settings lie in the working directory too. Such a file becomes a node only
+            // through `kodehub new-file`. Source in a decomposed language is always asked
+            // about, as before.
+            None if !matches!(
+                kodehub_core::nodefile::language_of(u),
+                Some(kodehub_core::model::Language::Rust | kodehub_core::model::Language::Python)
+            ) => {}
             None => out.questions.push(json!({
                 "file": u,
                 "question": format!(
@@ -648,6 +657,30 @@ mod tests {
         .unwrap();
         assert_eq!(w.kept, vec!["src/core/api/math/double.rs".to_string()]);
         assert!(std::fs::read_to_string(&file).unwrap().contains("* 3"));
+    }
+
+    /// What lies in the working directory beside the checked-out files: a file in a
+    /// language kept whole is left alone until `kodehub new-file` names it; source in a
+    /// decomposed language is asked about.
+    #[test]
+    fn an_unregistered_whole_file_is_left_alone_and_unregistered_source_is_asked_about() {
+        let d = checked_out();
+        std::fs::write(d.path().join("notes.json"), "{\"mine\": true}\n").unwrap();
+        std::fs::write(d.path().join("run.sh"), "echo mine\n").unwrap();
+        let c = collect(d.path(), &[]).unwrap();
+        assert!(c.questions.is_empty(), "{c:?}");
+        assert!(c.files.is_empty(), "{c:?}");
+        // registered, the same file is handed in
+        new_file(d.path(), &d.path().join("run.sh"), "math", &[], &[]).unwrap();
+        let c = collect(d.path(), &[]).unwrap();
+        assert!(c.questions.is_empty(), "{c:?}");
+        assert_eq!(c.files.len(), 1, "{c:?}");
+        assert_eq!(c.files[0]["path"], "run.sh");
+        // a Rust file nobody registered is a question
+        std::fs::write(d.path().join("src/extra.rs"), "fn extra() {}\n").unwrap();
+        let c = collect(d.path(), &[]).unwrap();
+        assert_eq!(c.questions.len(), 1, "{c:?}");
+        assert_eq!(c.questions[0]["file"], "src/extra.rs");
     }
 
     #[cfg(unix)]
