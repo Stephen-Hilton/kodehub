@@ -4,6 +4,36 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-168 The hub can keep its graph in an existing ArangoDB system, as a user of its own
+- **Context:** Deploying to a real cluster (khk8s, three machines, Talos) that already runs an
+  ArangoDB cluster for several applications. The owner's rule there, and the request: Kodehub
+  uses an existing ArangoDB system when one is named and brings its own server only when none
+  is; it signs in as one user of its own for every read and write, never as `root`. Three
+  things in the store ruled that out: the database client trusted only the public
+  certificate authorities (the cluster serves TLS with its own); at start the hub created its
+  database through `_system`, which a user with rights on one database may not do; and in a
+  cluster a traversal over edge collections fails unless it names its vertex collections
+  first (ArangoDB error 1521, tried on that cluster, also in a database with one shard).
+- **Decision:** Three changes in `kodehub-store/src/arango.rs`, none of which changes what a
+  single server is sent. `KODEHUB_ARANGO_CA_FILE` names a PEM file trusted in addition to the
+  public authorities. `ensure_database` accepts being refused (401 or 403) when the
+  configured database answers: whoever installed the hub made the database and the user.
+  When the store connects it asks the server's role; behind a coordinator every traversal
+  (`OUTBOUND`, `INBOUND`, `ANY`) is sent with `WITH` and every document collection. The
+  database is expected to be made by the installer with one shard for everything
+  (`sharding: single`) and the replication the owner wants: unique indexes over fields other
+  than the key, and the store's multi-collection transactions, need the one shard. The
+  installer that does this is outside this repository for now
+  (`~/dev/talos_khk8s/kodehub/install.sh`: an existing system or the hub's own; create,
+  upgrade, or replace with a dump); `scripts/k8s.sh` (Kind) is unchanged and still runs the
+  hub's own server as `root`.
+- **Consequence:** Tested as a unit (`a_traversal_names_its_vertex_collections_only_in_a_cluster`)
+  and by the end-to-end smoke test on khk8s against the three-node ArangoDB cluster. Not
+  covered by `make check`: no ArangoDB cluster runs in Kind, so a new query that only a
+  cluster refuses would pass the checks; proposed fix, a cluster in the Kind checks. The
+  list of collections named by `WITH` assumes they all exist, which holds after the schema
+  bootstrap. Backup and restore (`kodehub backup`) against a cluster are not tried.
+
 ## D-167 A release's cached tree is told from the tree of an earlier project of the same id
 - **Context:** Found in the S12 fix round, on the live hub. The KodeHub project was deleted
   and created again; the hub gave it the same id (`kodehub_2`), so its release has the same

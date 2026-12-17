@@ -18,6 +18,7 @@
 //! Traversals need no filter: edges never cross projects, so a walk that starts inside a
 //! project stays there. Global collections (projects, users, work items, …) are untouched.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use kodehub_core::model::{DOCUMENT_COLLECTIONS, EDGE_COLLECTIONS};
@@ -44,6 +45,57 @@ tokio::task_local! {
     /// Who is writing in the current request or task (a user, remote agent or agent id). New
     /// documents are stamped `created_by` with it (N-8); outside any scope it is `system`.
     pub static REQUEST_ACTOR: String;
+}
+
+/// True once the database turned out to be an ArangoDB cluster (a coordinator answers), set
+/// when the store connects (D-168). A process talks to one database server, so one flag.
+static CLUSTER: AtomicBool = AtomicBool::new(false);
+
+/// Whether the database is an ArangoDB cluster.
+pub fn is_cluster() -> bool {
+    CLUSTER.load(Ordering::Relaxed)
+}
+
+/// The HTTP client for the database. `KODEHUB_ARANGO_CA_FILE` names a PEM file with the
+/// certificate authority of a database that serves TLS with its own CA (an existing ArangoDB
+/// cluster, D-168); it is trusted in addition to the public ones. A file that is named but
+/// cannot be used stops the process: connecting without it would only fail later, less clearly.
+fn http_client() -> reqwest::Client {
+    let mut builder = reqwest::Client::builder();
+    if let Ok(path) = std::env::var("KODEHUB_ARANGO_CA_FILE") {
+        if !path.is_empty() {
+            let pem = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("KODEHUB_ARANGO_CA_FILE {path}: {e}"));
+            let certs = reqwest::Certificate::from_pem_bundle(&pem)
+                .unwrap_or_else(|e| panic!("KODEHUB_ARANGO_CA_FILE {path}: {e}"));
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+    }
+    builder.build().expect("the database HTTP client")
+}
+
+/// In a cluster a traversal over edge collections must name the vertex collections it may
+/// visit up front (`WITH a, b`), or the query fails (ArangoDB error 1521). Edges never leave
+/// the collections of the graph, so every document collection is named. A single server needs
+/// none of this and gets the query unchanged.
+fn with_vertex_collections(query: &str, cluster: bool) -> std::borrow::Cow<'_, str> {
+    if !cluster || !is_traversal(query) || query.trim_start().starts_with("WITH ") {
+        return std::borrow::Cow::Borrowed(query);
+    }
+    let mut names: Vec<&str> = DOCUMENT_COLLECTIONS.to_vec();
+    names.extend(crate::schema::global_document_collections());
+    names.sort_unstable();
+    names.dedup();
+    std::borrow::Cow::Owned(format!("WITH {} {query}", names.join(", ")))
+}
+
+/// Whether a query walks edges (`… OUTBOUND|INBOUND|ANY <start> <edges>`).
+fn is_traversal(query: &str) -> bool {
+    query
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| matches!(w, "OUTBOUND" | "INBOUND" | "ANY"))
 }
 
 /// The actor stamped on documents written outside any request.
@@ -342,7 +394,7 @@ pub struct Arango {
 impl Arango {
     pub fn new(cfg: ArangoConfig) -> Self {
         Arango {
-            http: reqwest::Client::new(),
+            http: http_client(),
             cfg,
             project: Arc::new(RwLock::new(None)),
             pinned: false,
@@ -639,6 +691,7 @@ impl Arango {
     }
 
     async fn cursor(&self, query: &str, bind: Value, trx: Option<&str>) -> Result<Vec<Value>> {
+        let query = with_vertex_collections(query, is_cluster());
         let body = json!({"query": query, "bindVars": bind, "batchSize": 1000});
         let mut v = self
             .send_raw(Method::POST, self.db_url("/_api/cursor"), Some(&body), trx)
@@ -659,31 +712,57 @@ impl Arango {
         Ok(out)
     }
 
+    /// The server's version, asked through the hub's own database: its user may have no
+    /// rights on any other (D-168).
     pub async fn version(&self) -> Result<Value> {
-        self.send_raw(
-            Method::GET,
-            format!("{}/_api/version", self.cfg.url),
-            None,
-            None,
-        )
-        .await
+        self.send_raw(Method::GET, self.db_url("/_api/version"), None, None)
+            .await
     }
 
+    /// Make sure the database is there, and learn whether the server is a cluster.
+    ///
+    /// The hub's own database server is used as `root`, which creates the database. On an
+    /// existing ArangoDB system the hub is a user with rights on its own database only, made
+    /// (with the database) by whoever installed the hub: that user may not create databases,
+    /// and need not, when its database answers (D-168).
     pub async fn ensure_database(&self) -> Result<()> {
         let url = format!("{}/_db/_system/_api/database", self.cfg.url);
-        match self
+        let made = self
             .send_raw(
                 Method::POST,
                 url,
                 Some(&json!({"name": self.cfg.database})),
                 None,
             )
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(StoreError::Arango { num: 1207, .. }) => Ok(()), // duplicate name
-            Err(e) => Err(e),
+            .await;
+        match made {
+            Ok(_) => {}
+            Err(StoreError::Arango { num: 1207, .. }) => {} // duplicate name
+            Err(StoreError::Arango {
+                code: 401 | 403, ..
+            }) if self.database_answers().await => {}
+            Err(e) => return Err(e),
         }
+        self.detect_cluster().await;
+        Ok(())
+    }
+
+    /// True when this user can use the configured database.
+    async fn database_answers(&self) -> bool {
+        self.send_raw(Method::GET, self.db_url("/_api/version"), None, None)
+            .await
+            .is_ok()
+    }
+
+    /// Ask the server for its role; a coordinator means a cluster. A server that does not
+    /// answer the question is treated as a single server (the behaviour before D-168).
+    async fn detect_cluster(&self) {
+        let role = self
+            .send_raw(Method::GET, self.db_url("/_admin/server/role"), None, None)
+            .await
+            .ok()
+            .and_then(|v| v["role"].as_str().map(str::to_string));
+        CLUSTER.store(role.as_deref() == Some("COORDINATOR"), Ordering::Relaxed);
     }
 
     pub async fn drop_database(&self) -> Result<()> {
@@ -708,6 +787,7 @@ impl Arango {
     /// (`scannedFull`, `scannedIndex`, …): what the read cost.
     pub async fn aql_with_stats(&self, query: &str, bind: Value) -> Result<(Vec<Value>, Value)> {
         let (q, b) = self.aql_prepare(query, &bind)?;
+        let q = with_vertex_collections(&q, is_cluster());
         let body = json!({"query": q, "bindVars": b, "batchSize": 1000});
         let mut v = self
             .send_raw(Method::POST, self.db_url("/_api/cursor"), Some(&body), None)
@@ -952,6 +1032,43 @@ impl Arango {
 
 #[cfg(test)]
 mod tests {
+    /// D-168: in a cluster a traversal names every vertex collection up front; on a single
+    /// server, and for a query that walks no edges, the text is unchanged.
+    #[test]
+    fn a_traversal_names_its_vertex_collections_only_in_a_cluster() {
+        let walk = "FOR v IN 1..3 OUTBOUND @n @@contains RETURN v";
+        assert_eq!(super::with_vertex_collections(walk, false), walk);
+        let q = super::with_vertex_collections(walk, true);
+        assert!(q.starts_with("WITH "), "{q}");
+        assert!(q.ends_with(walk), "{q}");
+        let named: Vec<&str> = q["WITH ".len()..q.len() - walk.len()]
+            .split(',')
+            .map(str::trim)
+            .collect();
+        for c in ["code", "tests", "projects", "users", "releases"] {
+            assert!(named.contains(&c), "{c} is not named: {q}");
+        }
+        let mut sorted = named.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            named.len(),
+            "a collection is named twice: {q}"
+        );
+        // inbound walks and walks in a subquery count; a plain scan does not
+        assert!(super::with_vertex_collections(
+            "LET k = (FOR c IN 1..1 INBOUND @v contains RETURN c) RETURN k",
+            true
+        )
+        .starts_with("WITH "));
+        let scan = "FOR c IN @@code FILTER c.inbound_calls > 1 RETURN c";
+        assert_eq!(super::with_vertex_collections(scan, true), scan);
+        // a query that already names its collections is left alone
+        let own = "WITH code FOR v IN 1..3 OUTBOUND @n @@contains RETURN v";
+        assert_eq!(super::with_vertex_collections(own, true), own);
+    }
+
     use super::*;
     #[test]
     fn keys_cannot_traverse_paths() {

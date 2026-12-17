@@ -115,6 +115,25 @@ Hosted is the same software with other settings (build spec A5, A6).
   customer handed over. The model credential is the customer's, stored encrypted and given
   to that Job for its run.
 
+## The database
+
+The core brings its own ArangoDB server (`arangodb`, above), and the hub's services use it
+as `root`. The hub can instead keep its graph in an ArangoDB system that already exists, a
+cluster included (D-168). The three services that read the graph (`core-gateway`,
+`core-orchestrator`, `core-scheduler`) take:
+
+| Variable | What it is |
+| --- | --- |
+| `KODEHUB_ARANGO_URL` | The system's address |
+| `KODEHUB_ARANGO_USER`, `KODEHUB_ARANGO_PASSWORD` | The one user the hub signs in as. It needs rights on its database only |
+| `KODEHUB_DB` | The database (default `kodehub`) |
+| `KODEHUB_ARANGO_CA_FILE` | A PEM file with the certificate authority of a system that serves TLS with its own |
+
+Whoever installs the hub creates the database and the user first: a user without rights on
+`_system` cannot create a database, and the hub does not need it to. In a cluster the
+database must keep everything in one shard (`sharding: single`), with the replication factor
+and write concern you want.
+
 ## Where objects are kept
 
 This is a setting, not a deployment choice: Configuration → Object store in the web
