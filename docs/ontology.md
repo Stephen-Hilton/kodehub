@@ -655,6 +655,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `email` | text | `opt` |  |  |
 | `disabled` | boolean | `fill` | `false` | A10.2 name: `status`. Stored as a boolean: false is status active, true is status disabled. |
 | `time_zone` | text | `inh` |  | Its hub chain, then the cluster. |
+| `tutorial_mode` | boolean | `inh` |  | added. The web application explains every term at once on hover. Its hub chain, then the cluster; none set means off. |
+| `hover_help_delay` | integer | `inh` |  | added. Milliseconds the pointer rests before help appears; -1 never. Its hub chain, then the cluster; none set means 2000 (250 in tutorial mode). |
 | `kind` | enum human | `fill` | `"human"` | added |
 | `is_admin` | boolean | `fill` | `false` | added. The first user is the system admin. |
 | `password_hash` | text | `sys` |  | added. Argon2 hash. Never returned by the API. |

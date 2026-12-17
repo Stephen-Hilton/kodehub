@@ -70,6 +70,7 @@ pub fn api() -> Router<AppState> {
                 .delete(identity::delete_me)
                 .patch(identity::patch_me),
         )
+        .route("/api/me/password", post(identity::change_password))
         .route("/api/users", get(identity::users))
         .route("/api/users/{user}/admin", put(identity::set_admin))
         .route(

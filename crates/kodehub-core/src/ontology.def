@@ -66,6 +66,8 @@ node users user global hub:users | A human user.
   email text opt
   disabled boolean fill =false spec:status | Stored as a boolean: false is status active, true is status disabled.
   time_zone text inh | Its hub chain, then the cluster.
+  tutorial_mode boolean inh + | The web application explains every term at once on hover. Its hub chain, then the cluster; none set means off.
+  hover_help_delay integer inh + | Milliseconds the pointer rests before help appears; -1 never. Its hub chain, then the cluster; none set means 2000 (250 in tutorial mode).
   kind enum(human) fill ="human" +
   is_admin boolean fill =false + | The first user is the system admin.
   password_hash text sys + | Argon2 hash. Never returned by the API.

@@ -173,10 +173,10 @@ test("create a project, design it, start the build, configure it, add a use case
   await expect(proj.getByTestId("setting-kickoff")).toBeVisible();
   await expect(page.getByTestId("setting-human_engagement")).toHaveCount(0);
   // every setting explains itself
-  await proj.getByTestId("help-blind_review").click();
-  await expect(proj.getByTestId("help-blind_review-text")).toContainText("without seeing the coder's reasoning");
-  await proj.getByTestId("help-agent_backend").click();
-  await expect(proj.getByTestId("help-agent_backend-text")).toContainText("Recorded calls no model at all");
+  await proj.getByTestId("help-blind_review").hover();
+  await expect(page.getByTestId("help-blind_review-text")).toContainText("without seeing the coder's reasoning");
+  await proj.getByTestId("help-agent_backend").hover();
+  await expect(page.getByTestId("help-agent_backend-text")).toContainText("Recorded calls no model at all");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   // agent caps live on the agent type

@@ -86,8 +86,8 @@ test("H-30 the Backups node says where whole-hub backups go, and backs the hub u
     await openConfiguration(page);
     const backup = await openConfigNode(page, "backup");
     // the explanation: what a whole-hub backup is, its default, who sets it
-    await backup.getByTestId("help-backup_destination").click();
-    const help = backup.getByTestId("help-backup_destination-text");
+    await backup.getByTestId("help-backup_destination").hover();
+    const help = page.getByTestId("help-backup_destination-text");
     await expect(help).toContainText("the entire database and every stored object");
     await expect(help).toContainText("kodehub restore");
     await expect(help).toContainText("Default: none");
@@ -154,8 +154,8 @@ test("O-7 O-8 workers, platforms and the required worker are set and explained o
   await expect(mcp.getByTestId("platform-limits")).toContainText("This cluster (Kind) runs Linux containers only");
   await expect(mcp.getByTestId("platform-limits")).toContainText("Windows tests need a Windows node");
   await expect(mcp.getByTestId("platform-limits")).toContainText("macOS results are reported from outside");
-  await mcp.getByTestId("help-workers").click();
-  const help = mcp.getByTestId("help-workers-text");
+  await mcp.getByTestId("help-workers").hover();
+  const help = page.getByTestId("help-workers-text");
   await expect(help).toContainText("holds no database or storage credential");
   await expect(help).toContainText("a release target passes only with a passing result from its own platform");
   await expect(help).toContainText("complete only after a passing result from each");
@@ -176,9 +176,9 @@ test("O-7 O-8 workers, platforms and the required worker are set and explained o
   await mcp.getByTestId(`agent-worker-${agent.key}`).click();
   await expect.poll(async () => (await get(request, c, "/api/agent-users")).find((a: Json) => a.key === agent.key).worker).toBe(true);
   await expect(required.locator("option", { hasText: name })).toHaveCount(1);
-  await mcp.getByTestId("help-required_worker").click();
-  await expect(mcp.getByTestId("help-required_worker-text")).toContainText("only when every test in it has a passing result reported by that worker");
-  await expect(mcp.getByTestId("help-required_worker-text")).toContainText("Default: none");
+  await mcp.getByTestId("help-required_worker").hover();
+  await expect(page.getByTestId("help-required_worker-text")).toContainText("only when every test in it has a passing result reported by that worker");
+  await expect(page.getByTestId("help-required_worker-text")).toContainText("Default: none");
   await page.keyboard.press("Escape");
   await required.selectOption({ label: name });
   await expect.poll(async () => (await settings(request, c)).required_worker).toEqual(expect.objectContaining({ value: `remote_agents/${agent.key}`, source: `project:${c.project}` }));
@@ -210,8 +210,8 @@ test("H-23 H-13 the guardrail settings are on the project node, with the limits 
   // negotiation: two rounds at most, then priority decides; no model
   const rounds = proj.getByTestId("setting-negotiation_rounds");
   await expect(rounds).toContainText("before the higher-priority work item goes first");
-  await rounds.getByTestId("help-negotiation_rounds").click();
-  await expect(rounds.getByTestId("help-negotiation_rounds-text")).toContainText("No model is asked");
+  await rounds.getByTestId("help-negotiation_rounds").hover();
+  await expect(page.getByTestId("help-negotiation_rounds-text")).toContainText("No model is asked");
   await page.keyboard.press("Escape");
   await rounds.getByTestId("input-negotiation_rounds").fill("3");
   await expect(rounds.getByTestId("error-negotiation_rounds")).toHaveText("at most 2");

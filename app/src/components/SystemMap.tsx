@@ -4,11 +4,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { localKey, type MapData, type MapNode } from "../lib/api";
 import { HEALTH } from "../lib/health";
 import { buildElements, computeLayout, depthForZoom, isLargeMap, isVisible, LEVELS, nodeWidth, shownOnMap, visibleIds } from "../lib/mapModel";
-import { Fit, Layers, Search } from "./icons";
+import { Fit, Layers, nodeIconUrl, Search } from "./icons";
 
 cytoscape.use(fcose);
 
-const GLYPH: Record<string, string> = { function: "ƒ", class: "▣", enum: "◈", trait: "◇", test: "✓" };
+/** A node type's icon drawn at the left of a code, test or use-case node (UI improvements 1.5). */
+const icon = (type: string, color: string) => ({
+  "background-image": nodeIconUrl(type, color), "background-width": 14, "background-height": 14, "background-fit": "none",
+  "background-position-x": 11, "background-position-y": "50%", "background-clip": "none", "background-image-containment": "over",
+}) as unknown as Record<string, never>;
 
 function style(): StylesheetJson {
   const s: StylesheetJson = [
@@ -69,7 +73,8 @@ function style(): StylesheetJson {
         "background-color": "#121a29",
         "border-width": 1.6,
         "border-color": "#64748b",
-        label: (e: cytoscape.NodeSingular) => `${GLYPH[e.data("kind")] ?? "•"}  ${e.data("label")}\n${e.data("sub")}`,
+        label: (e: cytoscape.NodeSingular) => `${e.data("label")}\n${e.data("sub")}`,
+        ...icon("code", "#8b9bff"),
         "text-valign": "center",
         "text-halign": "center",
         "font-family": "'SF Mono', 'JetBrains Mono', Menlo, monospace",
@@ -85,12 +90,13 @@ function style(): StylesheetJson {
       style: {
         shape: "round-rectangle", "corner-radius": "20px", width: (e: cytoscape.NodeSingular) => nodeWidth(String(e.data("label"))), height: 40,
         "background-color": "#211a0c", "border-width": 1.6, "border-color": "#fbbf24", "border-style": "dashed", color: "#fde68a",
-        label: (e: cytoscape.NodeSingular) => `◎ ${e.data("label")}\n${e.data("sub")}`, "text-valign": "center", "text-halign": "center",
+        label: (e: cytoscape.NodeSingular) => `${e.data("label")}\n${e.data("sub")}`, "text-valign": "center", "text-halign": "center",
+        ...icon("use_case", "#fbbf24"),
         "font-size": 11.5, "line-height": 1.35, "text-max-width": "260px",
       },
     },
     { selector: "node.use_case.uc-live", style: { "border-style": "solid", "border-color": "#2fbf8a", "background-color": "#0f2219", color: "#bbf7d0" } },
-    { selector: "node.symbol.k-test", style: { height: 38, "font-size": 11, "background-color": "#0f1522", color: "#aab3c7" } },
+    { selector: "node.symbol.k-test", style: { height: 38, "font-size": 11, "background-color": "#0f1522", color: "#aab3c7", ...icon("test", "#94a3b8") } },
     { selector: "node.symbol.k-class, node.symbol.k-enum, node.symbol.k-trait", style: { "corner-radius": "4px" } },
   ];
   for (const [k, v] of Object.entries(HEALTH)) {

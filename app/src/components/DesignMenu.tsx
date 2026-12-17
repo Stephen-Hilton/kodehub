@@ -205,11 +205,11 @@ export function DesignForm({ f, onClose, onDone, onOpenRequirement }: {
           {named && (
             <label className="form-field"><span className="label">{f.action === "add_use_case" ? "A user…" : "Name"}</span>
               <input className="input" autoFocus required value={name} onChange={(e) => setName(e.target.value)} data-testid="design-name" name="kh-design-name"
-                placeholder={f.action === "add_use_case" ? "checks out a full basket" : f.action === "add_context" ? "Payments" : ""} /></label>
+                placeholder={f.action === "add_use_case" ? "What a user does, e.g. 'checks out a full basket'" : f.action === "add_context" ? "A business area, e.g. 'Payments'" : f.action === "add_child" && child?.level === "container" ? "A deployable unit, e.g. 'checkout-service'" : f.action === "add_child" && child?.level === "component" ? "A part with one job, e.g. 'basket-pricing'" : "A short name"} /></label>
           )}
           <label className="form-field"><span className="label">{f.action === "add_use_case" ? "…and expects" : named ? "Description (optional)" : "What should it do or prove?"}</span>
             <textarea className="textarea" rows={3} autoFocus={!named} required={!named} value={text} onChange={(e) => setText(e.target.value)} data-testid="design-text" name="kh-design-text"
-              placeholder={f.action === "add_test" ? "an empty basket cannot be checked out" : f.action === "add_code" ? "a function that totals the basket with tax" : ""} /></label>
+              placeholder={f.action === "add_test" ? "What the test proves, e.g. 'an empty basket cannot be checked out'" : f.action === "add_code" ? "What the code does, e.g. 'a function that totals the basket with tax'" : f.action === "add_use_case" ? "What the user sees, e.g. 'an order number and a receipt by e-mail'" : "What it is for, e.g. 'Takes payments and refunds; never stores card numbers'"} /></label>
           {(f.action === "add_test" || f.action === "add_code") && <div className="faint" style={{ fontSize: 12 }}>Agents write {f.action === "add_test" ? "tests" : "code"}; this queues the work with your description.</div>}
         </div>
         <div className="pop-foot"><span className="spacer" /><button className="btn sm ghost-btn" type="button" onClick={onClose}>Cancel</button>
@@ -248,10 +248,10 @@ export function AddRequirement({ node, x, y, nodeLeft, onClose, onDone, onOpenRe
           ))}
         </div>
         <label className="form-field"><span className="label">Title</span>
-          <input className="input" autoFocus required value={title} onChange={(e) => setTitle(e.target.value)} data-testid="req-title" name="kh-req-title" placeholder="Orders are never lost" /></label>
+          <input className="input" autoFocus required value={title} onChange={(e) => setTitle(e.target.value)} data-testid="req-title" name="kh-req-title" placeholder="A short name, e.g. 'Orders are never lost'" /></label>
         <label className="form-field"><span className="label">Statement</span>
           <textarea className="textarea" rows={3} required value={statement} onChange={(e) => setStatement(e.target.value)} data-testid="req-statement" name="kh-req-statement"
-            placeholder="Once checkout confirms an order, it survives the loss of any one machine." /></label>
+            placeholder="What must be true, e.g. 'Once checkout confirms an order, it survives the loss of any one machine.'" /></label>
       </div>
       <div className="pop-foot"><span className="spacer" />
         <button className="btn sm ghost-btn" type="button" disabled={busy || !title || !statement} onClick={(e) => save(e, true)} title="Save, then add examples and edge cases">Save and add detail</button>

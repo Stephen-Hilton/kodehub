@@ -86,8 +86,8 @@ test("C-9, C-11, C-12 one granularity setting, six levels, and a warning on the 
   await expect(git).toContainText("Git sync");
 
   // the explanation: who runs it, one commit per sync, complete first, pull makes a work item
-  await git.getByTestId("help-git").click();
-  const help = git.getByTestId("help-git-text");
+  await git.getByTestId("help-git").hover();
+  const help = page.getByTestId("help-git-text");
   await expect(help).toContainText("Kodehub's servers never reach into Git");
   await expect(help).toContainText("one sync is one Git commit");
   await expect(help).toContainText("tagged with the release label");

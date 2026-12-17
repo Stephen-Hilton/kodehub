@@ -3,8 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./theme.css";
 import { Eye, Logo, X } from "./components/icons";
 import { MissionBanner } from "./components/MissionBanner";
+import { AppHeader } from "./components/AppHeader";
 import { DesignForm, DesignMenu, DesignNodeBody, UseCaseBody, type FormState } from "./components/DesignMenu";
 import { Help } from "./components/Help";
+import { PrefsProvider, prefsFromMe } from "./components/ui";
 import { NodeBadges, type BadgeClick } from "./components/NodeBadges";
 import { NodeOverlay, Popover } from "./components/NodeOverlays";
 import { NodePanel } from "./components/NodePanel";
@@ -17,7 +19,6 @@ import { TimeSlider } from "./components/TimeSlider";
 import { ToastProvider, useToast } from "./components/Toasts";
 import { api, session, type DocStatus, type Json, type MapNode } from "./lib/api";
 import { docHash } from "./lib/docs";
-import { setTimeZone, timeZone, validTimeZone } from "./lib/health";
 import { When } from "./components/When";
 import { onKodehubEvent, useKodehub } from "./lib/useKodehub";
 import { CONFIGURATION_LABEL, DESIGN_LABEL } from "./lib/labels";
@@ -38,75 +39,33 @@ const TABS: { id: Screen; label: string }[] = [
   { id: "configuration", label: CONFIGURATION_LABEL },
 ];
 
-/** The signed-in user, and the one thing about them the application itself uses: the time zone
- *  exact times are shown in. It is an inherited property (build spec N-5, N-17): the user's
- *  own value, else their hub's, else the cluster's. The user is not a node of either graph,
- *  so this lives on their name. */
-function Account({ me }: { me: Json }) {
-  const toast = useToast();
-  const [open, setOpen] = useState(false);
-  const [tz, setTz] = useState<Json>(me?.time_zone ?? null);
-  const [draft, setDraft] = useState("");
-  const ref = useRef<HTMLSpanElement>(null);
-  // set while rendering, so this popover and every time drawn after it use the new zone at once
-  setTimeZone(tz?.value);
-  useEffect(() => {
-    if (!open) return;
-    setDraft(tz && !tz.inherited && typeof tz.value === "string" ? tz.value : "");
-    const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener("mousedown", away);
-    return () => document.removeEventListener("mousedown", away);
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const id = me?.principal?.user ? `users/${me.principal.user}` : null;
-  const own = !!tz && tz.value != null && !tz.inherited;
-  const bad = !!draft.trim() && !validTimeZone(draft.trim());
-  const save = (value?: string) => {
-    if (!id) return;
-    api.setAccountInherited(id, "time_zone", value).then((r) => { setTz(r); toast("success", value ? `Times are shown in ${value}` : "Your time zone is inherited again"); })
-      .catch((e) => toast("error", (e as Error).message));
-  };
-  return (
-    <span className="account" ref={ref}>
-      <button className="btn sm ghost-btn" data-testid="me" title="Your account" onClick={() => setOpen((o) => !o)}>{me?.user?.display_name}</button>
-      {open && (
-        <span className="account-pop glass" role="dialog" aria-label="Your account" data-testid="account-pop">
-          <b>Time zone</b>
-          <span className="faint" data-testid="me-time-zone-now">Exact times are shown in <span className="mono">{timeZone()}</span>{tz?.value == null ? " (this browser's; none is set)" : own ? " (set on your account)" : ` (inherited from ${tz.via === "cluster" ? "the installation" : `the hub ${String(tz.source ?? "").replace("hubs/", "")}`})`}.</span>
-          <form className="row" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (!bad && draft.trim()) save(draft.trim()); }}>
-            <input className={`input ${bad ? "invalid" : ""}`} style={{ flex: 1 }} placeholder="Europe/Paris, America/New_York, UTC" value={draft} onChange={(e) => setDraft(e.target.value)} data-testid="me-time-zone" name="kh-time-zone" />
-            <button className="btn sm primary" disabled={bad || !draft.trim()} data-testid="me-time-zone-save">Save</button>
-            <button type="button" className="btn sm ghost-btn" disabled={!own} data-testid="me-time-zone-clear" title="Remove your own time zone and inherit it again" onClick={() => save(undefined)}>Clear</button>
-          </form>
-          <span className="faint">Default: none of your own, so your hub's or the installation's applies. Set one when you work in another zone than your team. Hover a time such as “5m ago” to see it exactly.</span>
-        </span>
-      )}
-    </span>
-  );
-}
-
-/** Project switcher, screens and the signed-in user (spec §8.4). */
-function TopNav({ screen, setScreen, me, projects, project, onProject, attention }: {
-  screen: Screen; setScreen: (s: Screen) => void; me: Json; projects: Json[]; project: string | null; onProject: (id: string) => void; attention: number;
+/** The project's own header (UI improvements 2.4, 5.1): which project, its screens, and its
+ *  philosophy and figures. On All projects it holds only the project switcher, set to "All
+ *  projects", and nothing that belongs to one project. */
+function TopNav({ screen, setScreen, projects, project, onProject, attention, status }: {
+  screen: Screen; setScreen: (s: Screen) => void; projects: Json[]; project: string | null; onProject: (id: string) => void; attention: number;
+  status: React.ReactNode;
 }) {
+  const all = screen === "projects" || !project;
   return (
     <nav className="topnav" data-testid="topnav">
-      <button className={`btn sm ghost-btn home-btn ${screen === "page" ? "on" : ""}`} onClick={() => { if (window.location.hash) window.location.hash = ""; setScreen("page"); }} data-testid="project-home"
-        title="The project page: what this project is, its releases and its documents" aria-label="Project page"><Logo size={16} /></button>
-      <select className="input project-switch" value={project ?? ""} onChange={(e) => (e.target.value === "__all" ? setScreen("projects") : onProject(e.target.value))}
+      {!all && <button className={`btn icon sm ghost-btn home-btn ${screen === "page" ? "on" : ""}`} onClick={() => { if (window.location.hash) window.location.hash = ""; setScreen("page"); }} data-testid="project-home"
+        title="Project page: what this project is, its releases and documents" aria-label="Project page"><Logo size={16} /></button>}
+      <select className="input project-switch" value={all ? "__all" : project ?? ""} onChange={(e) => (e.target.value === "__all" ? setScreen("projects") : onProject(e.target.value))}
         data-testid="project-switch" aria-label="Project">
+        <option value="__all">All projects</option>
         {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        <option value="__all">All projects…</option>
       </select>
-      <div className="tabs">
-        {TABS.map((t) => (
-          <button key={t.id} className={`tab ${screen === t.id ? "on" : ""}`} onClick={() => setScreen(t.id)} data-testid={`tab-${t.id}`}>
-            {t.label}{t.id === "work" && attention > 0 && <span className="tab-count">{attention}</span>}
-          </button>
-        ))}
-      </div>
-      <span className="spacer" />
-      <Account me={me} />
-      <button className="btn sm ghost-btn" data-testid="sign-out" onClick={() => api.logout().finally(() => { session.set(null); session.setProject(null); window.location.reload(); })}>Sign out</button>
+      {!all && (
+        <div className="tabs">
+          {TABS.map((t) => (
+            <button key={t.id} className={`tab ${screen === t.id ? "on" : ""}`} onClick={() => setScreen(t.id)} data-testid={`tab-${t.id}`}>
+              {t.label}{t.id === "work" && attention > 0 && <span className="tab-count">{attention}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {!all ? status : <span className="spacer" />}
     </nav>
   );
 }
@@ -301,10 +260,11 @@ function Shell({ me }: { me: Json }) {
 
   return (
     <div className="app v01" style={{ gridTemplateRows: terminalOpen ? "auto auto minmax(0,1fr) auto auto auto" : undefined }}>
-      <MissionBanner mission={data.map?.mission} requirements={data.requirements} connected={data.connected}
-        openProposals={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} loaded={data.loaded} />
-      <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} me={me} projects={projects}
-        project={project} onProject={openProject} attention={attention} />
+      <AppHeader me={me} connected={data.connected} onAllProjects={() => { setScreen("projects"); setBadge(null); setSelected(null); }} />
+      <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} projects={projects}
+        project={project} onProject={openProject} attention={attention}
+        status={<MissionBanner mission={data.map?.mission} requirements={data.requirements}
+          openProposals={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} loaded={data.loaded} />} />
       <div className="main single">
         {screen === "page" && project && (
           <ProjectPage project={project} name={projects.find((p) => p.id === project)?.name} onRendered={() => setPageRendered(true)}
@@ -393,16 +353,16 @@ function Shell({ me }: { me: Json }) {
           onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} onOpenDocPage={openDocPage} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
-      <TimeSlider events={data.timeline} at={at} compareAt={compareAt}
+      {screen !== "projects" && project && data.timeline.length > 1 && <TimeSlider events={data.timeline} at={at} compareAt={compareAt}
         onPick={(t, cmp) => {
           const current = data.versions.find((v) => v.current)?._id;
           if (cmp && at) setCompareAt(t);
           else { setAt(t === current ? null : t); setCompareAt(null); setSelected(null); setScreen("map"); }
         }}
-        onLive={() => { setAt(null); setCompareAt(null); }} />
+        onLive={() => { setAt(null); setCompareAt(null); }} />}
       <StatusBar environment={environment} setEnvironment={setEnvironment} environments={data.environments} settings={data.settings} health={health}
         onSetToken={(t) => api.patchAgents({ token_env: t }).then(() => toast("success", t ? `New agent work will use ${t}` : "Agents will use the claude CLI login")).catch((e) => toast("error", e.message))}
-        project={project} admin={!!me?.principal?.is_admin} onConfigure={() => setScreen("configuration")}
+        project={screen === "projects" ? null : project} admin={!!me?.principal?.is_admin} onConfigure={() => setScreen("configuration")}
         onReleases={() => setScreen("configuration")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
       {terminalOpen && <TerminalDock onClose={() => setTerminalOpen(false)} resizer={null} />}
       {editor && editor.key && <ReqHighlight k={editor.key} set={setSelectedReq} />}
@@ -443,7 +403,7 @@ function AuthGate() {
   }, [check]);
   if (state === "checking") return null;
   if (state === "signed-out") return <SignIn onSignedIn={check} />;
-  return <Shell me={me} />;
+  return <PrefsProvider initial={prefsFromMe(me)}><Shell me={me} /></PrefsProvider>;
 }
 
 export function App() {

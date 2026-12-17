@@ -43,14 +43,14 @@ function ExampleList({ items, onChange, testid }: { items: Ex[]; onChange: (v: E
         return (
           <div className={`example ${e.isNew ? "new" : ""}`} key={i}>
             <div className="row">
-              <input className="input" placeholder="Description (e.g. A locked account must also return invalid_credentials)"
+              <input className="input" placeholder="What this case shows, e.g. 'A locked account with the right password is refused'"
                 value={e.description} onChange={(ev) => set({ description: ev.target.value })} autoFocus={e.isNew}
                 data-testid={`${testid}-desc-${i}`} />
               <button className="btn icon ghost-btn" aria-label="Remove" onClick={() => onChange(items.filter((_, j) => j !== i))}><X size={13} /></button>
             </div>
             <div className="example-io">
-              <textarea className="textarea" placeholder='input — JSON (e.g. {"username": "alice"}) or text' rows={2} value={e.input} onChange={(ev) => set({ input: ev.target.value })} data-testid={`${testid}-input-${i}`} />
-              <textarea className="textarea" placeholder="expected" rows={2} value={e.expected} onChange={(ev) => set({ expected: ev.target.value })} data-testid={`${testid}-expected-${i}`} />
+              <textarea className="textarea" placeholder='Input: JSON or text, e.g. {"username": "alice", "password": "right"}' rows={2} value={e.input} onChange={(ev) => set({ input: ev.target.value })} data-testid={`${testid}-input-${i}`} />
+              <textarea className="textarea" placeholder='Expected result, e.g. {"error": "invalid_credentials"}' rows={2} value={e.expected} onChange={(ev) => set({ expected: ev.target.value })} data-testid={`${testid}-expected-${i}`} />
             </div>
           </div>
         );
@@ -211,21 +211,21 @@ export function RequirementEditor({ reqKey, tags, focusEdgeCase, onClose, onCrea
           ) : tab === "anatomy" ? (
             <>
               <label className="label">Title</label>
-              <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="R3 — Short name" data-testid="req-title" />
+              <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A short name, e.g. 'Locked accounts cannot sign in'" data-testid="req-title" />
               <label className="label">Statement</label>
-              <textarea className="textarea" value={statement} onChange={(e) => setStatement(e.target.value)} placeholder="What must be true" data-testid="req-statement" />
+              <textarea className="textarea" value={statement} onChange={(e) => setStatement(e.target.value)} placeholder="What must be true, e.g. 'A locked account is refused with the same error as a wrong password'" data-testid="req-statement" />
               <label className="label">Intent</label>
-              <textarea className="textarea" value={intent} onChange={(e) => setIntent(e.target.value)} placeholder="Why it exists" />
+              <textarea className="textarea" value={intent} onChange={(e) => setIntent(e.target.value)} placeholder="Why it exists, e.g. 'So an attacker cannot learn which accounts exist'" />
               {creating && (
                 <>
                   <label className="label">Tags</label>
                   <input className="input" list="req-tags" value={tagText} onChange={(e) => setTagText(e.target.value)}
-                    placeholder="comma separated, e.g. secure-authentication" data-testid="req-tags" />
+                    placeholder="Labels that group requirements, comma separated, e.g. secure-authentication, audit" data-testid="req-tags" />
                   <datalist id="req-tags">{tags.map((g) => <option key={g.tag} value={g.tag} />)}</datalist>
                 </>
               )}
               <h4>Constraints</h4>
-              <StringList items={constraints} onChange={setConstraints} placeholder="A rule or limit" />
+              <StringList items={constraints} onChange={setConstraints} placeholder="A rule or limit, e.g. 'Only applies to admin users'" />
               <h4>Examples</h4>
               <ExampleList items={examples} onChange={setExamples} testid="examples" />
               <button className="btn sm ghost-btn" style={{ marginTop: 6 }} onClick={() => setExamples([...examples, { description: "", input: "", expected: "", isNew: true }])}>
@@ -240,7 +240,7 @@ export function RequirementEditor({ reqKey, tags, focusEdgeCase, onClose, onCrea
                 </button>
               </div>
               <h4>Out of scope</h4>
-              <StringList items={outOfScope} onChange={setOutOfScope} placeholder="Deliberately not covered" />
+              <StringList items={outOfScope} onChange={setOutOfScope} placeholder="Deliberately not covered, e.g. 'Password reset by e-mail'" />
               {orig && (
                 <>
                   <h4>Verified by</h4>

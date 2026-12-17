@@ -649,6 +649,53 @@ impl Store {
         Ok(public_user(&u))
     }
 
+    /// Change the name a person is shown by (A10.2 `users.display_name`). Empty is refused.
+    pub async fn set_display_name(&self, user: &str, name: &str) -> Result<Value> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            return Err(StoreError::Invalid(
+                "display name: 1 to 80 characters".into(),
+            ));
+        }
+        let u = self
+            .g_patch(USERS, user, &json!({"display_name": name}))
+            .await?;
+        Ok(public_user(&u))
+    }
+
+    /// A person changes their own password: the current one must be right. Every other
+    /// session of theirs ends (one that knew the old password may not keep going); the
+    /// session the change was made from (`keep`, its token) stays signed in.
+    pub async fn change_password(
+        &self,
+        user: &str,
+        current: &str,
+        new: &str,
+        keep: Option<&str>,
+    ) -> Result<()> {
+        let u = self.get_user(user).await?;
+        if u["kind"] != "human" {
+            return Err(StoreError::Invalid("only a person has a password".into()));
+        }
+        if !verify_password(current, u["password_hash"].as_str().unwrap_or("")) {
+            return Err(StoreError::Invalid("the current password is wrong".into()));
+        }
+        if current == new {
+            return Err(StoreError::Invalid(
+                "the new password is the same as the current one".into(),
+            ));
+        }
+        let hash = hash_password(new)?;
+        self.g_patch(USERS, user, &json!({"password_hash": hash}))
+            .await?;
+        self.g_aql(
+            "FOR s IN @@s FILTER s.user == @u AND s._key != @keep REMOVE s IN @@s",
+            json!({"@s": SESSIONS, "u": user, "keep": keep.map(token_key).unwrap_or_default()}),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Set or clear (`None`) the public profile a remote agent points at (A10.2
     /// `remote_agents.profile`, optional): where its signed, versioned agent profile is
     /// published. The hub stores the reference; it does not fetch it.

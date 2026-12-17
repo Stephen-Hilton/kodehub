@@ -282,8 +282,8 @@ test("C1.3 the Recorded backend is explained", async ({ page, request }) => {
   const proj = await openConfigNode(page, "project");
   const row = proj.getByTestId("setting-agent_backend");
   await expect(row.locator("option")).toHaveText(["Claude Code", "API", "Recorded (demo and tests)"]);
-  await row.getByTestId("help-agent_backend").click();
-  const help = row.getByTestId("help-agent_backend-text");
+  await row.getByTestId("help-agent_backend").hover();
+  const help = page.getByTestId("help-agent_backend-text");
   await expect(help).toContainText("Recorded calls no model at all");
   await expect(help).toContainText("replay answers saved in a recording");
   await expect(help).toContainText("needs no credentials");
@@ -332,18 +332,18 @@ test("C1.5 every setting has a help icon that explains it", async ({ page, reque
   await expect(proj.locator('[data-testid^="setting-"]')).toHaveCount(shownHere.length);
   for (const key of shownHere) {
     const row = proj.getByTestId(`setting-${key}`);
-    await expect(row.locator(".help-btn"), key).toHaveCount(1);
-    await row.getByTestId(`help-${key}`).click();
-    const text = (await row.getByTestId(`help-${key}-text`).innerText()).trim();
+    await expect(row.locator(".help-i"), key).toHaveCount(1);
+    await row.getByTestId(`help-${key}`).hover();
+    const text = (await page.getByTestId(`help-${key}-text`).innerText()).trim();
     expect(text, key).toMatch(/Default: /);
     expect(text.length, `${key}: "${text}"`).toBeGreaterThan(120);
     expect(text, key).toBe(PROJECT_SETTINGS.find((d) => d.key === key)!.help.join("\n"));
-    await row.getByTestId(`help-${key}`).click();
-    await expect(row.getByTestId(`help-${key}-text`)).toHaveCount(0);
+    await page.mouse.move(1, 1);
+    await expect(page.getByTestId(`help-${key}-text`)).toHaveCount(0);
   }
   // the example from the review: seven words are not enough to decide
-  await proj.getByTestId("help-blind_review").click();
-  const blind = proj.getByTestId("help-blind_review-text");
+  await proj.getByTestId("help-blind_review").hover();
+  const blind = page.getByTestId("help-blind_review-text");
   await expect(blind).toContainText("a separate review agent checks it without seeing the coder's reasoning");
   await expect(blind).toContainText("costs one more agent run per change");
   await expect(blind).toContainText("Off: changes promote as soon as their tests pass");
@@ -354,16 +354,16 @@ test("C1.5 every setting has a help icon that explains it", async ({ page, reque
   for (const id of await nodeIds(page, "__kodehubConfigCy")) {
     if (id === "project") continue;
     const overlay = await openConfigNode(page, id);
-    const icons = overlay.locator(".help-btn");
+    const icons = overlay.locator(".help-i");
     const n = await icons.count();
     expect(n, `the ${id} node explains itself`).toBeGreaterThan(0);
     for (let i = 0; i < n; i++) {
       const testid = await icons.nth(i).getAttribute("data-testid");
       expect(testid, `a help icon on ${id} has no test id`).toMatch(/^help-/);
-      await icons.nth(i).click();
-      const text = (await overlay.getByTestId(`${testid}-text`).innerText()).trim();
+      await icons.nth(i).hover();
+      const text = (await page.getByTestId(`${testid}-text`).innerText()).trim();
       expect(text.length, `${id} ${testid}: "${text}"`).toBeGreaterThan(80);
-      await icons.nth(i).click();
+      await page.mouse.move(1, 1);
       explained.push(testid!);
     }
   }
@@ -373,8 +373,8 @@ test("C1.5 every setting has a help icon that explains it", async ({ page, reque
     ["schedules", "help-test_budget_pct", /Default: 30%/], ["backup", "help-db_backup_hours", /Default: every 24 hours/], ["env:prod", "help-env", /Default order: dev, test, qa, preprod, prod/],
   ] as const) {
     const overlay = await openConfigNode(page, id);
-    await overlay.getByTestId(testid).click();
-    await expect(overlay.getByTestId(`${testid}-text`)).toContainText(expected);
+    await overlay.getByTestId(testid).hover();
+    await expect(page.getByTestId(`${testid}-text`)).toContainText(expected);
     await page.keyboard.press("Escape");
   }
   expect(explained).toEqual(expect.arrayContaining(["help-agent-cap", "help-agent-prompt", "help-agent-permissions", "help-test_cadence", "help-test_budget_pct",
@@ -516,8 +516,8 @@ test("C1.7 creating a project starts nothing; a person starts the build", async 
   const row = proj.getByTestId("setting-kickoff");
   await expect(row.getByTestId("input-kickoff")).not.toBeChecked();
   await expect(row).toContainText("from default");
-  await row.getByTestId("help-kickoff").click();
-  const help = row.getByTestId("help-kickoff-text");
+  await row.getByTestId("help-kickoff").hover();
+  const help = page.getByTestId("help-kickoff-text");
   await expect(help).toContainText("an architect agent tidies a spoken philosophy and evaluates the requirements, then one planning agent per context plans its containers and components");
   await expect(help).toContainText("the planners queue the test writers, and the test writers the coders");
   await expect(help).toContainText("Default: off. Creating a project starts no agents");
@@ -528,7 +528,7 @@ test("C1.7 creating a project starts nothing; a person starts the build", async 
   expect(await get(request, c, "/api/work-items")).toEqual([]);
   await page.getByTestId("tab-map").click();
   await expect(page.getByTestId("start-build-bar")).toContainText("Nothing is being built yet");
-  await page.getByTestId("help-start-build").click();
+  await page.getByTestId("help-start-build").hover();
   await expect(page.getByTestId("help-start-build-text")).toContainText("Creating a project never starts agents on its own");
   await page.keyboard.press("Escape");
   await page.getByTestId("start-build").click();
@@ -1049,9 +1049,9 @@ test("C3.3 the \"path of\" pill explains itself and closes and reopens the same 
   expect(tip).toContain("The path of this requirement: the nodes it applies to, everything beneath them, and the tests that verify it are lit");
   expect(tip).toContain("× clears it");
   // and the help icon says the same at more length, including how it goes away
-  await pill.getByTestId("help-path").click();
-  await expect(pill.getByTestId("help-path-text")).toContainText("It appears when you select or open a requirement, and stays until you clear it with ×, press Escape, or choose another requirement");
-  await pill.getByTestId("help-path").click();
+  await pill.getByTestId("help-path").hover();
+  await expect(page.getByTestId("help-path-text")).toContainText("It appears when you select or open a requirement, and stays until you clear it with ×, press Escape, or choose another requirement");
+  await page.mouse.move(2, 2);
   await expect.poll(async () => (await lit()).hl).toBeGreaterThan(3);
   const first = { text: await pill.innerText(), ...(await lit()) };
 
@@ -1394,6 +1394,7 @@ test("N-16 the ontology view shows nested hubs, and the admin manages hubs, defa
   await page.reload();
   await expect(page.getByTestId("topnav")).toBeVisible();
   await page.getByTestId("me").click();
+  await page.getByTestId("menu-settings").click();
   const account = page.getByTestId("account-pop");
   await expect(account.getByTestId("me-time-zone-now")).toContainText("Europe/Paris");
   await expect(account.getByTestId("me-time-zone-now")).toContainText(`inherited from the hub ${salesKey}`);
@@ -1419,6 +1420,7 @@ test("N-16 the ontology view shows nested hubs, and the admin manages hubs, defa
 
   // put things back: the user's own zone cleared, the user in the top hub, no default left
   await page.getByTestId("me").click();
+  await page.getByTestId("menu-settings").click();
   await account.getByTestId("me-time-zone-clear").click();
   await expect(account.getByTestId("me-time-zone-now")).toContainText("Europe/Paris");
   for (const [method, url, data] of [
@@ -1529,11 +1531,11 @@ test("C1.5 every control of the Git sync, Credentials and Object store nodes has
   await openApp(page, c);
   await openConfiguration(page);
   const reads = async (overlay: Locator, testid: string, expected: RegExp) => {
-    await overlay.getByTestId(testid).click();
-    const text = (await overlay.getByTestId(`${testid}-text`).innerText()).trim();
+    await overlay.getByTestId(testid).hover();
+    const text = (await page.getByTestId(`${testid}-text`).innerText()).trim();
     expect(text.length, `${testid}: "${text}"`).toBeGreaterThan(120);
     expect(text, testid).toMatch(expected);
-    await overlay.getByTestId(testid).click();
+    await page.mouse.move(1, 1);
   };
   const idOf = async (kind: string) => (await nodeIds(page, "__kodehubConfigCy", `.k-${kind}`))[0];
 
@@ -1545,13 +1547,13 @@ test("C1.5 every control of the Git sync, Credentials and Object store nodes has
   await expect(git.getByTestId("setting-git_sync_timer_minutes")).toBeVisible();
   await reads(git, "help-git_sync_timer_minutes", /Default: 15/);
   // one help icon for each control, besides the node's own
-  expect(await git.locator(".help-btn").count()).toBeGreaterThanOrEqual(await git.locator("input:visible, select:visible").count() + 1);
+  expect(await git.locator(".help-i").count()).toBeGreaterThanOrEqual(await git.locator("input:visible, select:visible").count() + 1);
 
   const cred = await openConfigNode(page, await idOf("credentials"));
   await reads(cred, "help-credential-kind", /Default: API key/);
   await reads(cred, "help-credential-scope", /Default: this project/);
   await reads(cred, "help-credential-secret", /encrypted/);
-  expect(await cred.locator(".help-btn").count()).toBeGreaterThanOrEqual(await cred.locator("input:visible, select:visible").count() + 1);
+  expect(await cred.locator(".help-i").count()).toBeGreaterThanOrEqual(await cred.locator("input:visible, select:visible").count() + 1);
 
   const store = await openConfigNode(page, await idOf("storage"));
   await reads(store, "help-object-store-select", /Default: this hub's own disk/);
@@ -1571,8 +1573,8 @@ test("C1.3 the status bar shows the backend the project's agents follow, with th
   // nothing set on the project: the installation's default (the e2e hub runs recorded)
   await expect(shown).toHaveAttribute("data-backend", "recorded");
   await expect(bar.getByTestId("backend-select"), "one place sets it").toHaveCount(0);
-  await bar.getByTestId("help-backend-status").click();
-  const help = bar.getByTestId("help-backend-status-text");
+  await bar.getByTestId("help-backend-status").hover();
+  const help = page.getByTestId("help-backend-status-text");
   await expect(help).toContainText("Recorded calls no model at all");
   await expect(help).toContainText("the installation's default");
   await page.keyboard.press("Escape");
@@ -1695,10 +1697,10 @@ test("F-3 the compute level of an agent type is chosen on its node", async ({ pa
   const coding = await openConfigNode(page, "agent:coding");
   const select = coding.getByTestId("agent-compute-select");
   await expect(select).toHaveValue("");
-  await coding.getByTestId("help-agent-compute").click();
-  await expect(coding.getByTestId("help-agent-compute-text")).toContainText("Default: the small default every job gets");
-  await expect(coding.getByTestId("help-agent-compute-text")).toContainText("Large: cpu 2, memory 4Gi");
-  await coding.getByTestId("help-agent-compute").click();
+  await coding.getByTestId("help-agent-compute").hover();
+  await expect(page.getByTestId("help-agent-compute-text")).toContainText("Default: the small default every job gets");
+  await expect(page.getByTestId("help-agent-compute-text")).toContainText("Large: cpu 2, memory 4Gi");
+  await coding.getByTestId("help-agent-compute").hover();
   await select.selectOption("large");
   await expect.poll(stored).toEqual({ coding: "large" });
   await expect(select).toHaveValue("large");
@@ -1926,9 +1928,9 @@ test("H-8 H-10 H-11 the Work tab shows the agents connected through the CLI, the
   await expect(panel).toBeVisible();
   await expect(panel.getByTestId("live-agents-empty")).toHaveText("No agent is connected through the CLI.");
   await expect(panel.getByTestId("live-agents-count")).toHaveText("0 alive");
-  await panel.getByTestId("help-live-agents").click();
-  await expect(panel.getByTestId("help-live-agents-text")).toContainText("after three missed heartbeats the session has ended, its work goes back to the queue and its locks are released");
-  await panel.getByTestId("help-live-agents").click();
+  await panel.getByTestId("help-live-agents").hover();
+  await expect(page.getByTestId("help-live-agents-text")).toContainText("after three missed heartbeats the session has ended, its work goes back to the queue and its locks are released");
+  await panel.getByTestId("help-live-agents").hover();
 
   // two wrapped agents; the first claims work and locks the node it changes. The first one's
   // heartbeat is 3 s (its lease is three of them), so the test can let it die later
@@ -1998,12 +2000,12 @@ test("A5.5 who does an agent type's work is chosen on its node", async ({ page, 
   const coding = await openConfigNode(page, "agent:coding");
   const select = coding.getByTestId("agent-runs-select");
   await expect(select).toHaveValue("hub");
-  await coding.getByTestId("help-agent-runs").click();
-  const help = coding.getByTestId("help-agent-runs-text");
+  await coding.getByTestId("help-agent-runs").hover();
+  const help = page.getByTestId("help-agent-runs-text");
   await expect(help).toContainText("Default: this hub's own agents");
   await expect(help).toContainText("the hub leaves this type's work in the queue for agents you start with the Kodehub CLI");
   await expect(help).toContainText("It changes this agent type only.");
-  await coding.getByTestId("help-agent-runs").click();
+  await coding.getByTestId("help-agent-runs").hover();
   await select.selectOption("own");
   await expect.poll(async () => (await stored()).agent_roles).toEqual(ALL.filter((r) => r !== "coding"));
   await expect(select).toHaveValue("own");

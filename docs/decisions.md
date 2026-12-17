@@ -4,6 +4,38 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-170 UI improvements 1–4: one hover-help, preferences on the account, two headers
+- **Context:** The owner's walkthrough (`docs/reviews/20261217-Kodehub-UI-Improvements.md`,
+  sections 1–4): click-to-expand "?" bubbles reflowed and collided with controls; project
+  figures and the philosophy sat in the application's header, also on All projects; the
+  account and Sign out sat in the project's header; the footer showed project settings on All
+  projects; there was no tutorial mode, no delay setting, no way to change one's name or
+  password.
+- **Decision:** One hover-help (`components/ui.tsx`): `Hint` wraps an explained term, `Help` is
+  a quiet inline "i" for help with nothing to hang it on. Both float in a portal on the body
+  (never in the layout, never clipped), appear after the person's delay on hover or keyboard
+  focus, and go when the pointer leaves; a click does nothing. The delay and tutorial mode are
+  two inherited properties of `users` (`hover_help_delay` in ms, -1 never; `tutorial_mode`),
+  set like the time zone and returned by `GET /api/me` under `ui`; unset means 2 s, or 0.25 s
+  in tutorial mode, where explained terms are also underlined. `PATCH /api/me` also takes
+  `display_name`; `POST /api/me/password` changes a person's password (the current one is
+  required) and ends their other sessions. The application's header holds the logo and name
+  (a link to All projects), the live status (it is the page's connection to the service, so
+  it is the application's) and the person's menu (Settings, Security, Sign out last). The
+  project's header holds the project switch, the tabs, and the philosophy and figures; on All
+  projects only the switch, set to "All projects". The footer on All projects keeps only the
+  database and the terminal. The time slider is shown only when the project has two or more
+  stops to move between (with one it could do nothing: review 4.2 and 10.5). Shared pills,
+  a lightbox title ("Type: Name", icon, pills at the upper right) and a modal lightbox, and
+  one icon per node type, drawn on the canvas as images and in the page as SVG.
+- **Consequence:** UI-checked with Playwright against the khk8s deployment
+  (`app/cluster/`, a test account that is not the admin). The e2e specs were changed to hover
+  instead of click and to open the user menu, but not run (they need the local Kind database).
+  The agent backend, login and model stay in the footer until they move to the agents
+  (review 4.3, 13.3). Found on the way: every service bootstraps the database, so an old image
+  of one (here the scheduler) writes the old ontology's schemas back; rebuild every Rust
+  image when the ontology changes.
+
 ## D-169 Where the images come from is three settings: prefix, tag, pull policy
 - **Context:** The jobs the hub starts named their image in code (`kodehub/<name>:dev`) and
   were never fetched (`imagePullPolicy: Never`): right for Kind, where the images are loaded

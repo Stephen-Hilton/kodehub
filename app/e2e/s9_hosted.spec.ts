@@ -50,9 +50,9 @@ test("pause all work stops new claims, clearing it resumes; a release is downloa
   await openCfg(page, "Project");
   const row = page.getByTestId("setting-pause_all_work");
   await expect(row).toContainText("Pause all work");
-  await row.getByTestId("help-pause_all_work").click();
-  await expect(row.getByTestId("help-pause_all_work-text")).toContainText("work already under way finishes");
-  await row.getByTestId("help-pause_all_work").click();
+  await row.getByTestId("help-pause_all_work").hover();
+  await expect(page.getByTestId("help-pause_all_work-text")).toContainText("work already under way finishes");
+  await row.getByTestId("help-pause_all_work").hover();
   const box = row.getByTestId("input-pause_all_work");
   await expect(box).not.toBeChecked();
 

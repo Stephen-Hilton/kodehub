@@ -117,7 +117,7 @@ test("a new person signs up and follows a project from nothing to a frozen relea
   await page.getByTestId("signin-password").fill(user.password);
   await page.getByTestId("signin-submit").click();
   await expect(page.getByTestId("topnav")).toBeVisible();
-  await expect(page.getByTestId("me")).toHaveText(user.display);
+  await expect(page.getByTestId("me")).toContainText(user.display);
   const token = await page.evaluate(() => localStorage.getItem("kodehub.session"));
   expect(token, "the session is kept by the app").toBeTruthy();
   const base: Record<string, string> = { authorization: `Bearer ${token}`, origin: "http://localhost:1431" };
@@ -265,8 +265,8 @@ test("a new person signs up and follows a project from nothing to a frozen relea
     expect(await help.count(), `a help icon on the overlay of ${name}`).toBeGreaterThan(0);
   }
   const project_o = await openCfg(page, "Project");
-  await project_o.getByTestId("help-kickoff").click();
-  await expect(project_o.getByTestId("help-kickoff-text")).toContainText("Creating a project starts no agents");
+  await project_o.getByTestId("help-kickoff").hover();
+  await expect(page.getByTestId("help-kickoff-text")).toContainText("Creating a project starts no agents");
   await page.keyboard.press("Escape");
 
   // the release: label, state, status and root hash, as the server has them
@@ -321,8 +321,8 @@ test("a new person signs up and follows a project from nothing to a frozen relea
   // an agent type: its start-up prompt is a field with its own help
   const agent = await openCfg(page, "documentation");
   await expect(agent.getByTestId("agent-prompt")).toBeVisible();
-  await agent.getByTestId("help-agent-prompt").click();
-  await expect(agent.getByTestId("help-agent-prompt-text")).toBeVisible();
+  await agent.getByTestId("help-agent-prompt").hover();
+  await expect(page.getByTestId("help-agent-prompt-text")).toBeVisible();
   await page.keyboard.press("Escape");
   // the test schedule: planned on request, one node per schedule
   const sched = await openCfg(page, "Test schedule");
@@ -340,6 +340,7 @@ test("a new person signs up and follows a project from nothing to a frozen relea
   await expect(page.getByTestId("page-releases")).toContainText("frozen");
 
   // ---------------------------------------------------------------- sign out, sign in again
+  await page.getByTestId("me").click();
   await page.getByTestId("sign-out").click();
   await expect(page.getByTestId("signin")).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("kodehub.session"))).toBeNull();
@@ -354,7 +355,7 @@ test("a new person signs up and follows a project from nothing to a frozen relea
   await page.getByTestId("signin-password").fill(user.password);
   await page.getByTestId("signin-submit").click();
   await expect(page.getByTestId("topnav")).toBeVisible();
-  await expect(page.getByTestId("me")).toHaveText(user.display);
+  await expect(page.getByTestId("me")).toContainText(user.display);
   // everything is as it was left: the project, its document, the stale marker
   if (await page.getByTestId("projects-screen").count()) await page.locator(".project-card, [data-testid^='project-card']", { hasText: projectName }).first().click();
   await page.getByTestId("project-home").click();

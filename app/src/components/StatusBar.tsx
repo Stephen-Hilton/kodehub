@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, localKey, type Json } from "../lib/api";
 import { CONFIGURATION_LABEL } from "../lib/labels";
 import { PROJECT_SETTINGS } from "../lib/settingsMeta";
-import { Help } from "./Help";
+import { Help, Hint } from "./Help";
 import { Bot, Rocket, TerminalIcon } from "./icons";
 
 /** Shown while no new work is claimed: paused by the setting, or stopped at the budget. */
@@ -64,10 +64,13 @@ export function StatusBar({ environment, setEnvironment, environments, settings,
   const resolved = useProjectSettings(project, !!settings);
   const backend = effectiveBackend(resolved, ag.backend);
   const model = resolved?.agent_model?.value ?? ag.model;
+  // On All projects nothing that belongs to one project is shown (UI improvements 4.1)
+  const inProject = !!project;
   return (
     <footer className="statusbar" data-testid="status-bar">
+      {inProject && <>
       <div className="status-item">
-        <span className="faint">Environment</span>
+        <Hint tip="Which environment the code lightboxes run against: dev is the working state; the others show the release deployed there, so Run now uses that release's code. Promoting a release is done on the release itself."><span className="faint">Environment</span></Hint>
         <select className="select" value={environment} onChange={(e) => setEnvironment(e.target.value)} data-testid="env-select">
           {(environments.length ? environments : [{ name: "dev", order: 0 }]).map((e: Json) => (
             <option key={e.name} value={e.name}>
@@ -98,9 +101,10 @@ export function StatusBar({ environment, setEnvironment, environments, settings,
       )}
       <span className="faint mono" style={{ fontSize: 11 }} data-testid="model-effective">{model}</span>
       <ClaimingBadge />
+      </>}
       <span className="spacer" />
       <span className="faint" style={{ fontSize: 11.5 }}>ArangoDB {health?.db?.version ?? "…"} · {health?.db?.database}</span>
-      <button className="btn sm" onClick={onReleases} data-testid="open-releases"><Rocket size={12} /> Releases</button>
+      {inProject && <button className="btn sm" onClick={onReleases} data-testid="open-releases"><Rocket size={12} /> Releases</button>}
       <button className={`btn sm ${terminalOpen ? "primary" : ""}`} onClick={onTerminal} data-testid="toggle-terminal" title="Terminal (⌃`)"><TerminalIcon size={12} /> Terminal</button>
     </footer>
   );

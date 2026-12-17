@@ -93,6 +93,9 @@ pub struct MePatch {
     /// The caller's e-mail address; null or empty removes it.
     #[serde(default, deserialize_with = "present")]
     pub email: Option<Option<String>>,
+    /// The name the caller is shown by.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// `Some(None)` for an explicit null, `None` when the property is left out.
@@ -108,14 +111,43 @@ pub async fn patch_me(
     Json(b): Json<MePatch>,
 ) -> ApiResult<Value> {
     human(&p)?;
-    let Some(email) = b.email else {
+    if b.email.is_none() && b.display_name.is_none() {
         return Err(ApiError::bad_request(
-            "nothing to change: a person can set `email` here",
+            "nothing to change: a person can set `email` and `display_name` here",
         ));
-    };
-    Ok(Json(
-        s.store.set_user_email(&p.user, email.as_deref()).await?,
-    ))
+    }
+    let mut user = Value::Null;
+    if let Some(name) = b.display_name.as_deref() {
+        user = s.store.set_display_name(&p.user, name).await?;
+    }
+    if let Some(email) = b.email {
+        user = s.store.set_user_email(&p.user, email.as_deref()).await?;
+    }
+    Ok(Json(user))
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
+}
+
+/// A signed-in person changes their own password. Their other sessions end; this one stays.
+pub async fn change_password(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    headers: HeaderMap,
+    Json(b): Json<PasswordChange>,
+) -> ApiResult<Value> {
+    human(&p)?;
+    let keep = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    s.store
+        .change_password(&p.user, &b.current, &b.new, keep)
+        .await?;
+    Ok(Json(json!({"changed": true})))
 }
 
 #[derive(Deserialize)]
@@ -168,10 +200,22 @@ pub async fn me(State(s): State<AppState>, Extension(p): Extension<Principal>) -
     } else {
         Value::Null
     };
+    // how the web application explains itself to this person: tutorial mode and how long a
+    // pointer rests before help appears (inherited like the time zone)
+    let mut ui = json!({});
+    if p.is_human() {
+        for prop in ["tutorial_mode", "hover_help_delay"] {
+            ui[prop] = s
+                .store
+                .resolve_inherited(&p.id(), prop)
+                .await
+                .unwrap_or(Value::Null);
+        }
+    }
     Ok(Json(json!({
         "principal": p, "human": p.is_human(), "user": user,
         "actor_class": kodehub_store::audit::actor_class(&p), "orgs": orgs,
-        "time_zone": time_zone,
+        "time_zone": time_zone, "ui": ui,
     })))
 }
 

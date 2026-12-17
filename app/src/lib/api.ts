@@ -277,6 +277,10 @@ export const api = {
     call<{ token: string; user: Json }>("POST", "/api/auth/register", { username, password, display_name }),
   logout: () => call("POST", "/api/auth/logout"),
   me: () => call<Json>("GET", "/api/me"),
+  /** Change the caller's own display name (or e-mail address). */
+  patchMe: (b: { display_name?: string; email?: string | null }) => call<Json>("PATCH", "/api/me", b),
+  /** Change the caller's own password; their other sessions end. */
+  changePassword: (current: string, next: string) => call<Json>("POST", "/api/me/password", { current, new: next }),
   projects: () => call<Json[]>("GET", "/api/projects"),
   createProject: (b: Json) => call<Json>("POST", "/api/projects", b),
   openProject: (id: string) => call<Json>("POST", `/api/projects/${id}/open`),

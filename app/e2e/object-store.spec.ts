@@ -69,7 +69,7 @@ test("the system admin chooses the object store on the Configuration graph", asy
   await expect(select).toBeEnabled();
   await expect(select.locator("option")).toHaveText(["This hub's own disk", "The object store in this cluster (SeaweedFS)", "Your own S3 bucket"]);
   // the setting explains itself (C1.5)
-  await page.getByTestId("help-object_store").click();
+  await page.getByTestId("help-object_store").hover();
   await expect(page.getByText("The change takes effect at once, with no restart.", { exact: false })).toBeVisible();
   await page.keyboard.press("Escape");
   await openCfg(page, "Object store");

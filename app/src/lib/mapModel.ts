@@ -136,7 +136,8 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
 export interface Pos { x: number; y: number }
 
 export function nodeWidth(label: string): number {
-  return Math.max(118, label.length * 7.9 + 40);
+  // room for the type icon at the left (UI improvements 1.5)
+  return Math.max(130, label.length * 7.9 + 58);
 }
 
 const ROW = 60;
