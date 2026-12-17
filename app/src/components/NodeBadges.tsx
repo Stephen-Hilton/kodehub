@@ -82,7 +82,7 @@ const BOX_RADIUS = 14;
 export const LIFECYCLE_LABEL: Record<string, string> = {
   planned: "Planned",
   in_build: "In build",
-  ready_for_test: "Ready for test",
+  ready_for_test: "Test ready",
   live: "Live",
 };
 
@@ -119,7 +119,8 @@ export function NodeBadges({ cy, onOpen, docs, locks }: {
         const compound = n.isParent() || ["context", "container", "component"].includes(node.level);
         // the corners are rounded in model units, so they grow with zoom: keep the badges inside
         // the curve (a point 0.3·r in from both edges of the corner lies inside the arc)
-        const inset = compound ? Math.max(6, 0.3 * BOX_RADIUS * cy.zoom()) : 6;
+        // (with a margin, so a pill never touches the edge at any zoom: 7.2)
+        const inset = compound ? Math.max(8, 0.45 * BOX_RADIUS * cy.zoom() + 2) : Math.max(5, 0.35 * 9 * cy.zoom() + 2);
         // a context, container or component with no children (and no tests) is empty; use cases
         // drawn inside it are not children of the design
         const kids = n.children().filter((k) => k.data("level") !== "use_case");
@@ -128,11 +129,12 @@ export function NodeBadges({ cy, onOpen, docs, locks }: {
           id: node.id,
           node,
           left: bb.x1 + inset,
-          // inside the top edge of boxes; just above code nodes, so their labels stay readable
-          top: compound ? bb.y1 + Math.max(4, inset - 2) : bb.y1 - 19 * scale,
+          // inside the top edge, at every level (7.4); a code node keeps its name below them
+          top: compound ? bb.y1 + Math.max(4, inset - 2) : bb.y1 + Math.max(3, 4 * cy.zoom()),
           width: w - 2 * inset,
-          compact: w < 150 * scale,
-          tiny: w < 70 * scale,
+          // pills never wrap or spill out (7.3): narrower nodes drop the words first
+          compact: w < 205 * scale,
+          tiny: w < 110 * scale,
           scale,
           empty: empty ? { x: (bb.x1 + bb.x2) / 2, y: (bb.y1 + bb.y2) / 2 } : undefined,
         };

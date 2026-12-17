@@ -4,6 +4,42 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-172 UI improvements 7–8: a look per level, pills inside, a graph laid out in cells
+- **Context:** Review 7.1–7.5 and 8.1–8.4. Every level looked alike (health coloured every
+  border, so "at risk" made everything yellow); tests looked like code; pills wrapped and
+  right-aligned, clipped at the left when zoomed, and sat outside code nodes but inside
+  boxes; unfolding a level made dragged boxes overlap, folding left them far apart; dragged
+  positions were not kept; and the one layout ignored crossing lines.
+- **Decision:**
+  1. *Looks.* Contexts indigo, containers teal and dashed, components violet, code slate
+     with its health on its border, tests grey and dashed. Health of a box is told by its
+     pills, not its border. The legend shows the levels, then health. Colours live in one
+     table (`LEVEL_STYLE`) used by the graph and the legend.
+  2. *Pills.* Inside the top edge of every node, code included (code nodes are taller, the
+     name below the pills), on one left-aligned line, never wrapping: a narrower node drops
+     the words first ("Test ready" replaces "Ready for test"), and the inset from the edge
+     grows with the rounded corner as the graph is zoomed.
+  3. *Layout.* Every map, not only large ones, draws and lays out only what is shown at its
+     depth. Siblings sit in a grid of cells: columns as wide as their widest, rows as tall as
+     their tallest, empty rows and columns take no room, so folded boxes pack together and
+     unfolded ones push their neighbours apart, never overlapping. Zooming across a depth
+     keeps the box under the middle of the view where it was.
+  4. *Snap to grid.* A dragged node snaps into the cell under it, trading places with the
+     node there, or opens a new row or column past the edge. The cells are the arrangement:
+     they hold at every depth, which is what makes 8.1 possible.
+  5. *Layout menu.* Automatic (as before), Left to right, Top down, Best fit; "Minimize line
+     crossings" (tries swapping siblings in each grid, keeps a swap that lowers the count of
+     crossing lines, until none helps or 1.5 s pass); "Forget where I placed nodes"; and
+     "Save positions I place nodes in" (on by default).
+  6. *Persistence.* The arrangement is kept per project in the browser
+     (`kodehub.layout.design.<project>`), not on the server: it is a person's view, the graph
+     itself does not change. Keeping it on the account (to follow a person between
+     machines) is a later step.
+- **Consequence:** Positions are cells, not points: a node cannot be left at an arbitrary
+  spot (the review asked for that). The Configuration graph gets the same menu in section 12.
+  UI-checked on khk8s (`app/cluster/s7-graph.spec.ts`): distinct fills per level, pills inside
+  at four zooms, no overlap folded or unfolded, a drop that snaps and survives a reload.
+
 ## D-171 UI improvements 5–6: a project opens on its graph; the project is a node
 - **Context:** Review 5.1–5.3 and 6.1–6.4. Choosing "All projects" jumped back to a project; a
   reload lost where the person was; the project icon's highlight was wider than the icon; and

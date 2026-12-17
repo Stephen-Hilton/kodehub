@@ -466,7 +466,7 @@ body.resizing-col canvas, body.resizing-row canvas, body.resizing-row .xterm { p
 
 /* in-node badges: an HTML layer over Cytoscape, the graph itself is untouched */
 .badge-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 3; }
-.node-badges { position: absolute; display: flex; gap: 3px; flex-wrap: wrap; justify-content: flex-end; transform: translateX(0); transform-origin: top left; pointer-events: none; }
+.node-badges { position: absolute; display: flex; gap: 3px; flex-wrap: nowrap; justify-content: flex-start; overflow: hidden; transform: translateX(0); transform-origin: top left; pointer-events: none; }
 /* a node too narrow for a row: one short line that may reach past the node's edge (C6.8) */
 .node-badges.tiny { flex-wrap: nowrap; gap: 2px; }
 .node-badges.tiny .nb { padding: 0 3px; }
@@ -740,3 +740,18 @@ button.onto-cluster { background: transparent; color: inherit; font: inherit; fo
 .lb-link { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: rgba(255,255,255,0.02); color: inherit; cursor: pointer; font: inherit; font-size: 12.5px; }
 .lb-link:hover { border-color: var(--accent); background: var(--accent-soft); }
 .modal .page-doc { max-width: none; margin: 0; padding: 0; background: none; border: 0; box-shadow: none; }
+
+/* the Design graph's legend: levels, then health (UI improvements 7.1) */
+.map-legend { flex-direction: column; align-items: flex-start; gap: 6px; }
+.map-legend .legend-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.map-legend .swatch { display: inline-block; width: 14px; height: 10px; border-radius: 3px; border: 1.5px solid; margin-right: 5px; vertical-align: -1px; }
+.map-legend .swatch.dashed { border-style: dashed; }
+/* the Layout menu (8.4) */
+.layout-menu-wrap { position: relative; }
+.layout-menu { position: absolute; top: calc(100% + 6px); left: 0; right: auto; width: 290px; z-index: 30; }
+.menu-label { font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); padding: 6px 10px 2px; }
+.menu-check { display: inline-block; width: 16px; color: var(--accent); font-size: 9px; }
+.menu-item.on { color: var(--text); }
+.menu-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.menu-note { font-size: 11.5px; color: var(--muted); padding: 4px 10px 8px; line-height: 1.4; }
+.layout-menu .hint { display: block; }

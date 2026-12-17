@@ -168,3 +168,60 @@ describe("the project node (UI improvements 6.3)", () => {
     expect(withProjectNode(data, null)).toBe(data);
   });
 });
+
+import { countCrossings, dropInGrid, layoutGraph, minimizeCrossings } from "./mapModel";
+describe("grids of cells (UI improvements 8.1–8.4)", () => {
+  const two: MapData = {
+    mission: null, at: null, edges: [],
+    nodes: [
+      n("ctx", "context", null), n("con", "container", "ctx"),
+      n("A", "component", "con"), n("B", "component", "con"),
+      n("a1", "symbol", "A", { kind: "function" }), n("a2", "symbol", "A", { kind: "function" }), n("a3", "symbol", "A", { kind: "function" }),
+      n("b1", "symbol", "B", { kind: "function" }),
+    ],
+  };
+  const boxOf = (pos: Map<string, { x: number; y: number }>, ids: string[]) => {
+    const ps = ids.map((i) => pos.get(i)!);
+    return { x1: Math.min(...ps.map((p) => p.x)) - 70, x2: Math.max(...ps.map((p) => p.x)) + 70, y1: Math.min(...ps.map((p) => p.y)) - 31, y2: Math.max(...ps.map((p) => p.y)) + 31 };
+  };
+  const apart = (a: { x1: number; x2: number; y1: number; y2: number }, b: typeof a) => a.x2 < b.x1 || b.x2 < a.x1 || a.y2 < b.y1 || b.y2 < a.y1;
+
+  it("a person's arrangement holds at every depth, and nothing overlaps when unfolded", () => {
+    // B dropped beside A, in the same row
+    const cells = { con: { A: { r: 0, c: 0 }, B: { r: 0, c: 1 } } };
+    const open = layoutGraph(two, false, { cells }).pos;
+    expect(apart(boxOf(open, ["a1", "a2", "a3"]), boxOf(open, ["b1"]))).toBe(true);
+    const folded = layoutGraph(two, false, { cells, visible: new Set(["ctx", "con", "A", "B"]) }).pos;
+    // folded, the two boxes keep their arrangement: side by side
+    expect(folded.get("A")!.y).toBe(folded.get("B")!.y);
+    expect(folded.get("A")!.x).toBeLessThan(folded.get("B")!.x);
+  });
+  it("modes: left to right puts siblings in a row, top-down in a column", () => {
+    const lr = layoutGraph(two, false, { mode: "lr", visible: new Set(["ctx", "con", "A", "B"]) }).pos;
+    expect(lr.get("A")!.y).toBe(lr.get("B")!.y);
+    const td = layoutGraph(two, false, { mode: "td", visible: new Set(["ctx", "con", "A", "B"]) }).pos;
+    expect(td.get("A")!.x).toBe(td.get("B")!.x);
+  });
+  it("a drop snaps into the cell under it, trading places; past the end makes a new column", () => {
+    const { grids } = layoutGraph(two, false, { mode: "lr", visible: new Set(["ctx", "con", "A", "B"]) });
+    const g = grids.get("con")!;
+    const right = g.x[1] + g.w[1] / 2;
+    expect(dropInGrid(g, "A", right, g.y[0] + 10)).toEqual({ A: { r: 0, c: 1 }, B: { r: 0, c: 0 } });
+    expect(dropInGrid(g, "A", g.x[1] + g.w[1] + 400, g.y[0] + 10)).toEqual({ A: { r: 0, c: 2 }, B: { r: 0, c: 1 } });
+    expect(dropInGrid(g, "A", g.x[0] + 5, g.y[0] + 5)).toBeNull();
+  });
+  it("counts crossings, and minimizing them never makes more", () => {
+    const pos = new Map([["a", { x: 0, y: 0 }], ["b", { x: 10, y: 10 }], ["c", { x: 0, y: 10 }], ["d", { x: 10, y: 0 }]]);
+    expect(countCrossings(pos, [{ source: "a", target: "b" }, { source: "c", target: "d" }])).toBe(1);
+    expect(countCrossings(pos, [{ source: "a", target: "b" }, { source: "a", target: "d" }])).toBe(0);
+    const crossed: MapData = {
+      mission: null, at: null,
+      nodes: [n("ctx", "context", null), n("con", "container", "ctx"), n("P", "component", "con"), n("Q", "component", "con"),
+        n("p1", "symbol", "P", { kind: "function" }), n("p2", "symbol", "P", { kind: "function" }),
+        n("q1", "symbol", "Q", { kind: "function" }), n("q2", "symbol", "Q", { kind: "function" })],
+      edges: [{ id: "1", source: "p1", target: "q2", kind: "calls" }, { id: "2", source: "p2", target: "q1", kind: "calls" }],
+    };
+    const r = minimizeCrossings(crossed, false, { mode: "td" });
+    expect(r.after).toBeLessThanOrEqual(r.before);
+  });
+});

@@ -298,7 +298,7 @@ function Shell({ me }: { me: Json }) {
         {/* once shown, the map stays mounted (and keeps its layout) while other screens are shown */}
         {mapSeen && (
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
-            <SystemMap data={mapData} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
+            <SystemMap data={mapData} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode} layoutKey={project ? `design.${project}` : undefined}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
               <NodeBadges cy={cy} docs={at ? undefined : docStatus} locks={at ? undefined : nodeLocks} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}

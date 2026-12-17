@@ -1,9 +1,12 @@
 import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
 import fcose from "cytoscape-fcose";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { localKey, type MapData, type MapNode } from "../lib/api";
 import { HEALTH } from "../lib/health";
-import { buildElements, computeLayout, depthForZoom, isLargeMap, isVisible, LEVELS, nodeWidth, shownOnMap, visibleIds } from "../lib/mapModel";
+import { buildElements, CODE_H, depthForZoom, dropInGrid, gridKey, isLargeMap, isVisible, layoutGraph, LEVELS, minimizeCrossings, nodeWidth, shownOnMap, visibleIds, type Grid, type LayoutMode } from "../lib/mapModel";
+import { loadArrangement, saveArrangement, type Arrangement } from "../lib/arrangement";
+import { useToast } from "./Toasts";
+import { Hint } from "./ui";
 import { Fit, Layers, nodeIconUrl, Search } from "./icons";
 
 cytoscape.use(fcose);
@@ -25,6 +28,15 @@ function fitView(c: Core, eles: { boundingBox(o: object): cytoscape.BoundingBox1
   const zoom = Math.min(c.maxZoom(), Math.max(c.minZoom(), Math.min(w / Math.max(bb.w, 1), h / Math.max(bb.h, 1))));
   return { zoom, pan: { x: (c.width() - zoom * (bb.x1 + bb.x2)) / 2, y: top + (h - zoom * bb.h) / 2 - zoom * bb.y1 } };
 }
+
+/** The look of each level, shared by the graph and its legend (UI improvements 7.1). */
+export const LEVEL_STYLE = {
+  context: { fill: "#10152e", line: "rgba(139,155,255,0.6)", text: "#c3cbff", label: "context" },
+  container: { fill: "#0c1b1e", line: "rgba(94,234,212,0.5)", text: "#a7f3e4", label: "container" },
+  component: { fill: "#1a1430", line: "rgba(192,132,252,0.5)", text: "#e9d5ff", label: "component" },
+  code: { fill: "#152036", line: "#64748b", text: "#e7eaf3", label: "code" },
+  test: { fill: "#23272f", line: "#94a3b8", text: "#cbd5e1", label: "test" },
+} as const;
 
 function style(): StylesheetJson {
   const s: StylesheetJson = [
@@ -58,9 +70,11 @@ function style(): StylesheetJson {
         color: "#c7cee0",
       },
     },
-    { selector: "node.context", style: { "background-color": "#0d1220", "border-color": "rgba(139,155,255,0.35)", "font-size": 18, padding: "30px", color: "#b9c3ff" } },
-    { selector: "node.container", style: { "background-color": "#111829", "border-style": "dashed", "border-color": "rgba(148,163,184,0.25)" } },
-    { selector: "node.component", style: { "background-color": "#141c2e", "border-color": "rgba(148,163,184,0.28)", color: "#d6dcea" } },
+    // one look per level (UI improvements 7.1): contexts indigo, containers teal and dashed,
+    // components violet; health is told by the pills inside, not the border
+    { selector: "node.context", style: { "background-color": LEVEL_STYLE.context.fill, "border-color": LEVEL_STYLE.context.line, "border-width": 1.6, "font-size": 18, padding: "30px", color: LEVEL_STYLE.context.text } },
+    { selector: "node.container", style: { "background-color": LEVEL_STYLE.container.fill, "border-style": "dashed", "border-width": 1.4, "border-color": LEVEL_STYLE.container.line, color: LEVEL_STYLE.container.text } },
+    { selector: "node.component", style: { "background-color": LEVEL_STYLE.component.fill, "border-color": LEVEL_STYLE.component.line, "border-width": 1.4, color: LEVEL_STYLE.component.text } },
     // a context, container or component with a colour (its own or inherited: N-5) is tinted
     // with it; one without keeps the fixed look above, and health stays on the border
     { selector: "node.context[color], node.container[color], node.component[color]", style: { "background-color": "data(color)", "background-opacity": 0.22 } },
@@ -104,12 +118,15 @@ function style(): StylesheetJson {
         shape: "round-rectangle",
         "corner-radius": "9px",
         width: (e: cytoscape.NodeSingular) => nodeWidth(String(e.data("label"))),
-        height: 44,
-        "background-color": "#121a29",
+        height: CODE_H,
+        "background-color": LEVEL_STYLE.code.fill,
         "border-width": 1.6,
         "border-color": "#64748b",
         label: (e: cytoscape.NodeSingular) => `${e.data("label")}\n${e.data("sub")}`,
         ...icon("code", "#8b9bff"),
+        // the pills sit inside along the top edge; the name below them (7.4)
+        "text-margin-y": 9,
+        "background-position-y": 37,
         "text-valign": "center",
         "text-halign": "center",
         "font-family": "'SF Mono', 'JetBrains Mono', Menlo, monospace",
@@ -131,18 +148,20 @@ function style(): StylesheetJson {
       },
     },
     { selector: "node.use_case.uc-live", style: { "border-style": "solid", "border-color": "#2fbf8a", "background-color": "#0f2219", color: "#bbf7d0" } },
-    { selector: "node.symbol.k-test", style: { height: 38, "font-size": 11, "background-color": "#0f1522", color: "#aab3c7", ...icon("test", "#94a3b8") } },
+    // tests: light grey and dashed, not part of the application proper (7.1)
+    { selector: "node.symbol.k-test", style: { "font-size": 11, "background-color": LEVEL_STYLE.test.fill, "border-style": "dashed", color: LEVEL_STYLE.test.text, ...icon("test", "#cbd5e1"), "background-position-y": 37 } },
     { selector: "node.symbol.k-class, node.symbol.k-enum, node.symbol.k-trait", style: { "corner-radius": "4px" } },
   ];
   for (const [k, v] of Object.entries(HEALTH)) {
-    s.push({ selector: `node.symbol.h-${k}`, style: { "border-color": v.color, "background-color": blend(v.color) } });
-    s.push({ selector: `node.component.h-${k}, node.container.h-${k}, node.context.h-${k}`, style: { "border-color": v.color, "border-opacity": 0.55 } as never });
+    // code keeps its health on its border; its fill stays the code colour
+    s.push({ selector: `node.symbol.h-${k}`, style: { "border-color": v.color } });
   }
   s.push(
     { selector: "node.symbol.h-pass", style: { "border-color": "#2fbf8a" } },
     { selector: "node.ghost", style: { "border-style": "dashed", "border-width": 2, "border-color": "#a78bfa", "background-color": "#16132a", "background-opacity": 0.7, color: "#d8ccff" } },
     { selector: "node.proposed", style: { "border-style": "dashed", "border-color": "#a78bfa", "border-width": 2.4, "underlay-color": "#a78bfa", "underlay-opacity": 0.18, "underlay-padding": 6, "underlay-shape": "round-rectangle" } as never },
-    { selector: "node.symbol.h-uncovered", style: { "border-style": "dotted", "background-color": "#121a29" } },
+    { selector: "node.symbol.h-uncovered", style: { "border-style": "dotted" } },
+    { selector: "node.symbol.k-test", style: { "border-color": "#94a3b8", "border-style": "dashed", "background-color": LEVEL_STYLE.test.fill } },
     { selector: "node.symbol.h-history", style: { "border-color": "#56607a", "background-color": "#121826", color: "#c3c9d8" } },
     { selector: "node.h-history", style: { "border-color": "rgba(148,163,184,0.3)" } },
     { selector: "node.changed", style: { "underlay-color": "#5eead4", "underlay-opacity": 0.25, "underlay-padding": 7, "underlay-shape": "round-rectangle" } as never },
@@ -178,19 +197,13 @@ function style(): StylesheetJson {
   return s;
 }
 
-function blend(hex: string): string {
-  // darken a health colour into a tinted node background
-  const n = parseInt(hex.slice(1), 16);
-  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-  const mix = (c: number, base: number) => Math.round(base + (c - base) * 0.13);
-  return `rgb(${mix(r, 18)}, ${mix(g, 26)}, ${mix(b, 41)})`;
-}
-
 const DEPTH_LABELS = ["Contexts", "Containers", "Components", "Code"];
 
-export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy }: {
+export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey }: {
   data: MapData | null; selected: string | null; highlight: Set<string> | null; onSelect: (id: string | null, node?: MapNode) => void;
   showTests: boolean; setShowTests: (b: boolean) => void; historyMode: boolean; children?: React.ReactNode;
+  /** Where the person's arrangement of this graph is kept (the project's id). */
+  layoutKey?: string;
   /** The Cytoscape instance, for layers drawn over the graph (in-node badges). */
   onCy?: (c: Core) => void;
 }) {
@@ -213,9 +226,59 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   const onCyRef = useRef(onCy);
   onCyRef.current = onCy;
   const depth = depthMode === "auto" ? zoomDepth : depthMode;
-  // A large map (an imported repository) opens folded to its containers. Only what is shown
-  // is drawn and laid out, so it fits the screen; a double-click unfolds a component to its
-  // components, and a component to its code. A small map keeps every node drawn (hidden levels keep their place), as before.
+  const toast = useToast();
+  // the person's arrangement: layout mode and the cells they dropped nodes in (8.2–8.4)
+  const [arr, setArr] = useState<Arrangement>(() => loadArrangement(layoutKey));
+  useEffect(() => { setArr(loadArrangement(layoutKey)); }, [layoutKey]);
+  const arrRef = useRef(arr);
+  arrRef.current = arr;
+  // every change lays the graph out again, also one that leaves the cells as they were (a node
+  // dropped where it was snaps back into its cell)
+  const [rev, setRev] = useState(0);
+  const changeArr = useCallback((next: Arrangement) => {
+    relayoutBy.current = "arrangement";
+    setRev((r) => r + 1);
+    setArr(next);
+    saveArrangement(layoutKey, next);
+  }, [layoutKey]);
+  /** A node let go after a drag snaps into the cell under it (8.2); the others make room. */
+  const dropRef = useRef<(n: cytoscape.NodeSingular) => void>(() => {});
+  dropRef.current = (el) => {
+    const node = el.data("__node") as MapNode | undefined;
+    const a = arrRef.current;
+    if (!node || node.level === "project") { changeArr({ ...a }); return; }
+    const key = gridKey(node.parent && !byId.get(node.parent) ? { ...node, parent: null } : node);
+    const g = grids.current.get(key);
+    const p = el.position();
+    const cells = g ? dropInGrid(g, node.id, p.x, p.y) : null;
+    // nothing moved to another cell: back into its own
+    changeArr(cells ? { ...a, cells: { ...a.cells, [key]: cells } } : { ...a });
+  };
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const setMode = (mode: LayoutMode) => changeArr({ ...arr, mode, cells: {} });
+  const untangle = () => {
+    if (!data) return;
+    setBusy(true);
+    // let the menu show it is working before the search takes the main thread
+    window.setTimeout(() => {
+      const c = cy.current;
+      const r = minimizeCrossings(data, showTests, { aspect: c ? Math.max(0.6, c.width() / Math.max(c.height(), 1)) : 1.6, visible: shown ?? undefined, mode: arr.mode, cells: arr.cells });
+      setBusy(false);
+      if (r.after < r.before) {
+        changeArr({ ...arr, cells: { ...arr.cells, ...r.cells } });
+        toast("success", `Line crossings: ${r.before} → ${r.after}`);
+      } else toast("info", r.before === 0 ? "No lines cross." : `No better arrangement found (${r.before} crossings).`);
+    }, 30);
+  };
+  const arrKey = useMemo(() => JSON.stringify([arr.mode, arr.cells]), [arr]);
+  /** The grids of the last layout, to snap a dropped node into a cell. */
+  const grids = useRef<Map<string, Grid>>(new Map());
+  /** Why the next layout runs: a drop or a new arrangement animates and keeps the view. */
+  const relayoutBy = useRef<"arrangement" | null>(null);
+  // A large map (an imported repository) opens folded to its containers. Every map draws and
+  // lays out only what is shown, so a folded level sits close together and an unfolded one
+  // pushes its neighbours apart (UI improvements 8.1); a double-click unfolds a box.
   const large = useMemo(() => !!data && isLargeMap(data, showTests), [data, showTests]);
   const largeRef = useRef(false);
   largeRef.current = large;
@@ -224,7 +287,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     // the whole of a large map at code depth is far wider than a small one: let it fit
     cy.current?.minZoom(large ? 0.02 : 0.12);
   }, [large]);
-  const shown = useMemo(() => (large && data ? visibleIds(data, depth, expanded, showTests) : null), [large, data, depth, expanded, showTests]);
+  const shown = useMemo(() => (data ? visibleIds(data, depth, expanded, showTests) : null), [data, depth, expanded, showTests]);
   /** What the last folded view showed, to tell an unfolded node from a change of depth. */
   const lastShown = useRef<{ depth: number; expanded: Set<string> } | null>(null);
 
@@ -240,6 +303,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       onSelectRef.current(id, e.target.data("__node"));
     });
     c.on("tap", (e) => { if (e.target === c) onSelectRef.current(null); });
+    c.on("dragfree", "node", (e) => dropRef.current(e.target));
     c.on("dbltap", "node", (e) => {
       const id = e.target.id();
       // a double-click on a node that holds others folds or unfolds it; it is not a request to
@@ -310,8 +374,9 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   // nodes and edges: a new relationship drawn on the Design graph must reach Cytoscape too
   const idsKey = useMemo(() => (data?.nodes ?? []).filter((n) => shownOnMap(n, showTests)).map((n) => n.id).sort().join("|")
     + "#" + (data?.edges ?? []).map((e) => e.id).sort().join("|") + `|t${showTests}`
-    // a large map draws only what is shown: folding and unfolding change what is drawn
-    + (large ? `|d${depth}|${[...expanded].sort().join(",")}` : ""), [data, showTests, large, depth, expanded]);
+    // only what is shown is drawn: folding and unfolding change what is drawn, and so does a
+    // new arrangement
+    + `|d${depth}|${[...expanded].sort().join(",")}|${arrKey}|r${rev}`, [data, showTests, depth, expanded, arrKey, rev]);
 
   // (re)build elements when the node set changes; otherwise patch classes in place
   useEffect(() => {
@@ -326,28 +391,59 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       c.nodes().forEach((n) => { positions.set(n.id(), { ...n.position() }); });
       const firstLayout = lastIds.current === "";
       lastIds.current = idsKey;
+      const before = lastShown.current;
+      const by = relayoutBy.current;
+      relayoutBy.current = null;
+      // a change of depth by zooming keeps the box under the middle of the view where it was
+      const zooming = !firstLayout && !by && depthMode === "auto" && !!before && before.depth !== depth && before.expanded === expanded;
+      let anchor: { id: string; x: number; y: number } | null = null;
+      if (zooming) {
+        const mid = { x: c.width() / 2, y: c.height() / 2 };
+        let best = Infinity;
+        c.nodes(":visible").forEach((n) => {
+          if (!shown?.has(n.id())) return;
+          const bb = n.renderedBoundingBox({});
+          const d = Math.hypot((bb.x1 + bb.x2) / 2 - mid.x, (bb.y1 + bb.y2) / 2 - mid.y) - (bb.w * bb.h > 0 && mid.x > bb.x1 && mid.x < bb.x2 && mid.y > bb.y1 && mid.y < bb.y2 ? 1e6 / Math.sqrt(bb.w * bb.h) : 0);
+          if (d < best) { best = d; anchor = { id: n.id(), x: bb.x1, y: bb.y1 }; }
+        });
+      }
       c.elements().remove();
       c.add(els.map((e) => ({ ...e, data: { ...e.data, __node: byId.get(e.data.id as string) } })) as never);
       applyVisibility();
-      c.nodes().forEach((n) => { const p = positions.get(n.id()); if (p) n.position(p); });
-      const pos = computeLayout(data, showTests, Math.max(0.6, c.width() / Math.max(c.height(), 1)), shown ?? undefined);
+      // a node drawn again starts where it was; a new one where its nearest drawn parent was
+      c.nodes().forEach((n) => {
+        let id: string | null | undefined = n.id();
+        while (id && !positions.has(id)) id = byId.get(id)?.parent;
+        const p = id ? positions.get(id) : undefined;
+        if (p) n.position(p);
+      });
+      const r = layoutGraph(data, showTests, { aspect: Math.max(0.6, c.width() / Math.max(c.height(), 1)), visible: shown ?? undefined, mode: arr.mode, cells: arr.cells });
+      grids.current = r.grids;
+      const pos = r.pos;
       // what was unfolded since the last folded view (none after a change of depth)
-      const before = lastShown.current;
       lastShown.current = shown ? { depth, expanded } : null;
       const opened = shown && before && before.depth === depth ? [...expanded].filter((id) => !before.expanded.has(id)) : [];
       const layout = c.layout({
         name: "preset",
         positions: (n: cytoscape.NodeSingular) => pos.get(n.id()) ?? n.position(),
-        animate: !firstLayout && !shown, animationDuration: 380, fit: false, padding: 40,
+        animate: !firstLayout && !zooming, animationDuration: 320, fit: false, padding: 40,
       } as never);
       layout.one("layoutstop", () => {
         if (firstLayout) {
+          auto.current = true;
           c.viewport(fitView(c, c.nodes(":visible"), 46));
           fitZoom.current = c.zoom();
-          if (!shown) setZoomDepth(4);
+          auto.current = false;
+          if (depthMode === "auto") setZoomDepth(4);
           return;
         }
-        if (shown) {
+        if (zooming && anchor) {
+          const a: { id: string; x: number; y: number } = anchor;
+          const n = c.getElementById(a.id);
+          if (n.nonempty()) { const bb = n.renderedBoundingBox({}); auto.current = true; c.panBy({ x: a.x - bb.x1, y: a.y - bb.y1 }); auto.current = false; }
+          return;
+        }
+        if (shown && !by) {
           // the same view with new data (a node was added): the reader keeps their place
           if (before && before.depth === depth && before.expanded === expanded) return;
           // a folded view was redrawn: show what was unfolded, else the whole map
@@ -511,11 +607,53 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         <div className="glass seg">
           <button className={showTests ? "on" : ""} onClick={() => setShowTests(!showTests)} data-testid="toggle-tests" title="Show test symbols and planted fixtures">Tests</button>
         </div>
+        <div className="layout-menu-wrap">
+          <div className="glass seg">
+            <button className={layoutOpen ? "on" : ""} onClick={() => setLayoutOpen((o) => !o)} data-testid="layout-menu" aria-haspopup="menu" aria-expanded={layoutOpen}>Layout</button>
+          </div>
+          {layoutOpen && (
+            <div className="menu glass layout-menu" role="menu" data-testid="layout-menu-list" onMouseLeave={() => setLayoutOpen(false)}>
+              <div className="menu-label">Arrange</div>
+              {([
+                ["auto", "Automatic", "Callers left of what they call; containers stacked, components side by side or below, whichever fits the screen."],
+                ["lr", "Left to right", "Every set of siblings in one row."],
+                ["td", "Top down", "Every set of siblings in one column; code flows downwards."],
+                ["grid", "Best fit", "Siblings wrap into a grid shaped like the screen."],
+              ] as [LayoutMode, string, string][]).map(([m, label, tip]) => (
+                <Hint key={m} tip={tip} as="div">
+                  <button className={`menu-item ${arr.mode === m ? "on" : ""}`} role="menuitemradio" aria-checked={arr.mode === m} onClick={() => setMode(m)} data-testid={`layout-${m}`}>
+                    <span className="menu-check">{arr.mode === m ? "●" : ""}</span>{label}
+                  </button>
+                </Hint>
+              ))}
+              <div className="menu-sep" />
+              <div className="menu-label">Adjust</div>
+              <Hint tip="Moves siblings between their cells while that lowers the number of lines that cross, ideally to none. Your arrangement is kept where it does not add crossings." as="div">
+                <button className="menu-item" role="menuitem" onClick={untangle} disabled={busy} data-testid="layout-untangle">{busy ? <span className="spin" /> : <span className="menu-check" />}Minimize line crossings</button>
+              </Hint>
+              <button className="menu-item" role="menuitem" onClick={() => changeArr({ ...arr, cells: {} })} disabled={!Object.keys(arr.cells).length} data-testid="layout-reset">
+                <span className="menu-check" />Forget where I placed nodes
+              </button>
+              <div className="menu-sep" />
+              <label className="menu-item menu-toggle" data-testid="layout-save">
+                <input type="checkbox" checked={arr.save} onChange={(e) => changeArr({ ...arr, save: e.target.checked })} />
+                Save positions I place nodes in
+              </label>
+              <div className="menu-note">Drag a node to move it: it snaps into place among its siblings, and the others make room.</div>
+            </div>
+          )}
+        </div>
         <span className="spacer" />
         {depthMode === "auto" && depth < 4 && <div className="glass seg"><button className="on" style={{ cursor: "default" }} title="Semantic zoom level">Showing {DEPTH_LABELS[depth - 1].toLowerCase()}</button></div>}
       </div>
       {children}
-      <div className="map-legend glass">
+      <div className="map-legend glass" data-testid="map-legend">
+        <div className="legend-row">
+          {(["context", "container", "component", "code", "test"] as const).map((k) => (
+            <span key={k}><i className={`swatch ${k === "container" || k === "test" ? "dashed" : ""}`} style={{ background: LEVEL_STYLE[k].fill, borderColor: LEVEL_STYLE[k].line }} />{LEVEL_STYLE[k].label}</span>
+          ))}
+        </div>
+        <div className="legend-row">
         <span><i className="dot" style={{ background: "var(--pass)" }} />passing</span>
         <span><i className="dot" style={{ background: "var(--risk)" }} />at risk</span>
         <span><i className="untested-dot" />untested</span>
@@ -523,6 +661,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         <span><i className="dot" style={{ background: "var(--orphan)" }} />orphan</span>
         <span><i className="ghost-dot" />new · Δ changed</span>
         {historyMode && <span><i className="dot" style={{ background: "var(--teal)" }} />changed since then</span>}
+        </div>
       </div>
       <div className="map-zoom glass">
         <button aria-label="Zoom in" onClick={() => cy.current?.zoom({ level: cy.current.zoom() * 1.25, renderedPosition: { x: cy.current.width() / 2, y: cy.current.height() / 2 } })}>+</button>
