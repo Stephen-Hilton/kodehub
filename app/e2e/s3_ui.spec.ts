@@ -2036,8 +2036,8 @@ test("the banner shows a loading state, never zeros, until the project's figures
   for (const url of ["**/api/map*", "**/api/requirements", "**/api/proposals*"]) await page.route(url, async (route) => { await held; await route.continue(); });
   await openApp(page, c);
   const banner = page.getByTestId("mission-banner");
-  // the project page has rendered (the other reads start after it), and the banner is waiting
-  await expect(page.getByTestId("project-page")).toBeVisible();
+  // the project's graph is shown, and the banner is waiting
+  await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
   await expect(banner).toHaveAttribute("data-loaded", "false");
   await expect(page.getByTestId("mission-text")).toHaveText("Loading the project…");
   for (const kpi of ["kpi-passing", "kpi-tests", "kpi-proposals"]) await expect(page.getByTestId(kpi)).toHaveText("…");

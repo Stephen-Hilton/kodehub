@@ -116,8 +116,10 @@ function DocButtons({ cy, targets, status, onOpen }: {
   );
 }
 
-export function ConfigurationScreen({ project, me, versions, environments, onReleasesChanged, onOpenDocPage }: {
+export function ConfigurationScreen({ project, me, versions, environments, onReleasesChanged, onOpenDocPage, focus, onFocused }: {
   project: string; me: Json; versions: Release[]; environments: Json[]; onReleasesChanged?: () => void; onOpenDocPage?: OpenPage;
+  /** A node to open once the graph is drawn (from the project's lightbox). */
+  focus?: string | null; onFocused?: () => void;
 }) {
   const toast = useToast();
   const scope = `project:${project}`;
@@ -267,6 +269,19 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     c.on("tap", bg);
     return () => { c.off("tap", "node", tap); c.off("tap", bg); };
   }, []);
+
+  // open the node asked for from elsewhere, once it is on the canvas
+  useEffect(() => {
+    if (!focus) return;
+    const t = window.setTimeout(() => {
+      const c = cy.current; const el = c?.getElementById(focus);
+      if (!c || !el?.nonempty()) return;
+      const bb = el.renderedBoundingBox({}); const box = (c.container() as HTMLElement).getBoundingClientRect();
+      setOpen({ id: focus, x: box.left + bb.x2 + 10, y: box.top + Math.max(bb.y1, 0), nodeLeft: box.left + bb.x1 });
+      onFocused?.();
+    }, 120);
+    return () => window.clearTimeout(t);
+  }, [focus, nodes, onFocused]);
 
   const node = open ? nodes.find((n) => n.id === open.id) : null;
   const set = (key: string, value: Json) =>

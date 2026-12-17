@@ -8,7 +8,7 @@ export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "gho
 export interface MapNode {
   id: string;
   key: string;
-  level: "context" | "container" | "component" | "symbol" | "use_case";
+  level: "project" | "context" | "container" | "component" | "symbol" | "use_case";
   label: string;
   parent: string | null;
   kind?: string;

@@ -68,7 +68,7 @@ before <script>window.__pwned = "script"</script> after
 ::children
 `;
 
-test("the project page is the front page: fast, text before graphs, safe, children on demand", async ({ page, request }) => {
+test("the project's lightbox: fast, safe, children on demand", async ({ page, request }) => {
   const c = await newProject(request, "Docs page");
   await write(request, c, "project", PROJECT_DOC);
   await write(request, c, "components/credential-verification", "Checks a **username** and password.");
@@ -83,52 +83,40 @@ test("the project page is the front page: fast, text before graphs, safe, childr
   const dialogs: string[] = [];
   page.on("dialog", (d) => { dialogs.push(d.message()); void d.dismiss(); });
 
-  // -- 1. opening the project lands on its page; the text is there before any graph data --
-  // The graph's data is held back by 1.5 s here: the page must not wait for it.
-  let mapFinished = false;
-  await page.route("**/api/map*", async (route) => {
-    await new Promise((r) => setTimeout(r, 1500));
-    await route.continue();
-  });
-  page.on("requestfinished", (r) => { if (new URL(r.url()).pathname === "/api/map") mapFinished = true; });
+  // -- 1. the project opens on its Design graph (UI improvements 6.2); its document is in the
+  //       project's lightbox and is read only when that opens --
   let seen = apiLog(page);
   await page.goto("/");
+  await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
+  await page.waitForLoadState("networkidle");
+  expect(seen.filter((p) => /^\/api\/projects\/[^/]+\/document/.test(p)), "the project document waits for the lightbox").toEqual([]);
+  seen = apiLog(page);
+  await page.getByTestId("project-home").click();
   const doc = page.getByTestId("project-doc");
   await expect(doc.locator("h1")).toHaveText("Sign-in service");
-  expect(mapFinished, "the Markdown is on the page before the graph data has loaded").toBe(false);
-  await expect(page.getByTestId("project-page")).toBeVisible();
-  await expect(page.getByTestId("page-open-design")).toBeVisible();
   await expect(page.getByTestId("page-open-configuration")).toBeVisible();
-  // in the browser's own timeline: nothing but sign-in, the project list and the document was
-  // asked for before the text was rendered
-  const before = await page.evaluate(() => {
-    const mark = performance.getEntriesByName("kodehub:project-page-rendered")[0].startTime;
-    return performance.getEntriesByType("resource").filter((e) => new URL(e.name).pathname.startsWith("/api/") && e.startTime < mark)
-      .map((e) => new URL(e.name).pathname);
-  });
-  // (a development build runs effects twice, so a path can repeat; the document is asked for once, below)
-  expect([...new Set(before)].sort()).toEqual(["/api/me", "/api/projects", `/api/projects/${c.project}/document`].sort());
-  // the initial load asks for one document: the project's (no child, no release document)
+  // opening the lightbox asks for one document: the project's (no child, no release document)
   await expect(page.getByTestId("page-releases").locator(".doc-acc")).toHaveCount(2);
   await page.waitForLoadState("networkidle");
   expect(seen.filter(isDocRequest)).toEqual([`/api/projects/${c.project}/document`]);
-  await page.unroute("**/api/map*");
 
-  // -- 2. speed (C6.4): usable in under a second, measured from the start of navigation --
+  // -- 2. speed (C6.4, now for the lightbox): the text is there in under a second from the click --
   const samples: number[] = [];
   for (let i = 0; i < 5; i++) {
-    await page.goto("/");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("project-lightbox")).toHaveCount(0);
+    const t0 = Date.now();
+    await page.getByTestId("project-home").click();
     await expect(page.getByTestId("project-doc").locator("h1")).toHaveText("Sign-in service");
-    await expect(page.getByTestId("page-open-design")).toBeEnabled();
-    samples.push(await page.evaluate(() => Math.round(performance.getEntriesByName("kodehub:project-page-rendered")[0].startTime)));
+    samples.push(Date.now() - t0);
   }
   const sorted = [...samples].sort((a, b) => a - b);
   const median = sorted[2];
-  const out = path.join(repo, ".kode", "e2e", "project-page-ms.json");
+  const out = path.join(repo, ".kode", "e2e", "project-lightbox-ms.json");
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify({ measured_at: new Date().toISOString(), samples_ms: samples, median_ms: median, slowest_ms: sorted[4] }, null, 2));
-  console.log(`project page rendered (ms from navigation start): ${samples.join(", ")}; median ${median}`);
-  expect(sorted[4], `slowest of five loads: ${samples.join(", ")} ms`).toBeLessThan(1000);
+  console.log(`project document shown (ms from the click): ${samples.join(", ")}; median ${median}`);
+  expect(sorted[4], `slowest of five openings: ${samples.join(", ")} ms`).toBeLessThan(1000);
 
   // -- 3. safety (C6.6): Markdown is rendered, and nothing in it runs or restyles the app --
   await expect(doc.locator("table td").first()).toHaveText("dev");
@@ -189,11 +177,13 @@ test("the project page is the front page: fast, text before graphs, safe, childr
   await expect(own).toContainText("Checks a username and password.");
   await expect(own.locator(".doc-title")).toHaveText("credential-verification");
   expect(new URL(page.url()).hash).toContain("#/doc/components/");
-  await expect(page.getByTestId("project-doc")).toHaveCount(0);
+  await expect(page.getByTestId("project-lightbox")).toHaveCount(0);
   // the address is the page: loading it again shows the same document
   await page.reload();
   await expect(page.getByTestId("doc-page")).toContainText("Checks a username and password.");
   await page.getByTestId("page-back").click();
+  await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
+  await page.getByTestId("project-home").click();
   await expect(page.getByTestId("project-doc").locator("h1")).toHaveText("Sign-in service");
 
   // -- 6. releases, newest first; frozen shows its frozen document, open is not final --
@@ -212,11 +202,11 @@ test("the project page is the front page: fast, text before graphs, safe, childr
   // a release's children are the contexts it contains
   await expect(relAccs.nth(1).getByTestId("doc-acc-contexts/authentication")).toBeVisible();
 
-  // -- 7. from the page to the graphs, and back by the home button --
-  await page.getByTestId("page-open-design").click();
+  // -- 7. the lightbox closes onto the graph, and opens again from the project node --
+  await page.getByTestId("project-lightbox-close").click();
   await expect(page.locator(".map-wrap, [data-testid='system-map']").first()).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __kodehubCy?: { nodes(): { length: number } } }).__kodehubCy?.nodes().length ?? 0)).toBeGreaterThan(10);
-  await page.getByTestId("project-home").click();
+  await page.evaluate((id) => (window as unknown as { __kodehubCy: { getElementById(i: string): { emit(e: string): void } } }).__kodehubCy.getElementById(id).emit("tap"), `projects/${c.project}`);
   await expect(page.getByTestId("project-doc").locator("h1")).toHaveText("Sign-in service");
   await page.getByTestId("page-open-configuration").click();
   await expect(page.getByTestId("config-graph")).toBeVisible();
@@ -238,10 +228,9 @@ test("every documentable node has a documentation button that opens its document
 
   await signInTo(page, c);
   await page.goto("/");
-  await expect(page.getByTestId("project-page")).toBeVisible();
+  await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
   // documents add no tab and no side panel (C6.9): the tabs are the four there were
   await expect(page.getByTestId("topnav").locator(".tab")).toHaveText(["Design", "Requirements", "Work", "Configuration"]);
-  await page.getByTestId("page-open-design").click();
 
   // -- the Design graph: quiet when current, marked when stale, greyed when none --
   const current = page.getByTestId("badge-doc-components/credential-verification");

@@ -6,7 +6,7 @@ import { MissionBanner } from "./components/MissionBanner";
 import { AppHeader } from "./components/AppHeader";
 import { DesignForm, DesignMenu, DesignNodeBody, UseCaseBody, type FormState } from "./components/DesignMenu";
 import { Help } from "./components/Help";
-import { PrefsProvider, prefsFromMe } from "./components/ui";
+import { Hint, PrefsProvider, prefsFromMe } from "./components/ui";
 import { NodeBadges, type BadgeClick } from "./components/NodeBadges";
 import { NodeOverlay, Popover } from "./components/NodeOverlays";
 import { NodePanel } from "./components/NodePanel";
@@ -18,12 +18,14 @@ import { TerminalDock } from "./components/TerminalDock";
 import { TimeSlider } from "./components/TimeSlider";
 import { ToastProvider, useToast } from "./components/Toasts";
 import { api, session, type DocStatus, type Json, type MapNode } from "./lib/api";
-import { docHash } from "./lib/docs";
+import { docHash, parseDocHash } from "./lib/docs";
 import { When } from "./components/When";
 import { onKodehubEvent, useKodehub } from "./lib/useKodehub";
 import { CONFIGURATION_LABEL, DESIGN_LABEL } from "./lib/labels";
 import { ConfigurationScreen } from "./screens/ConfigurationScreen";
 import { ProjectPage } from "./screens/ProjectPage";
+import { ProjectLightbox } from "./components/ProjectLightbox";
+import { withProjectNode } from "./lib/mapModel";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { RequirementsScreen } from "./screens/RequirementsScreen";
 import { WorkScreen } from "./screens/WorkScreen";
@@ -32,6 +34,16 @@ import { WorkScreen } from "./screens/WorkScreen";
 // Use cases live on the Design graph and releases on the Configuration graph (UI review 2.3–2.4)
 // The project page (its README) is the front page of a project, not a tab (build spec C6.1).
 type Screen = "page" | "map" | "requirements" | "work" | "configuration" | "projects";
+
+/** Where the person was, kept across a reload (UI improvements 5.2): a document page when the
+ *  address names one, else the last screen, else the Design graph of the open project. */
+const SCREEN_KEY = "kodehub.screen";
+function initialScreen(): Screen {
+  if (!session.project()) return "projects";
+  if (parseDocHash(window.location.hash)) return "page";
+  const kept = localStorage.getItem(SCREEN_KEY);
+  return kept && ["map", "requirements", "work", "configuration", "projects"].includes(kept) ? (kept as Screen) : "map";
+}
 const TABS: { id: Screen; label: string }[] = [
   { id: "map", label: DESIGN_LABEL },
   { id: "requirements", label: "Requirements" },
@@ -42,15 +54,15 @@ const TABS: { id: Screen; label: string }[] = [
 /** The project's own header (UI improvements 2.4, 5.1): which project, its screens, and its
  *  philosophy and figures. On All projects it holds only the project switcher, set to "All
  *  projects", and nothing that belongs to one project. */
-function TopNav({ screen, setScreen, projects, project, onProject, attention, status }: {
+function TopNav({ screen, setScreen, projects, project, onProject, attention, status, onProjectBox }: {
   screen: Screen; setScreen: (s: Screen) => void; projects: Json[]; project: string | null; onProject: (id: string) => void; attention: number;
-  status: React.ReactNode;
+  status: React.ReactNode; onProjectBox: () => void;
 }) {
   const all = screen === "projects" || !project;
   return (
     <nav className="topnav" data-testid="topnav">
-      {!all && <button className={`btn icon sm ghost-btn home-btn ${screen === "page" ? "on" : ""}`} onClick={() => { if (window.location.hash) window.location.hash = ""; setScreen("page"); }} data-testid="project-home"
-        title="Project page: what this project is, its releases and documents" aria-label="Project page"><Logo size={16} /></button>}
+      {!all && <Hint tip="Project: what this project is, its philosophy, releases, documents and settings."><button className="home-btn" onClick={onProjectBox} data-testid="project-home"
+        aria-label="Project"><Logo size={18} /></button></Hint>}
       <select className="input project-switch" value={all ? "__all" : project ?? ""} onChange={(e) => (e.target.value === "__all" ? setScreen("projects") : onProject(e.target.value))}
         data-testid="project-switch" aria-label="Project">
         <option value="__all">All projects</option>
@@ -74,11 +86,13 @@ function Shell({ me }: { me: Json }) {
   const toast = useToast();
   const [project, setProject] = useState<string | null>(session.project());
   const [projects, setProjects] = useState<Json[]>([]);
-  const [screen, setScreen] = useState<Screen>(session.project() ? "page" : "projects");
+  const [screen, setScreen] = useState<Screen>(initialScreen);
+  useEffect(() => { if (screen !== "page") localStorage.setItem(SCREEN_KEY, screen); }, [screen]);
+  const [projectBox, setProjectBox] = useState(false);
+  const [configFocus, setConfigFocus] = useState<string | null>(null);
   // The project page asks for its document alone; everything else waits until that text is on
   // the page, or until the person goes somewhere else first (C6.4).
-  const [pageRendered, setPageRendered] = useState(false);
-  const live = screen !== "page" || pageRendered;
+  const live = true;
   // the Design graph is created the first time it is shown (a hidden canvas has no size to
   // lay out in), then stays mounted and keeps its layout
   const [mapSeen, setMapSeen] = useState(false);
@@ -154,8 +168,16 @@ function Shell({ me }: { me: Json }) {
     return () => window.clearInterval(t);
   }, [project, live]);
 
+  const toDesign = useCallback(() => setScreen("map"), []);
+  const clearFocus = useCallback(() => setConfigFocus(null), []);
+  const projectName = projects.find((p) => p.id === project)?.name;
+  const mapData = useMemo(() => (data.map && project ? withProjectNode(data.map, { id: `projects/${project}`, name: projectName ?? project }) : data.map),
+    [data.map, project, projectName]);
+
   const openProject = (id: string) => {
     session.setProject(id);
+    // a project opens on its Design graph (UI improvements 6.2)
+    localStorage.setItem(SCREEN_KEY, "map");
     api.openProject(id).catch(() => {});
     setProject(id);
     // a document page of the project being left is not a page of the new one
@@ -203,6 +225,7 @@ function Shell({ me }: { me: Json }) {
     if (connecting) return; // the click picks the other end of a new relationship
     setBadge(null);
     if (!id) { setSelected(null); return; }
+    if (node?.level === "project") { setSelected(null); setProjectBox(true); return; }
     if (node?.ghost) { toast("info", `${node.label} is proposed by work item ${node.work_item} — it becomes real when its proposal is accepted.`); return; }
     setSelected({ id, ...anchorOf(id) });
   }, [toast, anchorOf, connecting]);
@@ -263,17 +286,19 @@ function Shell({ me }: { me: Json }) {
       <AppHeader me={me} connected={data.connected} onAllProjects={() => { setScreen("projects"); setBadge(null); setSelected(null); }} />
       <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} projects={projects}
         project={project} onProject={openProject} attention={attention}
+        onProjectBox={() => { setScreen("map"); setProjectBox(true); }}
         status={<MissionBanner mission={data.map?.mission} requirements={data.requirements}
           openProposals={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} loaded={data.loaded} />} />
       <div className="main single">
-        {screen === "page" && project && (
-          <ProjectPage project={project} name={projects.find((p) => p.id === project)?.name} onRendered={() => setPageRendered(true)}
-            onDesign={() => setScreen("map")} onConfiguration={() => setScreen("configuration")} />
+        {screen === "page" && project && <ProjectPage onDesign={toDesign} />}
+        {projectBox && project && (
+          <ProjectLightbox project={project} name={projectName} mission={data.map?.mission} onClose={() => setProjectBox(false)}
+            onConfiguration={(node) => { setConfigFocus(node ?? null); setScreen("configuration"); }} onOpenPage={openDocPage} />
         )}
         {/* once shown, the map stays mounted (and keeps its layout) while other screens are shown */}
         {mapSeen && (
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
-            <SystemMap data={data.map} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
+            <SystemMap data={mapData} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
               <NodeBadges cy={cy} docs={at ? undefined : docStatus} locks={at ? undefined : nodeLocks} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
@@ -350,7 +375,8 @@ function Shell({ me }: { me: Json }) {
         )}
         {screen === "work" && <WorkScreen agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
         {screen === "configuration" && project && <ConfigurationScreen project={project} me={me} versions={data.versions} environments={data.environments}
-          onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} onOpenDocPage={openDocPage} />}
+          onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} onOpenDocPage={openDocPage}
+          focus={configFocus} onFocused={clearFocus} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
       {screen !== "projects" && project && data.timeline.length > 1 && <TimeSlider events={data.timeline} at={at} compareAt={compareAt}

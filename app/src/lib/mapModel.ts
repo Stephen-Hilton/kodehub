@@ -65,6 +65,21 @@ export function visibleIds(data: MapData, depth: number, expanded: Set<string>, 
   return out;
 }
 
+/** The project itself as the top node of the Design graph (UI improvements 6.3): free-floating
+ *  above its contexts, one line to each. Its health is the worst of its contexts'. */
+export function withProjectNode(data: MapData, project: { id: string; name: string } | null): MapData {
+  if (!project || data.nodes.some((n) => n.id === project.id)) return data;
+  const contexts = data.nodes.filter((n) => n.level === "context" && !n.parent && !n.ghost);
+  const order = ["fail", "at_risk", "uncovered", "orphan", "pass"];
+  const worst = contexts.map((c) => c.health).sort((a, b) => order.indexOf(a) - order.indexOf(b))[0] ?? "uncovered";
+  const node: MapNode = { id: project.id, key: project.id.replace(/^projects\//, ""), level: "project", label: project.name, parent: null, health: worst as MapNode["health"] };
+  return {
+    ...data,
+    nodes: [node, ...data.nodes],
+    edges: [...data.edges, ...contexts.map((c) => ({ id: `__project:${c.id}`, source: project.id, target: c.id, kind: "project_context" }))] as MapData["edges"],
+  };
+}
+
 export interface ElementsOptions {
   showTests: boolean;
   highlight?: Set<string> | null;
@@ -114,7 +129,8 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
         // a colour set on the node or inherited from above (N-5); absent when there is none
         ...(n.color && n.level !== "symbol" && n.level !== "use_case" ? { color: n.color } : {}),
         sub: n.level === "symbol" ? `${n.kind ?? ""}${n.language ? " · " + languageShort(n.language) : ""}`
-          : n.level === "use_case" ? `use case · ${n.use_case_state ?? "draft"}` : `${kids} inside`,
+          : n.level === "use_case" ? `use case · ${n.use_case_state ?? "draft"}`
+          : n.level === "project" ? "project" : `${kids} inside`,
       },
       classes,
     });
@@ -164,7 +180,7 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6, v
       children.set(n.parent, arr);
     } else roots.push(n);
   }
-  const edges = data.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && e.kind !== "tested_with");
+  const edges = data.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && e.kind !== "tested_with" && e.kind !== "project_context");
   const out = new Map<string, Pos>();
 
   // size of a laid-out box, positions relative to its top-left
@@ -225,7 +241,7 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6, v
   const boxFor = (n: MapNode): Box => {
     const kids = children.get(n.id) ?? [];
     if (kids.length === 0) {
-      const leaf = n.level === "symbol" || n.level === "use_case";
+      const leaf = n.level === "symbol" || n.level === "use_case" || n.level === "project";
       // a folded box (large map) is drawn 180 by 70 with its name inside
       const lw = leaf ? nodeWidth(n.label) : visible ? Math.max(200, n.label.length * 9.5 + 40) : 160;
       const lh = !leaf && visible ? 96 : ROW;
@@ -325,7 +341,8 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6, v
     const b = rowBox(looseUseCases);
     b.place(0, -ROW * 2);
   }
-  for (const r of rootBoxes.filter((r) => r.level !== "symbol" && r.level !== "use_case")) {
+  const top = rootBoxes.filter((r) => r.level === "project");
+  for (const r of rootBoxes.filter((r) => r.level !== "symbol" && r.level !== "use_case" && r.level !== "project")) {
     const b = boxFor(r);
     b.place(x, 0);
     x += b.w + BOX_GAP * 1.5;
@@ -335,6 +352,9 @@ export function computeLayout(data: MapData, showTests: boolean, aspect = 1.6, v
     const b = leafBox(loose);
     b.place(x, 0);
   }
+  // the project: centred above everything, clear of the row of loose use cases
+  const span = Math.max(0, x - BOX_GAP * 1.5);
+  for (const p of top) out.set(p.id, { x: span / 2, y: -ROW * (looseUseCases.length ? 4 : 2.2) });
   void byId;
   return out;
 }

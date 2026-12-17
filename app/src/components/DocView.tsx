@@ -10,6 +10,7 @@
 //   as its own page.
 // - A person edits in place, in Markdown with a preview (C6.5). An agent's revision written
 //   over a person's waits here as a proposal until a person accepts or discards it.
+import { Hint } from "./ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, localId, localKey, type DocChild, type DocView, type Json } from "../lib/api";
@@ -266,7 +267,7 @@ export function DocBody({ node, release, initial, onOpenPage, nested, lazyChildr
           {doc.stale && <span className="badge at_risk" data-testid="doc-stale">stale</span>}
           {doc.exists && <span className="faint" data-testid="doc-author">written by {authorLabel(doc.written_by)}{doc.written_at ? ` · ${relTime(doc.written_at)}` : ""}</span>}
           <span className="spacer" />
-          {editable && editing === null && <button className="link-btn" onClick={startEdit} data-testid="doc-edit">{doc.exists ? "Edit" : "Write it"}</button>}
+          {editable && editing === null && <Hint tip="Edit the text of this one document (Markdown). The documents of the nodes beneath it are edited on their own pages."><button className="link-btn" onClick={startEdit} data-testid="doc-edit">{doc.exists ? "Edit text" : "Write it"}</button></Hint>}
         </div>
       )}
       {doc.stale && (

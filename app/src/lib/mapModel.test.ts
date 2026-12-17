@@ -138,3 +138,33 @@ describe("a large map (an imported repository)", () => {
     expect(computeLayout(big, true, 1.6, visibleIds(big, 3, new Set(["b"]), true)).has("b0")).toBe(true);
   });
 });
+
+import { withProjectNode } from "./mapModel";
+describe("the project node (UI improvements 6.3)", () => {
+  const data: MapData = {
+    mission: null, at: null,
+    nodes: [
+      n("a", "context", null), n("b", "context", null), n("con", "container", "a"),
+      n("f", "symbol", "con", { kind: "function" }), n("g", "symbol", "con", { kind: "function", health: "fail" }),
+      { ...n("ghost", "context", null), ghost: true },
+    ],
+    edges: [],
+  };
+  it("sits above its contexts with one line to each top context, and is never inside anything", () => {
+    const d = withProjectNode(data, { id: "projects/p", name: "P" });
+    const p = d.nodes.find((x) => x.id === "projects/p")!;
+    expect(p.level).toBe("project");
+    expect(p.parent).toBeNull();
+    expect(d.edges.filter((e) => e.kind === "project_context").map((e) => e.target).sort()).toEqual(["a", "b"]);
+    const pos = computeLayout(d, false);
+    const top = pos.get("projects/p")!;
+    expect(top.y).toBeLessThan(Math.min(pos.get("f")!.y, pos.get("g")!.y));
+    expect(isVisible(p, new Map(d.nodes.map((x) => [x.id, x])), 1, new Set())).toBe(true);
+    expect(buildElements(d, { showTests: false }).find((e) => e.data.id === "projects/p")!.classes).toContain("project");
+  });
+  it("is added once, and not without a project", () => {
+    const once = withProjectNode(data, { id: "projects/p", name: "P" });
+    expect(withProjectNode(once, { id: "projects/p", name: "P" })).toBe(once);
+    expect(withProjectNode(data, null)).toBe(data);
+  });
+});

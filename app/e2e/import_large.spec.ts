@@ -83,8 +83,6 @@ test("an imported repository opens folded, fits the screen and unfolds down to i
   const c = await imported(request);
   await page.addInitScript(([t, p]) => { localStorage.setItem("kodehub.session", t); localStorage.setItem("kodehub.project", p); }, [c.token, c.project]);
   await page.goto("/");
-  await expect(page.getByTestId("project-page")).toBeVisible();
-  await page.getByTestId("page-open-design").click();
   await expect(page.getByTestId("system-map")).toBeVisible();
 
   // folded to its containers: the context and its two containers are drawn, and nothing else
@@ -129,7 +127,7 @@ test("the Configuration graph of a project with many schedules draws one node pe
   expect(schedules.length).toBeGreaterThan(12);
   await page.addInitScript(([t, p]) => { localStorage.setItem("kodehub.session", t); localStorage.setItem("kodehub.project", p); }, [c.token, c.project]);
   await page.goto("/");
-  await page.getByTestId("page-open-configuration").click();
+  await page.getByTestId("tab-configuration").click();
   await expect(page.getByTestId("config-graph")).toBeVisible();
   // one node for the component runs, saying how many there are; none per schedule
   await expect(page.getByTestId("cfg-schedgroup:component")).toHaveText("component runs");

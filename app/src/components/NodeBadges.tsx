@@ -111,7 +111,7 @@ export function NodeBadges({ cy, onOpen, docs, locks }: {
       const boxes: { p: Placed; top: number; kids: string[] }[] = [];
       cy.nodes(":visible").forEach((n: NodeSingular) => {
         const node = n.data("__node") as MapNode | undefined;
-        if (!node || node.ghost || node.level === "use_case") return;
+        if (!node || node.ghost || node.level === "use_case" || node.level === "project") return;
         const bb = n.renderedBoundingBox({ includeLabels: false, includeOverlays: false });
         const w = bb.x2 - bb.x1;
         if (w < 36 || bb.y2 < 0 || bb.x2 < 0) return;

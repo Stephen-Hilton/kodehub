@@ -4,6 +4,32 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-171 UI improvements 5–6: a project opens on its graph; the project is a node
+- **Context:** Review 5.1–5.3 and 6.1–6.4. Choosing "All projects" jumped back to a project; a
+  reload lost where the person was; the project icon's highlight was wider than the icon; and
+  the project page (build spec C6.1, C6.4: "the web's front door") had no title or
+  explanation, and once left it could only be reached again by the icon.
+- **Decision:** The owner's review supersedes C6.1 and C6.4 as the landing: a project opens on
+  its Design graph. The project is a node at the top of that graph, free-floating above its
+  contexts with a quiet line to each (the review's choice between a container and a free
+  node: free, so the graph keeps its shape and the project reads as the thing everything
+  belongs to). It is drawn larger, in the accent colour, with no status badges. Clicking it,
+  or the project icon in the project's header, opens the project's lightbox: Philosophy, the
+  project's document (its README, with "Explore the code" one level at a time), Releases, and
+  Settings (links that open the project, test schedule, releases and Git nodes of the
+  Configuration graph). Each section has a heading and one line on what it is. A document
+  opened as its own page still has its address (`#/doc/...`) and returns to the graph. The
+  screen is kept in the browser (`kodehub.screen`), so a reload shows the same screen, and
+  All projects stays All projects. C6.4's speed target now applies to opening the lightbox
+  (the document is still read by key, once, and only when the lightbox opens); the e2e
+  records it in `.kode/e2e/project-lightbox-ms.json`. Every fit of the graph keeps its
+  content clear of the toolbar floating over the canvas.
+- **Consequence:** The mark `kodehub:project-page-rendered` and the hold on other reads
+  until the project page rendered are gone: the graph is the first screen, so its data is
+  read at once. The e2e and UAT specs open the lightbox where they read the project page
+  (not run here: they need the local Kind database). UI-checked on khk8s
+  (`app/cluster/s5-project.spec.ts`).
+
 ## D-170 UI improvements 1–4: one hover-help, preferences on the account, two headers
 - **Context:** The owner's walkthrough (`docs/reviews/20261217-Kodehub-UI-Improvements.md`,
   sections 1–4): click-to-expand "?" bubbles reflowed and collided with controls; project

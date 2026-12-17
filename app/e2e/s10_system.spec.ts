@@ -143,15 +143,15 @@ test("a new person signs up and follows a project from nothing to a frozen relea
   expect(await get("/api/work-items")).toEqual([]);
   expect(await get("/api/proposals")).toEqual([]);
 
-  // ---------------------------------------------------------------- the project page
+  // ---------------------------------------------------------------- the project's lightbox
   await page.getByTestId("project-home").click();
-  await expect(page.getByTestId("project-page")).toBeVisible();
+  await expect(page.getByTestId("project-lightbox")).toBeVisible();
   await expect(page.getByTestId("project-doc").locator("h1")).toHaveText(projectName);
   await expect(page.getByTestId("project-doc")).toContainText("every sum is exact");
   await expect(page.getByTestId("page-releases")).toContainText("0.1.0");
 
   // ---------------------------------------------------------------- the Design graph, by hand
-  await page.getByTestId("page-open-design").click();
+  await page.getByTestId("project-lightbox-close").click();
   await designAt(page, "context");
   await expect(page.getByTestId("start-build-bar")).toContainText("Nothing is being built yet");
   const menu = page.getByTestId("design-menu");
@@ -333,11 +333,12 @@ test("a new person signs up and follows a project from nothing to a frozen relea
   await expect(backups.getByTestId("backup-destination-admin-only")).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // ---------------------------------------------------------------- the project page again
+  // ---------------------------------------------------------------- the project's lightbox again
   await page.getByTestId("project-home").click();
-  await expect(page.getByTestId("project-page")).toBeVisible();
+  await expect(page.getByTestId("project-lightbox")).toBeVisible();
   await expect(page.getByTestId("page-releases")).toContainText("0.1.2");
   await expect(page.getByTestId("page-releases")).toContainText("frozen");
+  await page.keyboard.press("Escape");
 
   // ---------------------------------------------------------------- sign out, sign in again
   await page.getByTestId("me").click();
@@ -360,6 +361,7 @@ test("a new person signs up and follows a project from nothing to a frozen relea
   if (await page.getByTestId("projects-screen").count()) await page.locator(".project-card, [data-testid^='project-card']", { hasText: projectName }).first().click();
   await page.getByTestId("project-home").click();
   await expect(page.getByTestId("project-doc").locator("h1")).toHaveText(projectName);
+  await page.keyboard.press("Escape");
   await designAt(page, "component");
   await expect(page.getByTestId("badge-doc-components/arithmetic")).toHaveAttribute("data-doc-state", "stale");
 });

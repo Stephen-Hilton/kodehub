@@ -684,8 +684,9 @@ button.onto-cluster { background: transparent; color: inherit; font: inherit; fo
 .cfg-doc-layer .nb { position: absolute; pointer-events: auto; display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 9px; border: 1px solid var(--line-2);
   background: rgba(9, 12, 19, 0.85); font: 600 10px/1 var(--font); cursor: pointer; transform: translate(-100%, -50%); }
 .cfg-doc-layer .nb:hover { border-color: var(--accent); }
-.topnav .home-btn { display: inline-flex; align-items: center; gap: 6px; }
-.topnav .home-btn.on { background: var(--accent-soft); }
+/* the project icon: the icon alone is the hit target and the highlight (UI improvements 5.3) */
+.topnav .home-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; margin: 0; border: 0; border-radius: 8px; background: none; color: inherit; cursor: pointer; flex: none; }
+.topnav .home-btn:hover, .topnav .home-btn:focus-visible { background: var(--accent-soft); }
 .popover .doc > .doc-meta:first-child { padding-right: 26px; }
 
 /* the signed-in user's own settings (time zone), on their name in the top bar */
@@ -728,3 +729,14 @@ button.onto-cluster { background: transparent; color: inherit; font: inherit; fo
 .project-status .mission { flex: 1; justify-content: flex-start; min-width: 80px; }
 .project-status .mission-text { font-size: 12.5px; color: var(--muted); }
 .project-status .kpis { flex: none; }
+
+/* lightbox sections (UI improvements 6.3, 6.4): each with a heading and one line on what it is */
+.lb-section { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line-2); }
+.lb-section:first-of-type { border-top: 0; padding-top: 0; }
+.lb-section h3 { margin: 0; font-size: 14px; font-weight: 650; }
+.lb-explain { margin: 0; color: var(--muted, #8a93a8); font-size: 12.5px; }
+.philosophy-quote { margin: 4px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; line-height: 1.5; }
+.lb-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin: 4px 0 8px; }
+.lb-link { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: rgba(255,255,255,0.02); color: inherit; cursor: pointer; font: inherit; font-size: 12.5px; }
+.lb-link:hover { border-color: var(--accent); background: var(--accent-soft); }
+.modal .page-doc { max-width: none; margin: 0; padding: 0; background: none; border: 0; box-shadow: none; }

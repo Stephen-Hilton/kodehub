@@ -9,10 +9,22 @@ import { Fit, Layers, nodeIconUrl, Search } from "./icons";
 cytoscape.use(fcose);
 
 /** A node type's icon drawn at the left of a code, test or use-case node (UI improvements 1.5). */
-const icon = (type: string, color: string) => ({
-  "background-image": nodeIconUrl(type, color), "background-width": 14, "background-height": 14, "background-fit": "none",
-  "background-position-x": 11, "background-position-y": "50%", "background-clip": "none", "background-image-containment": "over",
+const icon = (type: string, color: string, size = 14, left = 11) => ({
+  "background-image": nodeIconUrl(type, color), "background-width": size, "background-height": size, "background-fit": "none",
+  "background-position-x": left, "background-position-y": "50%", "background-clip": "none", "background-image-containment": "over",
 }) as unknown as Record<string, never>;
+
+/** The zoom and pan that fit `eles` in view, kept clear of the toolbar floating over the top of
+ *  the canvas (UI improvements 1.3: nothing sits on top of anything). */
+const TOOLBAR_CLEAR = 64;
+function fitView(c: Core, eles: { boundingBox(o: object): cytoscape.BoundingBox12 & cytoscape.BoundingBoxWH }, pad: number): { zoom: number; pan: cytoscape.Position } {
+  const bb = eles.boundingBox({});
+  const top = Math.max(pad, TOOLBAR_CLEAR);
+  const w = Math.max(1, c.width() - pad * 2);
+  const h = Math.max(1, c.height() - pad - top);
+  const zoom = Math.min(c.maxZoom(), Math.max(c.minZoom(), Math.min(w / Math.max(bb.w, 1), h / Math.max(bb.h, 1))));
+  return { zoom, pan: { x: (c.width() - zoom * (bb.x1 + bb.x2)) / 2, y: top + (h - zoom * bb.h) / 2 - zoom * bb.y1 } };
+}
 
 function style(): StylesheetJson {
   const s: StylesheetJson = [
@@ -52,6 +64,29 @@ function style(): StylesheetJson {
     // a context, container or component with a colour (its own or inherited: N-5) is tinted
     // with it; one without keeps the fixed look above, and health stays on the border
     { selector: "node.context[color], node.container[color], node.component[color]", style: { "background-color": "data(color)", "background-opacity": 0.22 } },
+    // the project: the one node above everything, larger and in the accent colour (6.3)
+    {
+      selector: "node.project",
+      style: {
+        shape: "round-rectangle",
+        "corner-radius": "16px",
+        width: (e: cytoscape.NodeSingular) => Math.max(220, String(e.data("label")).length * 11 + 90),
+        height: 64,
+        "background-color": "#1a2140",
+        "background-opacity": 1,
+        "border-width": 2,
+        "border-color": "#8b9bff",
+        label: (e: cytoscape.NodeSingular) => `${e.data("label")}\nproject`,
+        "text-valign": "center",
+        "text-halign": "center",
+        "font-size": 17,
+        "font-weight": 700,
+        "line-height": 1.35,
+        color: "#dfe4ff",
+        "text-margin-x": 12,
+        ...icon("project", "#b9c3ff", 22, 18),
+      },
+    },
     {
       selector: "node.collapsed",
       style: {
@@ -135,6 +170,8 @@ function style(): StylesheetJson {
       style: { width: 1.8, "line-color": "rgba(199,206,224,0.55)", "target-arrow-color": "rgba(199,206,224,0.8)", label: "data(label)", "font-size": 10,
         color: "#c7cee0", "text-background-color": "#0b0f19", "text-background-opacity": 0.85, "text-background-padding": "2px", "text-rotation": "autorotate" },
     },
+    // the project to its contexts (UI improvements 6.3): a quiet line, no arrow
+    { selector: "edge.e-project_context", style: { "line-color": "rgba(139,155,255,0.28)", width: 1.4, "target-arrow-shape": "none", "curve-style": "straight", "target-distance-from-node": 34 } },
     { selector: "edge.e-exercises", style: { "line-style": "dotted", "line-color": "rgba(251,191,36,0.55)", "target-arrow-color": "rgba(251,191,36,0.8)" } },
     { selector: "edge.hl", style: { width: 2.2, opacity: 1 } },
   );
@@ -225,9 +262,9 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         if (vis.empty()) return;
         const bb = vis.boundingBox();
         const ext = c.extent();
-        if (bb.x1 < ext.x1 || bb.x2 > ext.x2 || bb.y1 < ext.y1 || bb.y2 > ext.y2) {
+        if (bb.x1 < ext.x1 || bb.x2 > ext.x2 || bb.y1 < ext.y1 + TOOLBAR_CLEAR / c.zoom() || bb.y2 > ext.y2) {
           auto.current = true;
-          c.animate({ fit: { eles: vis, padding: 40 } } as never, { duration: 250, complete: () => { fitZoom.current = c.zoom(); auto.current = false; } } as never);
+          c.animate(fitView(c, vis, 40) as never, { duration: 250, complete: () => { fitZoom.current = c.zoom(); auto.current = false; } } as never);
         }
       }, 120);
     });
@@ -305,7 +342,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       } as never);
       layout.one("layoutstop", () => {
         if (firstLayout) {
-          c.fit(undefined, 46);
+          c.viewport(fitView(c, c.nodes(":visible"), 46));
           fitZoom.current = c.zoom();
           if (!shown) setZoomDepth(4);
           return;
@@ -317,15 +354,15 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
           const target = opened.length ? c.getElementById(opened[opened.length - 1]) : c.nodes();
           if (target.empty()) return;
           auto.current = true;
-          c.animate({ fit: { eles: target, padding: 46 } } as never, { duration: 250, complete: () => { if (!opened.length) fitZoom.current = c.zoom(); auto.current = false; } } as never);
+          c.animate(fitView(c, target, 46) as never, { duration: 250, complete: () => { if (!opened.length) fitZoom.current = c.zoom(); auto.current = false; } } as never);
           return;
         }
         // new nodes pushed content out of view → refit (keeps the map whole after merges)
         const bb = c.nodes(":visible").boundingBox();
         const ext = c.extent();
-        if (bb.x1 < ext.x1 || bb.x2 > ext.x2 || bb.y1 < ext.y1 || bb.y2 > ext.y2) {
+        if (bb.x1 < ext.x1 || bb.x2 > ext.x2 || bb.y1 < ext.y1 + TOOLBAR_CLEAR / c.zoom() || bb.y2 > ext.y2) {
           auto.current = true;
-          c.animate({ fit: { eles: c.nodes(":visible"), padding: 46 } } as never, {
+          c.animate(fitView(c, c.nodes(":visible"), 46) as never, {
             duration: 300,
             complete: () => { fitZoom.current = c.zoom(); auto.current = false; },
           } as never);
@@ -425,8 +462,8 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     setDepthMode(d);
     setExpanded(new Set());
     const c = cy.current;
-    if (c && d !== "auto" && !largeRef.current) window.setTimeout(() => c.animate({ fit: { eles: c.nodes(":visible"), padding: 50 } } as never, { duration: 300 }), 30);
-    if (c && d === "auto") window.setTimeout(() => { c.fit(undefined, 50); fitZoom.current = c.zoom(); setZoomDepth(4); }, 30);
+    if (c && d !== "auto" && !largeRef.current) window.setTimeout(() => c.animate(fitView(c, c.nodes(":visible"), 50) as never, { duration: 300 }), 30);
+    if (c && d === "auto") window.setTimeout(() => { c.viewport(fitView(c, c.nodes(":visible"), 50)); fitZoom.current = c.zoom(); setZoomDepth(4); }, 30);
   };
 
   return (
@@ -490,7 +527,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       <div className="map-zoom glass">
         <button aria-label="Zoom in" onClick={() => cy.current?.zoom({ level: cy.current.zoom() * 1.25, renderedPosition: { x: cy.current.width() / 2, y: cy.current.height() / 2 } })}>+</button>
         <button aria-label="Zoom out" onClick={() => cy.current?.zoom({ level: cy.current.zoom() / 1.25, renderedPosition: { x: cy.current.width() / 2, y: cy.current.height() / 2 } })}>−</button>
-        <button aria-label="Fit" onClick={() => cy.current?.animate({ fit: { eles: cy.current.nodes(":visible"), padding: 50 } } as never, { duration: 300 })}><Fit size={14} /></button>
+        <button aria-label="Fit" onClick={() => { const c = cy.current; if (c) c.animate(fitView(c, c.nodes(":visible"), 50) as never, { duration: 300 }); }}><Fit size={14} /></button>
       </div>
     </div>
   );

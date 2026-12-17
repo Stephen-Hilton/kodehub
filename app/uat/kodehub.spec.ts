@@ -47,9 +47,11 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(([t, p]) => { localStorage.setItem("kodehub.session", t); localStorage.setItem("kodehub.project", p); }, [token, project]);
 });
 
-test("the project page shows the project document and the release", async ({ page }) => {
+test("the project's lightbox shows the project document and the release", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByTestId("project-page")).toBeVisible();
+  await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
+  await page.getByTestId("project-home").click();
+  await expect(page.getByTestId("project-lightbox")).toBeVisible();
   await expect(page.getByTestId("project-switch")).toHaveValue(project);
   await expect(page.getByTestId("project-switch").locator("option:checked")).toHaveText("KodeHub");
   // the project document is the README
@@ -61,7 +63,7 @@ test("the project page shows the project document and the release", async ({ pag
   const releases = page.getByTestId("page-releases");
   await expect(releases).toContainText("0.1.0");
   await expect(page.getByTestId("page-release-state-0.1.0")).toBeVisible();
-  await shot(page, "01-project-page.png");
+  await shot(page, "01-project-lightbox.png");
   // "Explore the code" lists the contexts from the graph
   await page.getByTestId("explore-code").click();
   await expect(page.getByTestId("doc-children")).toContainText("Core hub");
@@ -77,7 +79,6 @@ test("the project page shows the project document and the release", async ({ pag
 
 test("the Design graph goes from contexts and containers down to components and code", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("page-open-design").click();
   await expect(page.getByTestId("system-map")).toBeVisible();
   // a large project opens folded to its containers
   await expect.poll(() => labels(page, "node.context"), { timeout: 180_000 }).toEqual(["Core hub", "Customer side", "Delivery", "Hosted service"]);
@@ -116,7 +117,6 @@ test("the Design graph goes from contexts and containers down to components and 
 
 test("a node's document and its requirements open on the Design graph", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("page-open-design").click();
   await expect.poll(() => labels(page, "node.container"), { timeout: 180_000 }).toContain("core-gateway");
   // the document of a container
   await page.getByTestId("badge-doc-containers/core-gateway").click();
@@ -138,7 +138,7 @@ test("a node's document and its requirements open on the Design graph", async ({
 
 test("the Configuration graph shows agents, schedules, backups and releases", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("page-open-configuration").click();
+  await page.getByTestId("tab-configuration").click();
   await expect(page.getByTestId("config-graph")).toBeVisible();
   for (const id of ["cfg-project", "cfg-schedules", "cfg-backup", "cfg-releases", "cfg-git", "cfg-storage"]) await expect(page.getByTestId(id)).toHaveCount(1);
   // the agent types of the project are nodes of the graph
