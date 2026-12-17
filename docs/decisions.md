@@ -4,6 +4,42 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-173 UI improvements 9–10: lightboxes, and maintenance lists that act
+- **Context:** Review 9.1–9.11 and 10.1–10.5.
+- **Decision:**
+  1. Every lightbox title is "Type: Name" with the type's icon (Context, Container,
+     Component, Code, Test, Requirement, Project), one size larger, the small facts as pills
+     after it (moving to the next line rather than squeezing the name). The type pill is gone.
+     The code lightbox has one close button, the lightbox's own.
+  2. The environment is a pill in the code lightbox's header: it is information (the footer's
+     Environment), not a control. Run now is always a button; when the code cannot be run it
+     is disabled, and why is said plainly beside it and on hover (a method needs an object of
+     its type, a type does not run, a test runs from Tests).
+  3. Health words (passing, at risk, untested, failing, orphan, proposed, not run) have one
+     explanation each (`HEALTH_TIP`), shown on hover wherever the pill is; tags have one too.
+  4. Version history rows open to show that version's signature and code. "Text view" is
+     "Code".
+  5. A test clicked in a code lightbox opens in a lightbox on top of it, without moving the
+     graph; Escape or close returns to the code lightbox. (The 3–4 s wait was the graph
+     waiting to show a hidden test node: it is no longer asked to.) Navigating to a
+     dependency puts that node in the left third of the view and places its lightbox after
+     the view has moved; a lightbox moves with its node when the graph is laid out again,
+     and a person can drag a lightbox by its title.
+  6. Each level offers only its own actions, each with a hover explanation: a context adds
+     containers, requirements and use cases; a container adds components and integration
+     tests; a component adds code and tests.
+  7. The Requirements tab's lists are "Maintenance", each category an accordion that says
+     what it is and what to do. Merge candidates are code (identical, or nearly so), not
+     requirements as the review assumed: each group lists every piece, each opens its code
+     lightbox, each can be shown on the graph, and "Keep this one" queues a coding agent to
+     move the callers of the others to it and remove them. An orphan has "Expire", which
+     queues a coding agent to remove it. Both are work items whose proposals are reviewed
+     and tested like any other change: nothing is edited directly.
+  8. A selected requirement titles the right-hand panel ("Requirement: R1 — ...", with Open
+     and All requirements).
+- **Consequence:** UI-checked on khk8s (`app/cluster/s9-lightbox.spec.ts`). The merge and
+  expire buttons are checked for presence, not clicked: clicking queues real agent work.
+
 ## D-172 UI improvements 7–8: a look per level, pills inside, a graph laid out in cells
 - **Context:** Review 7.1–7.5 and 8.1–8.4. Every level looked alike (health coloured every
   border, so "at risk" made everything yellow); tests looked like code; pills wrapped and

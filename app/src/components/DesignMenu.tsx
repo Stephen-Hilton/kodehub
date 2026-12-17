@@ -6,11 +6,19 @@ import type { Core, EventObject, NodeSingular } from "cytoscape";
 import { useEffect, useRef, useState } from "react";
 import { api, localKey, type BuildTargets, type Inherited, type Json, type MapNode } from "../lib/api";
 import { Help } from "./Help";
+import { HealthPill, Hint, LbTitle } from "./ui";
 import { DESIGN_LABEL } from "../lib/labels";
 import { Popover } from "./NodeOverlays";
 import { useToast } from "./Toasts";
 
 export type DesignAction = "add_child" | "add_context" | "add_test" | "add_code" | "add_requirement" | "add_use_case" | "connect" | "open_use_case";
+
+/** The level's name as a title says it (9.1). */
+const LEVEL_NAME: Record<string, string> = { context: "Context", container: "Container", component: "Component", symbol: "Code", use_case: "Use case" };
+const CHILD_TIP: Record<string, string> = {
+  context: "A deployable part of this context: a service, a library or an app. It holds components.",
+  container: "A part of this container with one job. It holds the code.",
+};
 
 const CHILD: Record<string, { level: string; label: string } | undefined> = {
   context: { level: "container", label: "Add a container" },
@@ -355,18 +363,32 @@ export function DesignNodeBody({ node, onChanged, onAction }: { node: MapNode; o
   };
   return (
     <form onSubmit={save} autoComplete="off" data-testid={`design-node-${node.level}`}>
-      <div className="pop-head"><b>{node.label}</b><span className="chip">{node.level}</span></div>
+      {/* "Context: Authentication": the type is in the title and its icon, not only a colour (9.1) */}
+      <div className="pop-head">
+        <LbTitle icon={node.level} type={LEVEL_NAME[node.level] ?? node.level} name={node.label} testid="design-node-title"
+          pills={<HealthPill status={node.health} />} />
+      </div>
       <div className="pop-body">
         <label className="form-field"><span className="label">Description</span>
           <textarea className="textarea" rows={3} value={text} onChange={(e) => setText(e.target.value)} data-testid="design-node-description" name="kh-design-description"
             placeholder="What this part is for. Agents read it when they plan and build what is inside." /></label>
         <NodeInherited node={node} onChanged={onChanged} />
         <div className="row wrap" style={{ gap: 6, flexWrap: "wrap" }}>
-          {child && <button type="button" className="btn sm" onClick={() => onAction("add_child")} data-testid="node-add_child">{child.label}</button>}
-          {node.level === "component" && <button type="button" className="btn sm" onClick={() => onAction("add_code")} data-testid="node-add_code">Add code</button>}
-          <button type="button" className="btn sm" onClick={() => onAction("add_test")} data-testid="node-add_test">Add a test</button>
-          <button type="button" className="btn sm" onClick={() => onAction("add_requirement")} data-testid="node-add_requirement">Add a requirement</button>
-          <button type="button" className="btn sm" onClick={() => onAction("add_use_case")} data-testid="node-add_use_case">Add a use case</button>
+          {/* only what belongs at this level (9.11): a context holds containers, a container
+              components and their integration tests, a component code and its tests */}
+          {child && <Hint tip={CHILD_TIP[node.level]}><button type="button" className="btn sm" onClick={() => onAction("add_child")} data-testid="node-add_child">{child.label}</button></Hint>}
+          {node.level === "component" && <Hint tip="A function, method or type inside this component. Describe what it must do; a coding agent writes it."><button type="button" className="btn sm" onClick={() => onAction("add_code")} data-testid="node-add_code">Add code</button></Hint>}
+          {node.level !== "context" && (
+            <Hint tip={node.level === "container" ? "A test of how this container's components work together." : "A test of this component's code. A test-writing agent writes it from what you describe."}>
+              <button type="button" className="btn sm" onClick={() => onAction("add_test")} data-testid="node-add_test">{node.level === "container" ? "Add an integration test" : "Add a test"}</button>
+            </Hint>
+          )}
+          <Hint tip={`A rule this ${LEVEL_NAME[node.level]?.toLowerCase() ?? "part"} and everything inside it must follow. Put it at the lowest level where it applies.`}>
+            <button type="button" className="btn sm" onClick={() => onAction("add_requirement")} data-testid="node-add_requirement">Add a requirement</button>
+          </Hint>
+          <Hint tip="Something a person does with the system and the outcome they expect. Agents work to make use cases pass.">
+            <button type="button" className="btn sm" onClick={() => onAction("add_use_case")} data-testid="node-add_use_case">Add a use case</button>
+          </Hint>
         </div>
         <div className="faint" style={{ fontSize: 12 }}>Right-click the node for the same menu, and to connect it to another node. Double-click opens or folds what is inside.</div>
       </div>

@@ -1,6 +1,7 @@
 // Shared building blocks of the interface (UI improvements, section 1): the person's display
 // preferences, hover-help, pills and the title of a lightbox. Every lightbox, pill and piece of
 // help is made from these, so they look and behave the same everywhere.
+import { HEALTH_TIP, healthOf } from "../lib/health";
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { NodeIcon, X } from "./icons";
@@ -164,6 +165,16 @@ export function LbTitle({ icon, type, name, pills, sub, testid }: {
     </div>
   );
 }
+
+/** A health word as a pill, with what it means on hover (9.5). */
+export function HealthPill({ status, testid }: { status: string; testid?: string }) {
+  const h = healthOf(status);
+  const tone: Tone = status === "pass" ? "pass" : status === "fail" ? "fail" : status === "orphan" ? "neutral" : status === "ghost" ? "ghost" : "risk";
+  return <Pill tone={tone} tip={HEALTH_TIP[status] ?? h.label} testid={testid}>{h.label}</Pill>;
+}
+
+/** What a tag is (9.8), for every place one is shown. */
+export const TAG_TIP = "A tag: a short label that groups requirements about the same thing. Code serves a tag's requirements when it serves any of them. On the Requirements tab, requirements are listed under their tags.";
 
 // ------------------------------------------------------------------ modal lightbox
 

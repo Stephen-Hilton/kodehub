@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, localKey, type Json, type Requirement } from "../lib/api";
 import { defaultArgs } from "../lib/form";
-import { healthOf, relTime } from "../lib/health";
+import { relTime } from "../lib/health";
 import { onKodehubEvent } from "../lib/useKodehub";
 import { Beaker, Branch, Check, Clock, Diamond, Edit, Link, Play, Save, Scale, X } from "./icons";
 import { StatusBadge } from "./RequirementsPanel";
+import { HealthPill, Hint, LbTitle, Pill, TAG_TIP } from "./ui";
+
+/** Why code cannot be run, said plainly (9.3). */
+function notRunnable(reason: string | undefined): string {
+  const r = (reason ?? "").trim().replace(/\.$/, "");
+  if (/method.*instance/i.test(r)) return "It is a method: running it needs an object of its type first, which Run now cannot make. Run a function that creates one and calls it, or a test.";
+  if (/type|class|enum|trait|struct/i.test(r)) return "It is a type, not something that runs. Its functions and methods can be run.";
+  if (/test/i.test(r)) return "It is a test: tests run from the Tests button, not here.";
+  return r ? `${r[0].toUpperCase()}${r.slice(1)}.` : "Kodehub cannot call it with typed arguments.";
+}
 import { RunForm } from "./RunForm";
 import { useToast } from "./Toasts";
 
@@ -14,8 +24,10 @@ const loadArgs = (k: string): Record<string, Json> | null => {
 };
 const saveArgs = (k: string, a: Record<string, Json>) => { try { localStorage.setItem(argsKey(k), JSON.stringify(a)); } catch { /* ignore */ } };
 
-export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenRequirement, requirements }: {
-  symbolKey: string; environment: string; onClose: () => void; onNavigate: (id: string) => void; onOpenRequirement: (key: string) => void;
+export function NodePanel({ symbolKey, environment, onNavigate, onOpenRequirement, onOpenTest, requirements }: {
+  symbolKey: string; environment: string; onClose?: () => void; onNavigate: (id: string) => void; onOpenRequirement: (key: string) => void;
+  /** A test opened from this lightbox: on top of it, without moving the graph (9.7). */
+  onOpenTest?: (testKey: string, name: string) => void;
   requirements: Requirement[];
 }) {
   const toast = useToast();
@@ -30,6 +42,7 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
   const [editing, setEditing] = useState(false);
   const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [openVersion, setOpenVersion] = useState<string | null>(null);
   const token = useRef("");
   // args are initialised once per symbol; a late (or repeated) load never clobbers typed input
   const initFor = useRef<string | null>(null);
@@ -129,29 +142,27 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
     );
   }
   const s = d.symbol;
-  const h = healthOf(d.health);
   return (
     <div className="node-panel" data-testid="node-panel">
       <div className="np-head">
-        <div className="row" style={{ alignItems: "flex-start" }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="row" style={{ marginBottom: 6, gap: 6 }}>
-              <span className="chip">{s.kind}</span>
-              <span className="chip">{s.language}</span>
-              {s.tags?.map((t: string) => <span className="chip" key={t}>{t}</span>)}
-              <span className={`badge ${d.health}`} data-testid="np-health">{h.label}</span>
-            </div>
-            <div className="np-name" data-testid="np-name">{s.display_name}</div>
-            <div className="np-sig">{d.version.signature || "(no signature)"}{d.form.returns ? "" : ""}</div>
-          </div>
-          <button className="btn icon ghost-btn" aria-label="Close panel" onClick={onClose}><X size={15} /></button>
-        </div>
+        {/* "Code: name" (or "Test: name"), the small facts as pills; the lightbox has the one
+            close button (9.1, 9.2, 9.4) */}
+        <LbTitle icon={s.kind === "test" ? "test" : "code"} type={s.kind === "test" ? "Test" : "Code"}
+          name={<span className="np-name" data-testid="np-name">{s.display_name}</span>}
+          pills={<>
+            <Pill tip={`What kind of code this is: a ${s.kind}.`}>{s.kind}</Pill>
+            <Pill tip={`Written in ${s.language}.`}>{s.language}</Pill>
+            {s.tags?.map((t: string) => <Pill key={t} tip={TAG_TIP}>{t}</Pill>)}
+            <HealthPill status={d.health} testid="np-health" />
+            <Pill tone="accent" testid="np-env" tip="The environment the code below is read from and run in. It is the Environment chosen in the footer; promoting a release is done on the release.">env: {environment}</Pill>
+          </>}
+          sub={<span className="np-sig">{d.version.signature || "(no signature)"}</span>} />
         {s.description && <div className="muted" style={{ marginTop: 8, fontSize: 12.5 }}>{s.description}</div>}
       </div>
       <div className="np-body">
         {/* run now */}
         <div className="np-section">
-          <div className="section-title"><span>Run now</span><span className="chip">env: {environment}</span></div>
+          <div className="section-title"><span>Run now</span></div>
           {d.form.runnable ? (
             <div className="run-box">
               {exampleOptions.length > 0 && (
@@ -219,7 +230,12 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
               )}
             </div>
           ) : (
-            <div className="run-box faint" style={{ fontSize: 12.5 }}>Run now is unavailable: {d.form.reason}</div>
+            <div className="run-box row" data-testid="run-unavailable">
+              <Hint wide tip={<><span className="help-p"><b>This code cannot be run on its own.</b> {notRunnable(d.form.reason)}</span><span className="help-p">Run now calls a function with the arguments you type, in a sandbox: 10 seconds, no network. Its tests still run.</span></>}>
+                <button className="btn sm" disabled data-testid="run-now"><Play size={12} /> Run</button>
+              </Hint>
+              <span className="faint" style={{ fontSize: 12 }}>{notRunnable(d.form.reason)}</span>
+            </div>
           )}
         </div>
 
@@ -234,7 +250,7 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
             ))}
             {(d.tags ?? []).length > 0 && (
               <div className="row" style={{ gap: 4, flexWrap: "wrap", marginTop: 4 }}>
-                {d.tags.map((t: string) => <span className="chip" key={t}>#{t}</span>)}
+                {d.tags.map((t: string) => <Pill key={t} tip={TAG_TIP}>#{t}</Pill>)}
               </div>
             )}
             {!d.requirements?.length && <div className="faint">No requirement reaches this code — it is an orphan.</div>}
@@ -261,7 +277,8 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
           <div className="section-title"><span>Tests</span><span className="faint">{d.tests.filter((t: Json) => t.status === "pass").length}/{d.tests.length} passing</span></div>
           <div className="link-list">
             {d.tests.map((t: Json) => (
-              <div className="link-item" key={t.id} onClick={() => onNavigate(t.node)} title={t.output ?? ""}>
+              <div className="link-item" key={t.id} data-testid={`np-test-${t.name}`}
+                onClick={() => (onOpenTest ? onOpenTest(String(t.node).split("/")[1] ?? t.node, t.name) : onNavigate(t.node))} title={t.output ?? ""}>
                 <Beaker size={12} /> <span className="mono" style={{ flex: 1 }}>{t.name}</span><StatusBadge status={t.status} />
               </div>
             ))}
@@ -284,22 +301,37 @@ export function NodePanel({ symbolKey, environment, onClose, onNavigate, onOpenR
 
         <div className="np-section">
           <div className="section-title"><span>Version history</span><span className="faint">closure {String(d.closure_hash).slice(0, 10)}</span></div>
-          {d.history.map((v: Json, i: number) => (
-            <div className={`history-item ${i > 0 ? "old" : ""}`} key={v._key + i}>
-              <span className="tl" />
-              <div>
-                <span className="mono">{localKey(v._key).slice(0, 12)}</span> {v.current && <span className="badge pass" style={{ marginLeft: 4 }}>current</span>}
-                {v.state === "candidate" && <span className="badge ghost" style={{ marginLeft: 4 }}>proposed</span>}
-                <div className="faint" style={{ fontSize: 11.5 }}>by {v.created_by}{v.releases?.length ? ` · in ${v.releases.join(", ")}` : ""}</div>
+          {/* each version is a row that opens to show that version's code (9.9) */}
+          <div className="link-list">
+          {d.history.map((v: Json, i: number) => {
+            const k = `${v._key}${i}`;
+            const open = openVersion === k;
+            return (
+              <div key={k}>
+                <div className={`link-item history-row ${i > 0 ? "old" : ""}`} onClick={() => setOpenVersion(open ? null : k)} aria-expanded={open} data-testid={`np-version-${i}`}>
+                  <Clock size={12} />
+                  <span style={{ flex: 1 }}>
+                    <span className="mono">{localKey(v._key).slice(0, 12)}</span> {v.current && <span className="badge pass" style={{ marginLeft: 4 }}>current</span>}
+                    {v.state === "candidate" && <span className="badge ghost" style={{ marginLeft: 4 }}>proposed</span>}
+                    <span className="faint" style={{ fontSize: 11.5, display: "block" }}>by {v.created_by}{v.releases?.length ? ` · in ${v.releases.join(", ")}` : ""}</span>
+                  </span>
+                  <span className="faint" style={{ fontSize: 11.5 }}>{relTime(v.since ?? v.created_at)}</span>
+                </div>
+                {open && (
+                  <div className="version-view" data-testid={`np-version-body-${i}`}>
+                    {v.signature && <div className="np-sig">{v.signature}</div>}
+                    <pre className="code-block">{v.body ?? "(no text kept for this version)"}</pre>
+                  </div>
+                )}
               </div>
-              <span className="faint" style={{ fontSize: 11.5 }}><Clock size={11} /> {relTime(v.since ?? v.created_at)}</span>
-            </div>
-          ))}
+            );
+          })}
+          </div>
         </div>
 
         <div className="np-section">
           <div className="section-title">
-            <span>Text view</span>
+            <span>Code</span>
             {!editing ? (
               <button className="btn sm ghost-btn" onClick={() => setEditing(true)} data-testid="edit-text"><Edit size={12} /> Edit</button>
             ) : (

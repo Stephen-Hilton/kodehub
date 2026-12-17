@@ -20,9 +20,36 @@ export function Popover({ x, y, onClose, children, width = 380, testid, nodeLeft
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
-  useLayoutEffect(() => {
+  // a person may move the lightbox by its title, out of the way of what it covers (9.6)
+  const drag = useRef<{ dx: number; dy: number } | null>(null);
+  const onPointerDown = (e: React.PointerEvent) => {
+    const t = e.target as HTMLElement;
+    if (e.button !== 0 || t.closest("button, a, input, textarea, select, label, [role=button], .hint, .pill") || !t.closest(".pop-head, .lb-title, .np-head")) return;
+    drag.current = { dx: e.clientX - pos.left, dy: e.clientY - pos.top };
+    moved.current = true;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (!drag.current) return;
+    const r = ref.current?.getBoundingClientRect();
+    const w = r?.width ?? width;
+    setPos({ left: Math.max(0, Math.min(window.innerWidth - w, e.clientX - drag.current.dx)), top: Math.max(0, Math.min(window.innerHeight - 40, e.clientY - drag.current.dy)) });
+  };
+  const onPointerUp = () => { drag.current = null; };
+  // placed again when its size changes (its content arrives after it opens), unless moved by hand
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const ro = new ResizeObserver(() => { const r = el.getBoundingClientRect(); setSize((s) => (Math.abs(s.w - r.width) + Math.abs(s.h - r.height) > 4 ? { w: r.width, h: r.height } : s)); });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const moved = useRef(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || moved.current) return;
     const r = el.getBoundingClientRect();
     const fits = x + r.width <= window.innerWidth - 8;
     const flipped = nodeLeft !== undefined ? nodeLeft - 10 - r.width : -1;
@@ -32,14 +59,17 @@ export function Popover({ x, y, onClose, children, width = 380, testid, nodeLeft
     const left = Math.max(8, Math.min(!fits && flipped >= 8 ? flipped : x, maxLeft));
     const top = y + r.height > window.innerHeight - 8 ? Math.max(8, y - r.height - 24) : y;
     setPos({ left, top });
-  }, [x, y, nodeLeft]);
+  }, [x, y, nodeLeft, size]);
+  useEffect(() => { moved.current = false; }, [x, y, nodeLeft]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    // a lightbox stacked on top (a modal) takes Escape first
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".modal-backdrop")) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="popover glass" ref={ref} style={{ left: pos.left, top: pos.top, width }} role="dialog" data-testid={testid}>
+    <div className="popover glass" ref={ref} style={{ left: pos.left, top: pos.top, width }} role="dialog" data-testid={testid}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
       <button className="btn icon ghost-btn popover-close" aria-label="Close" onClick={onClose}><X size={13} /></button>
       {children}
     </div>

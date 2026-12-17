@@ -9,6 +9,17 @@ export const HEALTH: Record<string, { label: string; color: string; tint: string
   not_run: { label: "Not run", color: "#fbbf24", tint: "rgba(251, 191, 36, 0.10)" },
 };
 
+/** What each health word means, the one explanation shown wherever it appears (UI improvements 9.5). */
+export const HEALTH_TIP: Record<string, string> = {
+  pass: "Passing: every test that reaches this code ran at its current version and passed.",
+  at_risk: "At risk: not yet proven. A test is missing, has not run since the code changed, or is not built yet. Nothing is known to be broken; run the tests to settle it.",
+  uncovered: "Untested: no test reaches this code yet. Add one, or let the test-writing agent do it.",
+  fail: "Failing: at least one test that reaches this code fails at its current version.",
+  orphan: "Orphan: no requirement reaches this code. Link it to a requirement, or expire it if nothing needs it.",
+  ghost: "Proposed: an agent's proposal adds this; it becomes real when the proposal is accepted.",
+  not_run: "Not run: the test exists but has not run at the current version of the code it checks.",
+};
+
 export function healthOf(status: string | undefined) {
   return HEALTH[status ?? "uncovered"] ?? HEALTH.uncovered;
 }

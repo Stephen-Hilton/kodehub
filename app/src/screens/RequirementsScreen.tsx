@@ -5,13 +5,15 @@ import { useEffect, useState } from "react";
 import { Insights } from "../components/Insights";
 import { RequirementsPanel } from "../components/RequirementsPanel";
 import { useToast } from "../components/Toasts";
+import { LbTitle } from "../components/ui";
 import { api, localKey, type Json, type Requirement, type TagCoverage } from "../lib/api";
 
-export function RequirementsScreen({ requirements, tags, onOpen, onAddEdgeCase, onNew, onRunTests, running, onSelectNode, selected, setSelected }: {
+export function RequirementsScreen({ requirements, tags, onOpen, onAddEdgeCase, onNew, onRunTests, running, onSelectNode, selected, setSelected, onOpenCode }: {
   requirements: Requirement[]; tags: TagCoverage[]; onOpen: (k: string) => void; onAddEdgeCase: (k: string) => void; onNew: () => void;
   onRunTests: () => void; running: boolean; onSelectNode: (id: string) => void;
   /** The selected requirement (its path is lit on the map). */
   selected: string | null; setSelected: (k: string | null) => void;
+  onOpenCode?: (key: string) => void;
 }) {
   const toast = useToast();
   const [ph, setPh] = useState<Json>(null);
@@ -45,9 +47,17 @@ export function RequirementsScreen({ requirements, tags, onOpen, onAddEdgeCase, 
         <div className="req-list-col">
           <RequirementsPanel requirements={requirements} tags={tags} selected={selected} onSelect={setSelected}
             onOpen={onOpen} onAddEdgeCase={onAddEdgeCase} onNew={onNew} onRunTests={onRunTests} running={running}
-            insights={<Insights onSelect={onSelectNode} />} />
+            insights={<Insights onSelect={onSelectNode} onOpenCode={onOpenCode} />} />
         </div>
         <div className="card cascade-col">
+          {selected && attached(selected) ? (
+            <div className="section-head" data-testid="req-detail-head">
+              <LbTitle type="Requirement" name={attached(selected)!.title} />
+              <span className="spacer" />
+              <button className="btn sm" onClick={() => onOpen(selected)} data-testid="req-detail-open">Open</button>
+              <button className="btn sm ghost-btn" onClick={() => setSelected(null)} data-testid="req-detail-clear">All requirements</button>
+            </div>
+          ) : null}
           <div className="section-head">
             <span className="section-title">Where requirements attach</span>
             <span className="spacer" />

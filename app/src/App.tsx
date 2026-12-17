@@ -6,7 +6,7 @@ import { MissionBanner } from "./components/MissionBanner";
 import { AppHeader } from "./components/AppHeader";
 import { DesignForm, DesignMenu, DesignNodeBody, UseCaseBody, type FormState } from "./components/DesignMenu";
 import { Help } from "./components/Help";
-import { Hint, PrefsProvider, prefsFromMe } from "./components/ui";
+import { Hint, Modal, PrefsProvider, prefsFromMe } from "./components/ui";
 import { NodeBadges, type BadgeClick } from "./components/NodeBadges";
 import { NodeOverlay, Popover } from "./components/NodeOverlays";
 import { NodePanel } from "./components/NodePanel";
@@ -90,6 +90,10 @@ function Shell({ me }: { me: Json }) {
   useEffect(() => { if (screen !== "page") localStorage.setItem(SCREEN_KEY, screen); }, [screen]);
   const [projectBox, setProjectBox] = useState(false);
   const [configFocus, setConfigFocus] = useState<string | null>(null);
+  // a test opened from a code lightbox, on top of it (UI improvements 9.7)
+  const [testBox, setTestBox] = useState<{ key: string; name: string } | null>(null);
+  // a code node opened from the Requirements tab's maintenance lists (10.1, 10.2)
+  const [codeBox, setCodeBox] = useState<string | null>(null);
   // The project page asks for its document alone; everything else waits until that text is on
   // the page, or until the person goes somewhere else first (C6.4).
   const live = true;
@@ -265,6 +269,14 @@ function Shell({ me }: { me: Json }) {
   cyRef.current = cy;
   const anchorRef = useRef(anchorOf);
   anchorRef.current = anchorOf;
+  // when the graph is laid out again (a node appeared, a level unfolded), an open lightbox
+  // moves with its node, so it never ends up on top of it (9.6)
+  useEffect(() => {
+    if (!cy) return;
+    const follow = () => setSelected((s) => (s ? { id: s.id, ...anchorRef.current(s.id) } : s));
+    cy.on("layoutstop", follow);
+    return () => { cy.off("layoutstop", follow); };
+  }, [cy]);
   const goToNode = (id: string) => {
     setScreen("map");
     // the graph may be shown for the first time by this very click: wait until the node is drawn
@@ -273,9 +285,13 @@ function Shell({ me }: { me: Json }) {
       const c = cyRef.current;
       const n = c?.getElementById(id);
       if (c && n && !n.empty()) {
-        c.animate({ center: { eles: n }, zoom: Math.max(c.zoom(), 1) } as never, { duration: 250 });
-        setSelected({ id, ...anchorRef.current(id) });
-      } else if (tries++ < 40) window.setTimeout(go, 75);
+        // the node goes to the left third of the view, so its lightbox has room beside it and
+        // never covers it; the lightbox is placed once the view has moved (9.6)
+        const z = Math.max(c.zoom(), 1);
+        const p = n.position();
+        c.animate({ zoom: z, pan: { x: c.width() * 0.3 - p.x * z, y: c.height() * 0.45 - p.y * z } } as never,
+          { duration: 250, complete: () => setSelected({ id, ...anchorRef.current(id) }) } as never);
+      } else if (tries++ < 12) window.setTimeout(go, 75);
       else setSelected({ id, ...anchorRef.current(id) });
     };
     window.setTimeout(go, 50);
@@ -362,8 +378,15 @@ function Shell({ me }: { me: Json }) {
             {symbolKey && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={460} onClose={() => setSelected(null)} testid="node-overlay">
                 <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
-                  onNavigate={(id) => goToNode(id)} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
+                  onNavigate={(id) => goToNode(id)} onOpenTest={(key, name) => setTestBox({ key, name })} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
               </Popover>
+            )}
+            {testBox && screen === "map" && (
+              <Modal onClose={() => setTestBox(null)} testid="test-lightbox" width={560}
+                title={<span className="faint" style={{ fontSize: 12 }}>Opened from the code lightbox; closing returns to it.</span>}>
+                <NodePanel symbolKey={testBox.key} environment={environment} onNavigate={(id) => { setTestBox(null); goToNode(id); }}
+                  onOpenRequirement={(k) => setEditor({ key: k, edge: false })} requirements={data.requirements} />
+              </Modal>
             )}
           </div>
         )}
@@ -371,7 +394,13 @@ function Shell({ me }: { me: Json }) {
           <RequirementsScreen requirements={data.requirements} tags={data.tags} onOpen={(k) => setEditor({ key: k, edge: false })}
             onAddEdgeCase={(k) => setEditor({ key: k, edge: true })} onNew={() => setEditor({ key: null, edge: false })}
             onRunTests={runAll} running={testsRunning} onSelectNode={goToNode}
-            selected={selectedReq} setSelected={setSelectedReq} />
+            selected={selectedReq} setSelected={setSelectedReq} onOpenCode={(key) => setCodeBox(key)} />
+        )}
+        {codeBox && screen === "requirements" && (
+          <Modal onClose={() => setCodeBox(null)} testid="code-lightbox" width={560} title={<span className="faint" style={{ fontSize: 12 }}>Opened from the Requirements tab</span>}>
+            <NodePanel symbolKey={codeBox} environment={environment} onNavigate={(id) => { setCodeBox(null); goToNode(id); }}
+              onOpenRequirement={(k) => setEditor({ key: k, edge: false })} requirements={data.requirements} />
+          </Modal>
         )}
         {screen === "work" && <WorkScreen agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
         {screen === "configuration" && project && <ConfigurationScreen project={project} me={me} versions={data.versions} environments={data.environments}
