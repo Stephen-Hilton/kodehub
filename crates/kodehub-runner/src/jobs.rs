@@ -77,6 +77,10 @@ impl JobRuntime {
     /// `KODEHUB_RUNTIME=kubernetes` inside the cluster, else local.
     pub fn from_env() -> Self {
         if std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes") {
+            // a wrong image setting stops the start: falling back to local jobs would hide it
+            if let Err(e) = Images::from_env() {
+                panic!("{e}");
+            }
             if let Ok(k) = Kubernetes::in_cluster() {
                 return JobRuntime::Kubernetes(k);
             }
@@ -237,12 +241,69 @@ pub struct Kubernetes {
     pub namespace: String,
     token: String,
     http: reqwest::Client,
+    /// The images of the jobs, and when a node fetches them.
+    pub images: Images,
+}
+
+/// Which image each kind of job runs and when a node fetches it (D-169). Three settings cover
+/// every image: `KODEHUB_IMAGE_PREFIX` (everything before the image's own name: `kodehub/`, or
+/// a registry and path such as `ghcr.io/example/kodehub/`), `KODEHUB_IMAGE_TAG` (`dev`) and
+/// `KODEHUB_IMAGE_PULL_POLICY` (`Never`: the images are already on the node, as in Kind).
+/// One image can still be named in full: `KODEHUB_BUILD_IMAGE`, `KODEHUB_AGENT_IMAGE`,
+/// `KODEHUB_TRANSCRIBE_IMAGE`, and `KODEHUB_TEST_IMAGE_PREFIX` for the test images.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Images {
     /// Image of the build role (the worker base plus the toolchains).
-    pub build_image: String,
-    /// Test image per container type (`<prefix><type>:dev`, each built on the worker base).
-    pub test_image_prefix: String,
+    pub build: String,
+    /// Test image per container type (`<test_prefix><type>:<tag>`, each built on the worker
+    /// base).
+    pub test_prefix: String,
     /// The small base image of the agents Kodehub runs (spec §4.1, build spec A7).
-    pub agent_image: String,
+    pub agent: String,
+    pub transcribe: String,
+    pub tag: String,
+    /// `Never`, `IfNotPresent` or `Always`.
+    pub pull_policy: String,
+}
+
+pub const DEFAULT_IMAGE_PREFIX: &str = "kodehub/";
+pub const DEFAULT_IMAGE_TAG: &str = "dev";
+pub const DEFAULT_IMAGE_PULL_POLICY: &str = "Never";
+
+impl Images {
+    pub fn from_env() -> Result<Self> {
+        Self::from_settings(|k| std::env::var(k).ok())
+    }
+
+    /// The images from settings read with `get`. A setting that is empty counts as not set.
+    pub fn from_settings(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let get = |k: &str| {
+            get(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let prefix = get("KODEHUB_IMAGE_PREFIX").unwrap_or_else(|| DEFAULT_IMAGE_PREFIX.into());
+        let tag = get("KODEHUB_IMAGE_TAG").unwrap_or_else(|| DEFAULT_IMAGE_TAG.into());
+        let pull_policy =
+            get("KODEHUB_IMAGE_PULL_POLICY").unwrap_or_else(|| DEFAULT_IMAGE_PULL_POLICY.into());
+        if !["Never", "IfNotPresent", "Always"].contains(&pull_policy.as_str()) {
+            return Err(RunnerError::Invalid(format!(
+                "KODEHUB_IMAGE_PULL_POLICY is `{pull_policy}`; it is Never, IfNotPresent or Always"
+            )));
+        }
+        let named = |setting: &str, name: &str| {
+            get(setting).unwrap_or_else(|| format!("{prefix}{name}:{tag}"))
+        };
+        Ok(Images {
+            build: named("KODEHUB_BUILD_IMAGE", "core-worker-build"),
+            agent: named("KODEHUB_AGENT_IMAGE", "hosted-agent"),
+            transcribe: named("KODEHUB_TRANSCRIBE_IMAGE", "core-worker-transcribe"),
+            test_prefix: get("KODEHUB_TEST_IMAGE_PREFIX")
+                .unwrap_or_else(|| format!("{prefix}core-worker-")),
+            tag,
+            pull_policy,
+        })
+    }
 }
 
 const SA: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
@@ -268,12 +329,7 @@ impl Kubernetes {
             namespace: namespace.trim().to_string(),
             token: token.trim().to_string(),
             http,
-            build_image: std::env::var("KODEHUB_BUILD_IMAGE")
-                .unwrap_or_else(|_| "kodehub/core-worker-build:dev".into()),
-            test_image_prefix: std::env::var("KODEHUB_TEST_IMAGE_PREFIX")
-                .unwrap_or_else(|_| "kodehub/core-worker-".into()),
-            agent_image: std::env::var("KODEHUB_AGENT_IMAGE")
-                .unwrap_or_else(|_| "kodehub/hosted-agent:dev".into()),
+            images: Images::from_env()?,
         })
     }
 
@@ -345,11 +401,10 @@ impl Kubernetes {
 
     fn image_for(&self, spec: &JobSpec) -> String {
         match (spec.kind.as_str(), spec.container_type.as_deref()) {
-            ("test", Some(t)) => format!("{}{t}:dev", self.test_image_prefix),
-            ("agent", _) => self.agent_image.clone(),
-            ("transcribe", _) => std::env::var("KODEHUB_TRANSCRIBE_IMAGE")
-                .unwrap_or_else(|_| "kodehub/core-worker-transcribe:dev".into()),
-            _ => self.build_image.clone(),
+            ("test", Some(t)) => format!("{}{t}:{}", self.images.test_prefix, self.images.tag),
+            ("agent", _) => self.images.agent.clone(),
+            ("transcribe", _) => self.images.transcribe.clone(),
+            _ => self.images.build.clone(),
         }
     }
 
@@ -449,7 +504,7 @@ impl Kubernetes {
                         "containers": [{
                             "name": spec.kind,
                             "image": self.image_for(spec),
-                            "imagePullPolicy": "Never",
+                            "imagePullPolicy": self.images.pull_policy,
                             "command": command,
                             "env": env,
                             "workingDir": "/work",
@@ -596,10 +651,90 @@ mod tests {
             namespace: "kodehub".into(),
             token: String::new(),
             http: reqwest::Client::new(),
-            build_image: "kodehub/core-worker-build:dev".into(),
-            test_image_prefix: "kodehub/core-worker-".into(),
-            agent_image: "kodehub/hosted-agent:dev".into(),
+            images: Images::from_settings(|_| None).unwrap(),
         }
+    }
+
+    /// D-169: one prefix, one tag and one pull policy move every job image to a registry; a
+    /// single image can still be named in full; a pull policy Kubernetes does not know is
+    /// refused when the hub starts, not when the first job does.
+    #[test]
+    fn job_images_follow_the_prefix_tag_and_pull_policy_settings() {
+        let set = |pairs: &'static [(&'static str, &'static str)]| {
+            Images::from_settings(move |k| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            })
+        };
+        let image = |k: &Kubernetes, kind: &str, ty: Option<&str>| {
+            let m = k.job_manifest("j", &spec(kind, ty, "x"));
+            let c = &m["spec"]["template"]["spec"]["containers"][0];
+            (
+                c["image"].as_str().unwrap().to_string(),
+                c["imagePullPolicy"].as_str().unwrap().to_string(),
+            )
+        };
+        // nothing set: the images a Kind node was loaded with, never fetched
+        let mut k = k8s();
+        assert_eq!(
+            image(&k, "test", Some("rust")),
+            (
+                "kodehub/core-worker-rust:dev".to_string(),
+                "Never".to_string()
+            )
+        );
+        // an empty setting is the default, not an empty image name
+        assert_eq!(
+            set(&[("KODEHUB_IMAGE_PREFIX", ""), ("KODEHUB_IMAGE_TAG", " ")]).unwrap(),
+            k.images
+        );
+
+        k.images = set(&[
+            (
+                "KODEHUB_IMAGE_PREFIX",
+                "registry.example:5000/team/kodehub/",
+            ),
+            ("KODEHUB_IMAGE_TAG", "1.4.0"),
+            ("KODEHUB_IMAGE_PULL_POLICY", "IfNotPresent"),
+            ("KODEHUB_AGENT_IMAGE", "elsewhere/agent:7"),
+        ])
+        .unwrap();
+        for (kind, ty, want) in [
+            (
+                "build",
+                None,
+                "registry.example:5000/team/kodehub/core-worker-build:1.4.0",
+            ),
+            (
+                "import",
+                None,
+                "registry.example:5000/team/kodehub/core-worker-build:1.4.0",
+            ),
+            (
+                "test",
+                Some("python"),
+                "registry.example:5000/team/kodehub/core-worker-python:1.4.0",
+            ),
+            (
+                "transcribe",
+                None,
+                "registry.example:5000/team/kodehub/core-worker-transcribe:1.4.0",
+            ),
+            ("agent", None, "elsewhere/agent:7"),
+        ] {
+            assert_eq!(
+                image(&k, kind, ty),
+                (want.to_string(), "IfNotPresent".to_string()),
+                "{kind}"
+            );
+        }
+        let err = set(&[("KODEHUB_IMAGE_PULL_POLICY", "always")]).unwrap_err();
+        assert!(
+            err.to_string().contains("Never, IfNotPresent or Always"),
+            "{err}"
+        );
     }
 
     fn spec(kind: &str, ty: Option<&str>, name: &str) -> JobSpec {

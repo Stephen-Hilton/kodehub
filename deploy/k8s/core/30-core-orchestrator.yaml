@@ -106,6 +106,14 @@ spec:
             # the orchestrator still starts Git, transcription and agent containers itself
             - { name: KODEHUB_BUILDS, value: worker }
             - { name: KODEHUB_NAMESPACE, value: kodehub }
+            # where the jobs' images come from (deploy/README.md, "Images from a registry").
+            # Without the ConfigMap: kodehub/<name>:dev, already on the node, never fetched.
+            - name: KODEHUB_IMAGE_PREFIX
+              valueFrom: { configMapKeyRef: { name: kodehub-images, key: prefix, optional: true } }
+            - name: KODEHUB_IMAGE_TAG
+              valueFrom: { configMapKeyRef: { name: kodehub-images, key: tag, optional: true } }
+            - name: KODEHUB_IMAGE_PULL_POLICY
+              valueFrom: { configMapKeyRef: { name: kodehub-images, key: pull-policy, optional: true } }
             # cargo's registry cache must be writable by the non-root user
             - { name: CARGO_HOME, value: /data/cargo-home }
             # agents in their containers, and the MCP tools, reach the API through the gateway

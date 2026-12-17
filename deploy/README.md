@@ -134,6 +134,51 @@ Whoever installs the hub creates the database and the user first: a user without
 database must keep everything in one shard (`sharding: single`), with the replication factor
 and write concern you want.
 
+## Images from a registry
+
+By default every image is `kodehub/<name>:dev` and is never fetched (`imagePullPolicy: Never`):
+`scripts/k8s.sh images` loads them into the Kind node. A cluster whose nodes fetch from a
+registry changes three things, in two places.
+
+The jobs (`core-worker` and `core-orchestrator` start them) read the ConfigMap `kodehub-images`.
+Each key is optional, and so is the ConfigMap:
+
+| Key | Setting | Default | Meaning |
+| --- | --- | --- | --- |
+| `prefix` | `KODEHUB_IMAGE_PREFIX` | `kodehub/` | Everything before the image's own name, with its last `/`: `ghcr.io/example/kodehub/`, `registry.example:5000/kodehub/`. |
+| `tag` | `KODEHUB_IMAGE_TAG` | `dev` | The tag of every image. |
+| `pull-policy` | `KODEHUB_IMAGE_PULL_POLICY` | `Never` | `Never`, `IfNotPresent` or `Always`. Anything else stops the start. |
+
+```sh
+kubectl -n kodehub create configmap kodehub-images \
+  --from-literal=prefix=ghcr.io/example/kodehub/ --from-literal=tag=1.4.0 \
+  --from-literal=pull-policy=IfNotPresent
+```
+
+The two services read it when they start, so restart them after a change. One image can
+still be named in full with `KODEHUB_BUILD_IMAGE`, `KODEHUB_AGENT_IMAGE`,
+`KODEHUB_TRANSCRIBE_IMAGE`, or `KODEHUB_TEST_IMAGE_PREFIX` (the test images).
+
+The services in `k8s/core/` name their image in the manifest. Change them with a Kustomize
+overlay, one `images` entry per image and one patch for the pull policy:
+
+```yaml
+resources: [core]          # a copy of deploy/k8s/core with a kustomization.yaml listing its files
+images:
+  - { name: kodehub/core-gateway, newName: ghcr.io/example/kodehub/core-gateway, newTag: 1.4.0 }
+  # ... one for each image in "The persistent core"
+patches:
+  - target: { kind: Deployment, labelSelector: kodehub/layer=core }
+    patch: |
+      - { op: replace, path: /spec/template/spec/containers/0/imagePullPolicy, value: IfNotPresent }
+```
+
+With a moving tag such as `dev`, use `Always`, or the nodes keep the image they fetched first.
+For a registry that needs a sign-in, add the pull secret to the namespace's service accounts
+(`default` runs the jobs): the jobs name no pull secret themselves. The image names recorded
+in a project's container images (`kodehub/core-worker-rust:dev` and the others) are labels
+shown to people; the jobs take their image from the settings above.
+
 ## Where objects are kept
 
 This is a setting, not a deployment choice: Configuration → Object store in the web

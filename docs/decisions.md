@@ -4,6 +4,30 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-169 Where the images come from is three settings: prefix, tag, pull policy
+- **Context:** The jobs the hub starts named their image in code (`kodehub/<name>:dev`) and
+  were never fetched (`imagePullPolicy: Never`): right for Kind, where the images are loaded
+  into the node. On khk8s (D-168) the nodes fetch from a registry, and it worked only because
+  the nodes were told to look for `docker.io/kodehub/...` in the cluster's own registry and
+  the installer fetched every image onto every node first. The owner asked for the registry
+  prefix, the tag and the pull policy to be configurable, so images can later be published
+  (GHCR, Docker Hub) under versioned tags.
+- **Decision:** `kodehub-runner` reads `KODEHUB_IMAGE_PREFIX` (default `kodehub/`),
+  `KODEHUB_IMAGE_TAG` (`dev`) and `KODEHUB_IMAGE_PULL_POLICY` (`Never`) once, when the
+  runtime is made; the defaults are what the code did before. The prefix is used as written,
+  so it carries its own last `/` and can also be a name prefix. The older settings that name
+  one image in full win over them. A pull policy Kubernetes does not know stops the start
+  instead of failing the first job. The manifests of `core-orchestrator` and `core-worker`
+  take the three from an optional ConfigMap `kodehub-images` (`prefix`, `tag`, `pull-policy`).
+  The services' own images stay written in `deploy/k8s/core/`; a deployment changes them with
+  Kustomize (`images` and one patch), described in `deploy/README.md`. No setting for a pull
+  secret: the service account carries it.
+- **Consequence:** Kind and `make check` are unchanged (no ConfigMap, the defaults). The
+  `image` field of a project's default container images (`test_types.rs`, `deploy.rs`) still
+  says `kodehub/...:dev`: no job reads it, so it is a label that can differ from the image
+  that ran; proposed fix when it matters, write it from the settings. Tested as a unit
+  (`job_images_follow_the_prefix_tag_and_pull_policy_settings`) and on khk8s.
+
 ## D-168 The hub can keep its graph in an existing ArangoDB system, as a user of its own
 - **Context:** Deploying to a real cluster (khk8s, three machines, Talos) that already runs an
   ArangoDB cluster for several applications. The owner's rule there, and the request: Kodehub

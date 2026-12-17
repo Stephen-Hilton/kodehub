@@ -86,6 +86,14 @@ spec:
             - { name: KODEHUB_WORKER_PLATFORM, value: linux }
             - { name: KODEHUB_RUNTIME, value: kubernetes }
             - { name: KODEHUB_NAMESPACE, value: kodehub }
+            # where the jobs' images come from (deploy/README.md, "Images from a registry").
+            # Without the ConfigMap: kodehub/<name>:dev, already on the node, never fetched.
+            - name: KODEHUB_IMAGE_PREFIX
+              valueFrom: { configMapKeyRef: { name: kodehub-images, key: prefix, optional: true } }
+            - name: KODEHUB_IMAGE_TAG
+              valueFrom: { configMapKeyRef: { name: kodehub-images, key: tag, optional: true } }
+            - name: KODEHUB_IMAGE_PULL_POLICY
+              valueFrom: { configMapKeyRef: { name: kodehub-images, key: pull-policy, optional: true } }
             - { name: KODEHUB_WORKER_SCRATCH, value: /scratch }
             - { name: KODEHUB_WORKER_SCRATCH_BIND, value: "0.0.0.0:9100" }
             - { name: KODEHUB_WORKER_SCRATCH_URL, value: "http://core-worker:9100" }
