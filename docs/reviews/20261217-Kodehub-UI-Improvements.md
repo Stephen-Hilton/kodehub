@@ -478,3 +478,26 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
 ### 17.2 Obsolete bug tests
 - The one thing to watch for: a bug's test can become obsolete because of a change elsewhere. Example: a web element bug where a line is the wrong color gets a test for that color; later, "skins" make line color dynamic, and the old test is no longer valid.
 - **Desired:** An agent that periodically combs through the tests (for example, before each release) to keep them 100% valid: it flags or retires tests that a later change has made obsolete.
+
+## 18. Design graph tweaks and templates
+
+- **18.1 Following a dependency** — the node you came from and the line between the two light up
+  with the node you went to, and the view fits both. *Done (`25aa86d`).*
+- **18.2 Lines under code** — "Minimize line crossings" also counts lines running underneath code
+  and nudges code (up to 60 px, inside its box, clear of other nodes) until none do. *Done (D-181).*
+- **18.3 Expire and delete** — Expire (now or at a time; anyone who can edit the design) takes a
+  node and what it holds out of the open release; Undo expiry from the history view restores it.
+  Delete (owners and admins, typing the name) only for a node with no children that never left
+  an open release. *Done (D-182).*
+- **18.4 Change parent; misplaced** — "Change parent…", then drag into the new box. Outside its C4
+  parent a node is orange and "misplaced": left out of scheduled tests and builds, calls into it
+  still work, and no release goes out until it is placed. *Done (D-183).*
+- **18.5 Templates** — "Save as template…" in any context, container, component or code lightbox
+  (mine or my organization's; can be linked and/or cloned). "Templates" on the map bar or
+  "Add from template…" on the empty-canvas menu opens Select templates: search by words
+  (ArangoSearch over title, description, code, signatures) and by idea (embeddings from the local
+  nomic-embed-text model, or the project's own model under Configuration → project → Embedding),
+  filter by type, grouped by type and ordered by use, a small graph of what each holds. Choose
+  several; each comes in by copy or by a read-only link (current version or one release, with a
+  warning); overlaps are flagged, not refused. What comes in waits misplaced until placed; a link
+  turns into a copy from its lightbox. *Done (D-184).*
