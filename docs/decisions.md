@@ -4,6 +4,34 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-177 UI improvements 4.5 and 16.2: the terminal is a pod of its own, with Claude Code and the Kodehub MCP tools
+- **Context:** Review 4.5 and 16.2: "Connect Claude Code" failed with `claude: command not found`
+  because the terminal's shell ran inside the orchestrator, whose image has no Claude Code. The
+  owner chose one pod per terminal session, with Claude Code preloaded with the Kodehub MCP
+  tools. HTTPS (16.1) is deferred.
+- **Decision:**
+  1. When the hub runs its jobs on Kubernetes, every terminal session gets its own pod
+     (`kh-term-…`, label `kodehub/layer: terminal`) of the agent image, which has Claude Code
+     and the `kodehub` CLI. The orchestrator attaches to it through the pod's exec stream
+     (`v4.channel.k8s.io`, the cluster's own CA) and bridges it to the browser's socket. The
+     shell never runs in the orchestrator, which keeps the local PTY only for a laptop hub.
+  2. The pod registers the Kodehub MCP server with Claude Code at user scope before the shell
+     opens. The terminal header says so, and its button reads "Kodehub MCP: ready" (it lists
+     Claude Code's MCP servers).
+  3. The pod is given a session of its own for the person (`purpose: terminal`, at most 8 h) and
+     the project it was opened in, so the CLI and the MCP tools act as that person, with that
+     person's permissions. When the person keeps a subscription token for a project they own,
+     that token goes to the official `claude` CLI as `CLAUDE_CODE_OAUTH_TOKEN`. Both are in a
+     Secret owned by the pod. API keys are not passed; the person can sign in to Claude Code
+     in the terminal.
+  4. The pod has no service account token, none of the hub's storage credentials, a memory
+     request and limit, and `activeDeadlineSeconds` of 8 h. When the terminal closes, the pod
+     is deleted (and its Secret with it) and the session ended.
+  5. The orchestrator's Role may create pods and `pods/exec`.
+- **Consequence:** A terminal takes a few seconds to open (longer when a node first pulls the
+  agent image). Files in the pod are lost when it closes; work that should last goes through
+  the CLI or the MCP tools into the graph.
+
 ## D-176 UI improvements 15: a Releases tab, and a guided release with a promotion rule
 - **Context:** Review 15.1–15.3. The release lightbox offered "open/current" and a freeform
   number form, with no sense of what would happen or how a release becomes final.

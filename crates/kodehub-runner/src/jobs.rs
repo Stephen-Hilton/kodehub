@@ -408,7 +408,18 @@ impl Kubernetes {
         }
     }
 
-    async fn call(&self, m: reqwest::Method, path: &str, body: Option<&Value>) -> Result<Value> {
+    /// The service account's bearer token (for a WebSocket to the API, such as a pod's exec).
+    pub fn bearer(&self) -> &str {
+        &self.token
+    }
+
+    /// A call to the Kubernetes API: JSON in and out.
+    pub async fn call(
+        &self,
+        m: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
         let mut r = self
             .http
             .request(m, format!("{}{path}", self.api))

@@ -20,6 +20,7 @@ pub mod runs;
 pub mod settings;
 pub mod sync;
 pub mod terminal;
+pub mod terminal_pod;
 pub mod worker;
 pub mod workflow;
 

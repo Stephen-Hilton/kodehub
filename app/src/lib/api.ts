@@ -468,7 +468,7 @@ export const api = {
   approveDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/approve`),
   retryDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/retry`),
   rollback: (env: string) => call<Json>("POST", `/api/environments/${env}/rollback`),
-  mcpCommand: () => call<{ command: string }>("GET", "/api/terminal/mcp-command"),
+  mcpCommand: () => call<{ command: string; registered?: boolean }>("GET", "/api/terminal/mcp-command"),
   // documentation (build spec A11, C6)
   /** The project page: one document, read by key, with its cached HTML. Nothing else. */
   projectDocument: (project: string) => call<DocView>("GET", `/api/projects/${encodeURIComponent(project)}/document`),

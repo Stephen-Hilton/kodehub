@@ -51,11 +51,16 @@ chrono.workspace = true
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+# the terminal pod's exec WebSocket trusts the cluster's own CA (UI review 16.2, D-177)
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+
 [dev-dependencies]
+tokio-tungstenite = "0.26"
 tempfile.workspace = true
 tar.workspace = true
 kodehub-worker.workspace = true
 kodehub-scheduler = { path = "../kodehub-scheduler" }
-tokio-tungstenite = "0.26"
 futures.workspace = true
 uuid.workspace = true

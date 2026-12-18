@@ -515,6 +515,29 @@ impl Store {
         Ok((token, public_user(&u)))
     }
 
+    /// A session for a person's own terminal pod (D-177): the `kodehub` CLI and its MCP
+    /// server in the pod act as that person, for at most `secs`; the session is ended when the
+    /// terminal closes.
+    pub async fn issue_terminal_session(&self, user: &str, secs: i64) -> Result<String> {
+        let u = self
+            .g_get(USERS, user)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("user {user}")))?;
+        if u["kind"] != "human" || u["disabled"] == true {
+            return Err(StoreError::Invalid("only a person has a terminal".into()));
+        }
+        let token = random_token(SESSION_PREFIX);
+        self.g_insert(
+            SESSIONS,
+            &json!({
+                "_key": token_key(&token), "user": user, "purpose": "terminal",
+                "created_at": now_iso(), "expires_at": add_secs(secs),
+            }),
+        )
+        .await?;
+        Ok(token)
+    }
+
     pub async fn logout(&self, token: &str) -> Result<()> {
         let key = token_key(token);
         match self

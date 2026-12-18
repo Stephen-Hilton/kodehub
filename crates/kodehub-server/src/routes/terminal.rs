@@ -16,6 +16,12 @@ use crate::AppState;
 
 /// The command that registers Kodehub's MCP server with Claude Code.
 pub async fn mcp_command(State(s): State<AppState>) -> ApiResult<Value> {
+    // a terminal pod has it registered already (D-177): show where, and change nothing
+    if pod_runtime().is_some() {
+        return Ok(Json(
+            json!({"command": "claude mcp list", "registered": true}),
+        ));
+    }
     let bin = crate::kodehub_cli_bin();
     let url = s
         .engine
@@ -33,6 +39,7 @@ pub async fn mcp_command(State(s): State<AppState>) -> ApiResult<Value> {
 pub async fn ws(
     ws: WebSocketUpgrade,
     State(s): State<AppState>,
+    who: Option<axum::Extension<kodehub_store::Principal>>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     use axum::response::IntoResponse;
@@ -49,7 +56,62 @@ pub async fn ws(
         .as_ref()
         .map(|e| e.server_url.clone())
         .unwrap_or_default();
+    // on Kubernetes the shell runs in a pod of its own, never in this process (D-177)
+    if let (Some(k), Some(axum::Extension(who))) = (pod_runtime(), who) {
+        let store = s.store.clone();
+        let project = store.db.project();
+        let user = who.user.clone();
+        let token = match store
+            .issue_terminal_session(&user, super::terminal_pod::MAX_SECS)
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                return (axum::http::StatusCode::FORBIDDEN, e.to_string()).into_response();
+            }
+        };
+        let mut secrets = vec![("KODEHUB_TOKEN".to_string(), token.clone())];
+        // the person's own subscription token, for a project they own, goes only to the
+        // official `claude` CLI in their pod
+        if let Some(p) = &project {
+            if let Ok(Some(c)) = store
+                .resolve_model_credential(p, Some(&who), "claude_code")
+                .await
+            {
+                secrets.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), c.expose().to_string()));
+            }
+        }
+        let plan = super::terminal_pod::PodPlan {
+            name: format!(
+                "kh-term-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..10]
+            ),
+            image: k.images.agent.clone(),
+            pull_policy: k.images.pull_policy.clone(),
+            server_url: url,
+            project,
+            user,
+        };
+        return ws.on_upgrade(move |socket| {
+            super::terminal_pod::session(socket, k, plan, secrets, async move {
+                let _ = store.logout(&token).await;
+            })
+        });
+    }
     ws.on_upgrade(move |socket| session(socket, url))
+}
+
+/// The Kubernetes API, when this hub runs its jobs there.
+fn pod_runtime() -> Option<std::sync::Arc<kodehub_runner::jobs::Kubernetes>> {
+    static K: std::sync::OnceLock<Option<std::sync::Arc<kodehub_runner::jobs::Kubernetes>>> =
+        std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        (std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes"))
+            .then(kodehub_runner::jobs::Kubernetes::in_cluster)
+            .and_then(Result::ok)
+            .map(std::sync::Arc::new)
+    })
+    .clone()
 }
 
 async fn session(mut socket: WebSocket, server_url: String) {

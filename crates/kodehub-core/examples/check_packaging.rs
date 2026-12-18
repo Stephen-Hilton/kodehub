@@ -34,7 +34,7 @@ const WORKLOADS: &[&str] = &[
     "ReplicaSet",
 ];
 /// Label keys that share the image namespace's spelling.
-const LABEL_KEYS: &[&str] = &["layer", "role"];
+const LABEL_KEYS: &[&str] = &["layer", "role", "user"];
 /// The image namespace of everything this repository builds.
 const OURS: &str = "kodehub/";
 
@@ -266,7 +266,7 @@ fn check_images(root: &Path, bad: &mut Vec<String>) -> usize {
         let rel = f.strip_prefix(root).unwrap_or(f).display().to_string();
         for (n, line) in text.lines().enumerate() {
             for c in re.captures_iter(line) {
-                // `kodehub/layer` and `kodehub/role` are the label keys, not images
+                // `kodehub/layer`, `kodehub/role` and `kodehub/user` are label keys, not images
                 if !c[2].starts_with(':') && LABEL_KEYS.contains(&&c[1]) {
                     continue;
                 }

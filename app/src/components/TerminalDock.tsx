@@ -13,6 +13,9 @@ export function TerminalDock({ onClose, resizer }: { onClose: () => void; resize
   const ws = useRef<WebSocket | null>(null);
   const [connected, setConnected] = useState(false);
   const offered = useRef(false);
+  // in a terminal pod Claude Code has the Kodehub MCP tools already (D-177)
+  const [registered, setRegistered] = useState(false);
+  useEffect(() => { api.mcpCommand().then((r) => { setRegistered(!!r.registered); if (r.registered) offered.current = true; }).catch(() => undefined); }, []);
 
   const registerMcp = async () => {
     const { command } = await api.mcpCommand();
@@ -54,6 +57,8 @@ export function TerminalDock({ onClose, resizer }: { onClose: () => void; resize
     ro.observe(host.current!);
     term.focus();
     (window as unknown as { __kodehubTerm: Terminal }).__kodehubTerm = term;
+    // for the UI tests: type into the shell as a person would
+    (window as unknown as { __kodehubTermSend: (d: string) => void }).__kodehubTermSend = (d) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ type: "input", data: d }));
     return () => { ro.disconnect(); socket.close(); term.dispose(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -64,9 +69,11 @@ export function TerminalDock({ onClose, resizer }: { onClose: () => void; resize
       <div className="terminal-head">
         <TerminalIcon size={13} /> <b style={{ color: "var(--text)" }}>Terminal</b>
         <span className="dot" style={{ background: connected ? "var(--pass)" : "var(--fail)" }} />
-        <span className="faint">{connected ? "zsh · ANTHROPIC_API_KEY removed" : "connecting…"}</span>
+        <span className="faint" data-testid="terminal-where">{!connected ? "connecting…" : registered ? "your own pod · Claude Code with the Kodehub MCP tools" : "a shell on the hub's machine"}</span>
         <span className="spacer" />
-        <button className="btn sm" onClick={registerMcp} title="Register the Kodehub MCP server with Claude Code" data-testid="register-mcp"><Link size={11} /> Connect Claude Code</button>
+        <button className="btn sm" onClick={registerMcp} data-testid="register-mcp"
+          title={registered ? "The Kodehub MCP server is registered with Claude Code in this pod: list Claude Code's MCP servers" : "Register the Kodehub MCP server with Claude Code"}>
+          <Link size={11} /> {registered ? "Kodehub MCP: ready" : "Connect Claude Code"}</button>
         <button className="btn sm icon ghost-btn" onClick={onClose} aria-label="Close terminal"><X size={13} /></button>
       </div>
       <div className="terminal-body" ref={host} />
