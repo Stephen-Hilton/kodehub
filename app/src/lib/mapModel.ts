@@ -491,15 +491,80 @@ function centres(data: MapData, pos: Map<string, Pos>): Map<string, Pos> {
   return all;
 }
 
+/** Where every node is drawn once a person's moves are added: a box's move carries what it holds. */
+export function withOffsets(data: MapData, pos: Map<string, Pos>, offsets: Record<string, Pos> = {}): Map<string, Pos> {
+  if (!Object.keys(offsets).length) return pos;
+  const parent = new Map(data.nodes.map((n) => [n.id, n.parent]));
+  const out = new Map<string, Pos>();
+  for (const [id, p] of pos) {
+    let x = p.x, y = p.y;
+    for (let a: string | null | undefined = id; a; a = parent.get(a)) {
+      const o = offsets[a];
+      if (o) { x += o.x; y += o.y; }
+    }
+    out.set(id, { x, y });
+  }
+  return out;
+}
+
+interface Rect { id: string; x1: number; y1: number; x2: number; y2: number }
+/** The drawn rectangle of every laid-out leaf (code, use cases, folded boxes). */
+function leafRects(data: MapData, pos: Map<string, Pos>): Rect[] {
+  const hasKids = new Set(data.nodes.filter((n) => n.parent && pos.has(n.id)).map((n) => n.parent!));
+  const out: Rect[] = [];
+  for (const n of data.nodes) {
+    const p = pos.get(n.id);
+    if (!p || hasKids.has(n.id) || n.level !== "symbol") continue;
+    const w = nodeWidth(n.label), h = CODE_H;
+    out.push({ id: n.id, x1: p.x - w / 2, y1: p.y - h / 2, x2: p.x + w / 2, y2: p.y + h / 2 });
+  }
+  return out;
+}
+
+/** Does the segment a-b pass through the rectangle (shrunk a little, so grazing a corner does not count)? */
+function segmentHitsRect(a: Pos, b: Pos, r: Rect, inset = 3): boolean {
+  const x1 = r.x1 + inset, y1 = r.y1 + inset, x2 = r.x2 - inset, y2 = r.y2 - inset;
+  let t0 = 0, t1 = 1;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const clip = (p: number, q: number) => {
+    if (p === 0) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  return clip(-dx, a.x - x1) && clip(dx, x2 - a.x) && clip(-dy, a.y - y1) && clip(dy, y2 - a.y) && t0 <= t1;
+}
+
+/** Lines drawn underneath a node they do not belong to: each line counts once per node it passes
+ *  under (a node is treated like one more line to keep clear of, 8.4). */
+export function countBlocked(data: MapData, pos: Map<string, Pos>, edges: { source: string; target: string }[]): number {
+  const all = centres(data, pos);
+  const rects = leafRects(data, pos);
+  let n = 0;
+  for (const e of edges) {
+    const a = all.get(e.source), b = all.get(e.target);
+    if (!a || !b || e.source === e.target) continue;
+    for (const r of rects) if (r.id !== e.source && r.id !== e.target && segmentHitsRect(a, b, r)) n++;
+  }
+  return n;
+}
+
 /** Move siblings between cells while that lowers the number of crossing lines (8.4): each
  *  pair of siblings in each grid is tried swapped, kept when it helps, until a pass changes
- *  nothing or the time is up. Returns the cells of every grid, and the crossings before and
- *  after. */
-export function minimizeCrossings(data: MapData, showTests: boolean, opts: LayoutOptions, budgetMs = 1500): { cells: Cells; before: number; after: number } {
+ *  nothing or the time is up. A line passing under a node counts as a crossing. Then code that
+ *  still sits on a line, or whose line runs under another node, is nudged a little (offsets) where
+ *  that clears it without landing on anything. Returns the cells of every grid, the nudges, and
+ *  the score (crossings plus lines under nodes) before and after. */
+export function minimizeCrossings(data: MapData, showTests: boolean, opts: LayoutOptions & { offsets?: Record<string, Pos> }, budgetMs = 2000): { cells: Cells; offsets: Record<string, Pos>; before: number; after: number; blocked: number } {
   const edges = data.edges.filter((e) => e.kind !== "tested_with" && e.kind !== "project_context" && e.kind !== "member_of");
+  const kept = opts.offsets ?? {};
+  const measure = (pos: Map<string, Pos>) => {
+    const c = countCrossings(centres(data, pos), edges), b = countBlocked(data, pos, edges);
+    return { n: c + b, blocked: b };
+  };
   const score = (cells: Cells) => {
     const r = layoutGraph(data, showTests, { ...opts, cells });
-    return { n: countCrossings(centres(data, r.pos), edges), grids: r.grids };
+    return { ...measure(withOffsets(data, r.pos, kept)), pos: r.pos };
   };
   const first = layoutGraph(data, showTests, opts);
   let cells: Cells = Object.fromEntries([...first.grids].map(([k, g]) => [k, g.cells]));
@@ -522,5 +587,56 @@ export function minimizeCrossings(data: MapData, showTests: boolean, opts: Layou
     }
     if (!improved) break;
   }
-  return { cells, before, after: best };
+  // nudges: small moves of single code nodes that clear a line without covering anything
+  const base = layoutGraph(data, showTests, { ...opts, cells }).pos;
+  const offsets: Record<string, Pos> = { ...kept };
+  let cur = measure(withOffsets(data, base, offsets));
+  const parentOf = new Map(data.nodes.map((n) => [n.id, n.parent]));
+  const steps: Pos[] = [];
+  for (const d of [14, 28, 42, 60]) steps.push({ x: 0, y: -d }, { x: 0, y: d });
+  for (const d of [30, 60]) steps.push({ x: -d, y: 0 }, { x: d, y: 0 });
+  const clear = (pos: Map<string, Pos>, id: string) => {
+    const rs = leafRects(data, pos);
+    const me = rs.find((r) => r.id === id);
+    if (!me) return false;
+    // stays clear of every other node, by a small margin
+    if (rs.some((r) => r.id !== id && me.x1 < r.x2 + 8 && r.x1 < me.x2 + 8 && me.y1 < r.y2 + 8 && r.y1 < me.y2 + 8)) return false;
+    // and inside the area its siblings already take, so its box does not grow into a neighbour
+    const sib = rs.filter((r) => parentOf.get(r.id) === parentOf.get(id) && r.id !== id);
+    if (sib.length) {
+      const x1 = Math.min(...sib.map((r) => r.x1)) - 30, x2 = Math.max(...sib.map((r) => r.x2)) + 30;
+      const y1 = Math.min(...sib.map((r) => r.y1)) - 30, y2 = Math.max(...sib.map((r) => r.y2)) + 30;
+      if (me.x1 < x1 || me.x2 > x2 || me.y1 < y1 || me.y2 > y2) return false;
+    }
+    return true;
+  };
+  for (let round = 0; round < 3 && cur.blocked > 0 && Date.now() < end + budgetMs; round++) {
+    let moved = false;
+    const all = centres(data, withOffsets(data, base, offsets));
+    const rects = leafRects(data, withOffsets(data, base, offsets));
+    // the nodes worth moving: each node a line runs under, and the two ends of that line
+    const suspects = new Set<string>();
+    for (const e of edges) {
+      const a = all.get(e.source), b = all.get(e.target);
+      if (!a || !b) continue;
+      for (const r of rects) if (r.id !== e.source && r.id !== e.target && segmentHitsRect(a, b, r)) { suspects.add(r.id); suspects.add(e.source); suspects.add(e.target); }
+    }
+    for (const id of suspects) {
+      if (!base.has(id) || !rects.some((r) => r.id === id)) continue;
+      let pick: { o: Record<string, Pos>; m: { n: number; blocked: number } } | null = null;
+      for (const st of steps) {
+        const was = offsets[id] ?? { x: 0, y: 0 };
+        const o = { ...offsets, [id]: { x: was.x + st.x, y: was.y + st.y } };
+        const pos = withOffsets(data, base, o);
+        if (!clear(pos, id)) continue;
+        const m = measure(pos);
+        if (m.n < (pick?.m.n ?? cur.n)) pick = { o, m };
+      }
+      if (pick) { Object.assign(offsets, pick.o); cur = pick.m; moved = true; }
+    }
+    if (!moved) break;
+  }
+  const nudged: Record<string, Pos> = {};
+  for (const [k, v] of Object.entries(offsets)) if (v.x || v.y) nudged[k] = v;
+  return { cells, offsets: nudged, before, after: cur.n, blocked: cur.blocked };
 }

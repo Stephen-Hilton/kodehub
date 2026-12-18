@@ -297,12 +297,12 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     // let the menu show it is working before the search takes the main thread
     window.setTimeout(() => {
       const c = cy.current;
-      const r = minimizeCrossings(data, showTests, { aspect: c ? Math.max(0.6, c.width() / Math.max(c.height(), 1)) : 1.6, visible: shown ?? undefined, mode: arr.mode, cells: arr.cells });
+      const r = minimizeCrossings(data, showTests, { aspect: c ? Math.max(0.6, c.width() / Math.max(c.height(), 1)) : 1.6, visible: shown ?? undefined, mode: arr.mode, cells: arr.cells, offsets: arr.offsets });
       setBusy(false);
       if (r.after < r.before) {
-        changeArr({ ...arr, cells: { ...arr.cells, ...r.cells } });
-        toast("success", `Line crossings: ${r.before} → ${r.after}`);
-      } else toast("info", r.before === 0 ? "No lines cross." : `No better arrangement found (${r.before} crossings).`);
+        changeArr({ ...arr, cells: { ...arr.cells, ...r.cells }, offsets: r.offsets });
+        toast("success", `Lines crossed or hidden under nodes: ${r.before} → ${r.after}`);
+      } else toast("info", r.before === 0 ? "No lines cross or run under a node." : `No better arrangement found (${r.before} lines crossed or under nodes).`);
     }, 30);
   };
   const arrKey = useMemo(() => JSON.stringify([arr.mode, arr.cells, arr.offsets]), [arr]);
@@ -743,7 +743,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
               ))}
               <div className="menu-sep" />
               <div className="menu-label">Adjust</div>
-              <Hint tip="Moves siblings between their cells while that lowers the number of lines that cross, ideally to none. Your arrangement is kept where it does not add crossings." as="div">
+              <Hint tip="Moves siblings between their cells, and nudges code a little, while that lowers the number of lines that cross or run underneath a node, ideally to none. Your arrangement is kept where it does not add crossings." as="div">
                 <button className="menu-item" role="menuitem" onClick={untangle} disabled={busy} data-testid="layout-untangle">{busy ? <span className="spin" /> : <span className="menu-check" />}Minimize line crossings</button>
               </Hint>
               <button className="menu-item" role="menuitem" onClick={() => changeArr({ ...arr, cells: {}, offsets: {} })} disabled={!Object.keys(arr.cells).length && !Object.keys(arr.offsets).length} data-testid="layout-reset">

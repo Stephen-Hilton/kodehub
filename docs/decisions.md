@@ -4,6 +4,20 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-181 Minimize line crossings also keeps lines from running under nodes; a followed dependency lights up both ends
+- **Context:** The owner saw lines between code drawn underneath other code after Best fit and
+  Minimize line crossings, and asked that nodes be treated like lines to keep clear of. Following
+  a dependency lit up only the node it led to.
+- **Decision:** The untangle score is crossings plus, for every line, each code node it passes
+  under. After the cell swaps, code that a line runs under (or that ends such a line) is nudged
+  up to 60 px, kept as the person's offsets, where that lowers the score without touching another
+  node or leaving the area its siblings take. Following a dependency lights up the node it came
+  from, the line between them and the dependency, and the view takes in both when they fit.
+- **Consequence:** Untangle may now change offsets as well as cells; "Forget where I placed
+  nodes" clears both. Only code is an obstacle: lines always cross boxes they are drawn inside.
+
+---
+
 ## D-180 Claude Code in the terminal uses an API key through a model proxy; the key never enters the pod
 - **Context:** D-177 gave a terminal pod the owner's subscription token, or nothing: with only
   an API key, a person had to sign in to Claude Code by hand in every session. The owner asked

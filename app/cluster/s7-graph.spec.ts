@@ -110,3 +110,36 @@ test("a dragged node snaps into a cell; the arrangement survives a reload; the L
   await page.getByTestId("layout-untangle").click();
   await expect(page.locator(".toast, [data-testid^=toast]").first()).toBeVisible();
 });
+
+test("Best fit, then Minimize line crossings: no line between code runs underneath other code", async ({ page }) => {
+  // every line between two code nodes that passes under a third, as drawn
+  const under = () => cyEval(page, (c) => {
+    const hits: string[] = [];
+    const code = c.nodes(".symbol").filter((n) => n.visible());
+    c.edges().filter((e) => e.visible() && e.source().hasClass("symbol") && e.target().hasClass("symbol")).forEach((e) => {
+      const a = e.source().position(), b = e.target().position();
+      code.forEach((n) => {
+        if (n.same(e.source()) || n.same(e.target())) return;
+        const r = n.boundingBox({ includeLabels: false } as never);
+        // sample along the line (straight enough between neighbours)
+        for (let i = 1; i < 40; i++) {
+          const x = a.x + ((b.x - a.x) * i) / 40, y = a.y + ((b.y - a.y) * i) / 40;
+          if (x > r.x1 + 3 && x < r.x2 - 3 && y > r.y1 + 3 && y < r.y2 - 3) { hits.push(`${e.source().data("label")}>${e.target().data("label")} under ${n.data("label")}`); return; }
+        }
+      });
+    });
+    return hits;
+  });
+  await page.getByTestId("layout-menu").click();
+  await page.getByTestId("layout-grid").click();
+  await page.waitForTimeout(700);
+  const before = await under();
+  await page.getByTestId("layout-menu").click();
+  await page.getByTestId("layout-untangle").click();
+  await expect(page.locator(".toast, [data-testid^=toast]").first()).toBeVisible();
+  await page.waitForTimeout(900);
+  const after = await under();
+  console.log("lines under code, before:", before, "after:", after);
+  await shot(page, "s7-untangled.png");
+  expect(after).toEqual([]);
+});

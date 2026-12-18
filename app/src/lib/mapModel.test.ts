@@ -169,7 +169,7 @@ describe("the project node (UI improvements 6.3)", () => {
   });
 });
 
-import { countCrossings, dropInGrid, layoutGraph, minimizeCrossings } from "./mapModel";
+import { countBlocked, countCrossings, dropInGrid, layoutGraph, minimizeCrossings, withOffsets } from "./mapModel";
 describe("grids of cells (UI improvements 8.1–8.4)", () => {
   const two: MapData = {
     mission: null, at: null, edges: [],
@@ -223,5 +223,23 @@ describe("grids of cells (UI improvements 8.1–8.4)", () => {
     };
     const r = minimizeCrossings(crossed, false, { mode: "td" });
     expect(r.after).toBeLessThanOrEqual(r.before);
+  });
+  it("a line drawn underneath another node counts like a crossing, and code is nudged until it runs clear", () => {
+    // three calls in one column: the line from the top to the bottom runs under the middle one
+    const row: MapData = {
+      mission: null, at: null,
+      nodes: [n("ctx", "context", null), n("con", "container", "ctx"), n("C", "component", "con"),
+        n("top", "symbol", "C", { kind: "function" }), n("mid", "symbol", "C", { kind: "function" }), n("bot", "symbol", "C", { kind: "function" })],
+      edges: [{ id: "1", source: "top", target: "bot", kind: "calls" }],
+    };
+    const cells = { "C#code": { top: { r: 0, c: 0 }, mid: { r: 1, c: 0 }, bot: { r: 2, c: 0 } } };
+    const edges = row.edges;
+    const laid = layoutGraph(row, false, { cells }).pos;
+    expect(countBlocked(row, laid, edges)).toBe(1);
+    const r = minimizeCrossings(row, false, { cells });
+    expect(r.before).toBe(1);
+    expect(r.after).toBe(0);
+    const after = withOffsets(row, layoutGraph(row, false, { cells: { ...cells, ...r.cells } }).pos, r.offsets);
+    expect(countBlocked(row, after, edges)).toBe(0);
   });
 });
