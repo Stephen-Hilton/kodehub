@@ -662,12 +662,12 @@ edge secures global 1:M | The secret is that holder's credential.
 edge owns project 1:M | Top-level membership.
   pair projects -> philosophy,requirements,use_cases,agents,agent_chats,container_images,schedules,environments,deploy_targets,docs
 
-edge contains project 1:M | The unversioned C4 hierarchy (the parent path inherited properties follow) and the version tree, written once when a version is created. A level may be skipped: code or a component may hang directly from a context (D-083).
-  pair projects -> contexts
+edge contains project 1:M | The unversioned C4 hierarchy (the parent path inherited properties follow) and the version tree, written once when a version is created. A level may be skipped: code or a component may hang directly from a context (D-083). A container, component or code a person moved out of every box hangs from the project (from the release, in a tree) and is misplaced until placed (D-183).
+  pair projects -> contexts,containers,components,code
   pair contexts -> containers,components,code,tests
   pair containers -> components,code,tests
   pair components -> code,tests
-  pair releases -> context_versions
+  pair releases -> context_versions,container_versions,component_versions,code_versions
   pair context_versions -> container_versions,component_versions,code_versions,test_versions
   pair container_versions -> component_versions,code_versions,test_versions
   pair component_versions -> code_versions,test_versions

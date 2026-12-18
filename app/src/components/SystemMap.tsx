@@ -164,6 +164,11 @@ function style(): StylesheetJson {
     { selector: "node.symbol.k-test", style: { "border-color": "#94a3b8", "border-style": "dashed", "background-color": LEVEL_STYLE.test.fill } },
     { selector: "node.symbol.h-history", style: { "border-color": "#56607a", "background-color": "#121826", color: "#c3c9d8" } },
     { selector: "node.h-history", style: { "border-color": "rgba(148,163,184,0.3)" } },
+    // outside its C4 parent (D-183): orange until placed
+    { selector: "node.misplaced", style: { "border-color": "#fb923c", "border-width": 3, "border-style": "solid", "underlay-color": "#fb923c", "underlay-opacity": 0.28, "underlay-padding": 8, "underlay-shape": "round-rectangle" } as never },
+    // the node being given a new parent
+    { selector: "node.reparenting", style: { "border-color": "#fbbf24", "border-width": 3, "border-style": "dashed" } as never },
+    { selector: "node.drop-target", style: { "border-color": "#fbbf24", "border-width": 4, "background-opacity": 0.5 } as never },
     { selector: "node.changed", style: { "underlay-color": "#5eead4", "underlay-opacity": 0.25, "underlay-padding": 7, "underlay-shape": "round-rectangle" } as never },
     { selector: "node.focus", style: { "border-color": "#fbbf24", "border-width": 4, "underlay-color": "#fbbf24", "underlay-opacity": 0.6, "underlay-padding": 16, "underlay-shape": "round-rectangle" } as never },
     { selector: "node.focus.focus-dim", style: { "underlay-opacity": 0.12 } as never },
@@ -195,6 +200,8 @@ function style(): StylesheetJson {
     { selector: "edge.e-project_context", style: { "line-color": "rgba(139,155,255,0.28)", width: 1.4, "target-arrow-shape": "none", "curve-style": "straight", "target-distance-from-node": 34 } },
     { selector: "edge.e-exercises", style: { "line-style": "dotted", "line-color": "rgba(251,191,36,0.55)", "target-arrow-color": "rgba(251,191,36,0.8)" } },
     { selector: "edge.hl", style: { width: 2.2, opacity: 1 } },
+    { selector: "edge.e-misplaced", style: { "line-color": "#fb923c", "target-arrow-color": "#fb923c", "line-style": "dashed", opacity: 0.95,
+      label: "⚠ misplaced", "font-size": 9, color: "#fdba74", "text-background-color": "#0b0f19", "text-background-opacity": 0.85, "text-background-padding": "2px", "text-rotation": "autorotate" } as never },
     // Show in graph from a dependency: the line between the two pulses with them
     { selector: "edge.focus", style: { width: 4, opacity: 1, "line-color": "#fbbf24", "target-arrow-color": "#fbbf24", "line-style": "solid", "z-index": 99, "underlay-color": "#fbbf24", "underlay-opacity": 0.35, "underlay-padding": 5 } as never },
     { selector: "edge.focus.focus-dim", style: { "underlay-opacity": 0.05, width: 2.5 } as never },
@@ -207,7 +214,11 @@ function style(): StylesheetJson {
 
 const DEPTH_LABELS = ["Contexts", "Containers", "Components", "Code"];
 
-export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey, focus, onFocused }: {
+export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey, focus, onFocused, reparent, onReparent }: {
+  /** A node being given a new parent (D-183): its next drag moves it between boxes. */
+  reparent?: string | null;
+  /** Where it was let go: a box of its natural parent level, or none (out of every box); `undefined` cancels. */
+  onReparent?: (id: string, parent: string | null | undefined) => void;
   /** A node to show a person (Show in graph): its boxes unfold, the view moves to it, and it
    *  pulses until they look at it. `n` changes on every request. */
   focus?: { id: string; n: number; from?: string } | null;
@@ -260,6 +271,38 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   /** A node let go on a sibling trades places with it (8.2); let go anywhere else, it stays
    *  where it was put. Both are kept in the person's arrangement. */
   const dropRef = useRef<(n: cytoscape.NodeSingular) => void>(() => {});
+  useEffect(() => {
+    const c = cy.current;
+    if (!c) return;
+    c.nodes(".reparenting").removeClass("reparenting");
+    if (reparent) c.getElementById(reparent).addClass("reparenting");
+    if (!reparent) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onReparentRef.current?.(reparent, undefined); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [reparent]);
+  /** Change parent (D-183): the boxes of the moving node's natural parent level, measured
+   *  when it was picked up (a box grows around a child being dragged, so it is measured before). */
+  const reparentRef = useRef(reparent);
+  reparentRef.current = reparent;
+  const onReparentRef = useRef(onReparent);
+  onReparentRef.current = onReparent;
+  const boxesAt = useRef<{ id: string; depth: number; x1: number; y1: number; x2: number; y2: number }[] | null>(null);
+  const NATURAL: Record<string, string> = { symbol: "component", component: "container", container: "context" };
+  const boxesFor = (el: cytoscape.NodeSingular) => {
+    const node = el.data("__node") as MapNode | undefined;
+    const want = node ? NATURAL[node.level] : undefined;
+    const c = cy.current;
+    if (!want || !c) return [];
+    const inside = new Set(el.descendants().map((d) => d.id()));
+    return c.nodes().filter((n) => n.visible() && n.id() !== el.id() && !inside.has(n.id()) && (n.data("__node") as MapNode | undefined)?.level === want)
+      .map((n) => ({ id: n.id(), depth: (n as cytoscape.NodeSingular).ancestors().length, ...n.boundingBox({}) }));
+  };
+  const targetAt = (p: { x: number; y: number }) => {
+    const hit = (boxesAt.current ?? []).filter((b) => p.x > b.x1 && p.x < b.x2 && p.y > b.y1 && p.y < b.y2);
+    hit.sort((a, b) => b.depth - a.depth);
+    return hit[0]?.id ?? null;
+  };
   dropRef.current = (el) => {
     const node = el.data("__node") as MapNode | undefined;
     const a = arrRef.current;
@@ -268,6 +311,17 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
     // node the person picked up is a drop
     if (!from || from.id !== el.id()) return;
     grabbedAt.current = null;
+    if (node && reparentRef.current === node.id && boxesAt.current) {
+      const to = targetAt(el.position());
+      cy.current?.nodes(".drop-target").removeClass("drop-target");
+      boxesAt.current = null;
+      // where it lands is laid out afresh: no offset carried into the new box
+      const offsets = { ...a.offsets };
+      delete offsets[node.id];
+      changeArr({ ...a, offsets });
+      onReparentRef.current?.(node.id, to === node.parent ? undefined : to);
+      return;
+    }
     if (!node || node.level === "project") { changeArr({ ...a }); return; }
     const key = gridKey(node.parent && !byId.get(node.parent) ? { ...node, parent: null } : node);
     const g = grids.current.get(key);
@@ -337,7 +391,17 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       onSelectRef.current(id, e.target.data("__node"));
     });
     c.on("tap", (e) => { if (e.target === c) onSelectRef.current(null); });
-    c.on("grab", "node", (e) => { const p = e.target.position(); grabbedAt.current = { id: e.target.id(), x: p.x, y: p.y }; });
+    c.on("grab", "node", (e) => {
+      const p = e.target.position();
+      grabbedAt.current = { id: e.target.id(), x: p.x, y: p.y };
+      boxesAt.current = reparentRef.current === e.target.id() ? boxesFor(e.target) : null;
+    });
+    c.on("drag", "node", (e) => {
+      if (!boxesAt.current || reparentRef.current !== e.target.id()) return;
+      const t = targetAt(e.target.position());
+      c.nodes(".drop-target").removeClass("drop-target");
+      if (t) c.getElementById(t).addClass("drop-target");
+    });
     c.on("dragfree", "node", (e) => dropRef.current(e.target));
     c.on("dbltap", "node", (e) => {
       const id = e.target.id();
@@ -407,7 +471,8 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
 
   const byId = useMemo(() => new Map((data?.nodes ?? []).map((n) => [n.id, n])), [data]);
   // nodes and edges: a new relationship drawn on the Design graph must reach Cytoscape too
-  const idsKey = useMemo(() => (data?.nodes ?? []).filter((n) => shownOnMap(n, showTests)).map((n) => n.id).sort().join("|")
+  // a node's parent is part of the structure: a node given a new parent (D-183) is drawn afresh
+  const idsKey = useMemo(() => (data?.nodes ?? []).filter((n) => shownOnMap(n, showTests)).map((n) => `${n.id}<${n.parent ?? ""}`).sort().join("|")
     + "#" + (data?.edges ?? []).map((e) => e.id).sort().join("|") + `|t${showTests}`
     // only what is shown is drawn: folding and unfolding change what is drawn, and so does a
     // new arrangement
@@ -524,7 +589,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
           el.data({ ...e.data, __node: byId.get(e.data.id as string) });
           // a colour that was cleared is taken off the drawn node too (data() only adds)
           if (e.data.color === undefined && el.data("color") !== undefined) el.removeData("color");
-          el.classes(e.classes + (hidden ? " hidden" : "") + (collapsed ? " collapsed" : "") + focused);
+          el.classes(e.classes + (hidden ? " hidden" : "") + (collapsed ? " collapsed" : "") + focused + (reparentRef.current === e.data.id ? " reparenting" : ""));
         }
       });
     }
@@ -762,6 +827,12 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         {depthMode === "auto" && depth < 4 && <div className="glass seg"><button className="on" style={{ cursor: "default" }} title="Semantic zoom level">Showing {DEPTH_LABELS[depth - 1].toLowerCase()}</button></div>}
       </div>
       {children}
+      {reparent && (
+        <div className="connect-banner glass" data-testid="reparent-banner">
+          <span>Drag <b>{byId.get(reparent)?.label ?? "the node"}</b> into its new {({ symbol: "component", component: "container", container: "context" } as Record<string, string>)[byId.get(reparent)?.level ?? ""] ?? "parent"}, or outside every box to leave it unplaced for now.</span>
+          <button className="btn sm" onClick={() => onReparent?.(reparent, undefined)} data-testid="reparent-cancel">Cancel</button>
+        </div>
+      )}
       <div className="map-legend glass" data-testid="map-legend">
         <div className="legend-row">
           {(["context", "container", "component", "code", "test"] as const).map((k) => (
@@ -774,6 +845,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         <span><i className="untested-dot" />untested</span>
         <span><i className="dot" style={{ background: "var(--fail)" }} />failing</span>
         <span><i className="dot" style={{ background: "var(--orphan)" }} />orphan</span>
+        <span><i className="dot" style={{ background: "#fb923c" }} />misplaced</span>
         <span><i className="ghost-dot" />new · Δ changed</span>
         {historyMode && <span><i className="dot" style={{ background: "var(--teal)" }} />changed since then</span>}
         </div>

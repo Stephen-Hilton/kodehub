@@ -108,6 +108,7 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
       n.ghost ? "ghost" : "",
       n.proposed_in?.length ? "proposed" : "",
       n.changed_since ? "changed" : "",
+      n.misplaced ? "misplaced" : "",
       n.level === "use_case" ? `uc-${n.use_case_state ?? "draft"}` : "",
       opts.highlight ? (opts.highlight.has(n.id) ? "hl" : "dim") : "",
       opts.selected === n.id ? "sel" : "",
@@ -135,6 +136,7 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
       classes,
     });
   }
+  const stray = new Set(nodes.filter((n) => n.misplaced).map((n) => n.id));
   for (const e of data.edges) {
     if (!ids.has(e.source) || !ids.has(e.target)) continue;
     if (e.kind === "member_of") continue; // shown by nesting/naming
@@ -143,7 +145,8 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
     els.push({
       group: "edges",
       data: { id: e.id, source: e.source, target: e.target, kind: e.kind, label: e.label ?? "" },
-      classes: `e-${e.kind}` + (opts.highlight ? (opts.highlight.has(e.source) && opts.highlight.has(e.target) ? " hl" : " dim") : ""),
+      // a call into or out of something misplaced still works, with a warning (D-183)
+      classes: `e-${e.kind}` + (stray.has(e.source) || stray.has(e.target) ? " e-misplaced" : "") + (opts.highlight ? (opts.highlight.has(e.source) && opts.highlight.has(e.target) ? " hl" : " dim") : ""),
     });
   }
   return els;

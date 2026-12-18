@@ -275,6 +275,7 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/design/nodes/delete-check", get(graph::delete_check))
         .route("/api/design/nodes/delete", post(graph::delete_design_node))
+        .route("/api/design/nodes/move", post(graph::move_design_node))
         .route("/api/query", post(graph::query_nodes))
         .route("/api/traverse", post(graph::traverse))
         .route(

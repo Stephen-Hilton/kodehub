@@ -391,7 +391,9 @@ impl Store {
 
     // ------------------------------------------------------------------ root hash
 
-    /// The root hash of a release as its root edges stand (inside `trx` when given).
+    /// The root hash of a release as its root edges stand (inside `trx` when given). A leaf hung
+    /// straight from the release (misplaced code, D-183) counts with its content hash, as
+    /// `verify_release` computes it.
     pub(crate) async fn compute_root_hash(
         &self,
         release_id: &str,
@@ -401,7 +403,7 @@ impl Store {
             .db
             .aql(
                 "FOR e IN @@contains FILTER e._from == @r LET v = DOCUMENT(e._to)
-                   RETURN [v.node, v.tree_hash]",
+                   RETURN [v.node, NOT_NULL(v.tree_hash, v.content_hash)]",
                 json!({"r": release_id}),
                 trx,
             )

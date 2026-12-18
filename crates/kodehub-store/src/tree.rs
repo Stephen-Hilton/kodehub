@@ -513,6 +513,21 @@ impl Store {
         if doc["state"] == "frozen" {
             return Ok(doc);
         }
+        // nothing goes out while part of it sits outside its C4 parent (D-183)
+        let tree = self.tree(Some(&pv)).await?;
+        let stray = crate::lifecycle::misplaced(&tree, &self.project_node()?);
+        if !stray.is_empty() {
+            return Err(StoreError::Invalid(format!(
+                "{} sit outside their C4 parent: place them before this release goes out ({})",
+                stray.len(),
+                stray
+                    .iter()
+                    .take(5)
+                    .map(|s| crate::key_of(s))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
         let was_current = self.current_release().await? == pv;
         let frozen = self.freeze_only(&pv, by, reason).await?;
         let successor = if doc["hotfix_of"].is_string() {

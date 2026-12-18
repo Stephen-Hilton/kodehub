@@ -4,6 +4,35 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-183 Change a node's parent; outside its C4 parent a node is misplaced
+- **Context:** The owner wants to move code to another component, or a container to another
+  context, and sometimes out of every box for a while (emptying an old container before
+  deciding where everything goes). Outside its natural parent a node belongs to the project
+  itself; it is highlighted orange with status "misplaced", left out of scheduled test and build
+  work, and blocks releases until placed. A call into misplaced code still works, with a warning.
+- **Decision:**
+  - Right-click (or control-click) a container, component or code and choose *Change parent…*:
+    the next drag moves it. Let go inside a box of its natural parent level (code → component,
+    component → container, container → context) and it moves there; let go outside every such
+    box and it hangs from the project. Boxes are measured when it is picked up (a box grows
+    around a child being dragged). Esc or Cancel ends the mode.
+  - `POST /api/design/nodes/move` moves it in the open release's tree (a new version of every
+    affected box) and moves its identity `contains` edge. A parent of the wrong level is refused.
+  - **Rule change:** the ontology now lets a release (and the project) hold containers,
+    components and code directly, for misplaced nodes only. The root hash counts a leaf hung from
+    the release with its content hash, as release verification already did.
+  - **Misplaced** = in the tree directly under the project, below the context level (tests may
+    hang anywhere and never are). The map marks it (`misplaced`, health `misplaced`, orange) and
+    draws edges touching it dashed orange with "⚠ misplaced". Test runs leave out tests beneath
+    a misplaced node. Freezing a release (by hand, by approval, or by deploying beyond the
+    lowest environment) is refused while anything is misplaced. A component outside a container
+    has nowhere to run outside Kodehub, which is why the block is on the release.
+- **Consequence:** A drop back inside its old box changes nothing. Planned (not yet released)
+  nodes move by their `planned_parent`. Opening a new release is still allowed; only letting one
+  go out is blocked.
+
+---
+
 ## D-182 Expire and delete Design graph nodes
 - **Context:** A component made by mistake ("asfe") could not be removed. The owner asked for
   two ways: expire (an end time, undone later from a past release) and delete (a hard, warned,

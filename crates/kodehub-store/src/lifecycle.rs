@@ -14,12 +14,37 @@
 use kodehub_core::model::now_iso;
 use serde_json::{json, Value};
 
-use crate::tree::{version_collection, TreeChanges};
+use crate::tree::{version_collection, TreeChanges, TreeIndex};
 use crate::{key_of, Result, Store, StoreError};
 
 /// The nodes that can be expired or deleted here (tests are retired: D-178).
 pub const LIFECYCLE_COLLECTIONS: [&str; 4] = ["contexts", "containers", "components", "code"];
 const C4: [&str; 3] = ["contexts", "containers", "components"];
+
+/** The C4 parent a node belongs in (D-183): code in a component, a component in a container, a
+ *  container in a context, a context in the project. */
+pub fn natural_parent(coll: &str) -> Option<&'static str> {
+    Some(match coll {
+        "code" => "components",
+        "components" => "containers",
+        "containers" => "contexts",
+        _ => return None,
+    })
+}
+
+/// Nodes in a release that sit outside their C4 parent (directly under the project, below the
+/// context level): they are shown as misplaced, left out of scheduled test runs, and block a
+/// release from going out (D-183). Tests may hang at any level and are never misplaced.
+pub fn misplaced(tree: &TreeIndex, project_node: &str) -> Vec<String> {
+    let mut v: Vec<String> = tree
+        .parent
+        .iter()
+        .filter(|(n, p)| *p == project_node && natural_parent(coll_of(n)).is_some())
+        .map(|(n, _)| n.clone())
+        .collect();
+    v.sort();
+    v
+}
 
 fn coll_of(id: &str) -> &str {
     id.split_once('/').map(|x| x.0).unwrap_or_default()
@@ -325,5 +350,80 @@ impl Store {
         }
         self.db.remove(coll_of(&id), key_of(&id), None).await?;
         Ok(json!({"deleted": id, "versions": versions.len(), "edges": edges}))
+    }
+
+    /// Move a node to another parent (D-183): `None` takes it out of every box, to sit under the
+    /// project (misplaced until placed). A new parent must be of its natural C4 level.
+    pub async fn move_node(&self, id: &str, parent: Option<&str>, by: &str) -> Result<Value> {
+        let id = self.lifecycle_node(id)?;
+        let coll = coll_of(&id).to_string();
+        let project_node = self.project_node()?;
+        let target = match parent.filter(|p| !p.is_empty() && !p.starts_with("projects/")) {
+            Some(p) => {
+                let p = self.db.qid(p)?;
+                if Some(coll_of(&p)) != natural_parent(&coll) {
+                    return Err(StoreError::Invalid(format!(
+                        "{} goes into a {}, not {p}",
+                        coll.trim_end_matches('s'),
+                        natural_parent(&coll)
+                            .unwrap_or("project")
+                            .trim_end_matches('s')
+                    )));
+                }
+                self.get_node(&p).await?;
+                p
+            }
+            None if coll == "contexts" => {
+                return Err(StoreError::Invalid(
+                    "a context always sits in the project".into(),
+                ))
+            }
+            None => project_node.clone(),
+        };
+        let release = self.current_release().await?;
+        let cur = self.tree(Some(&release)).await?;
+        if target != project_node && cur.version(&target).is_none() {
+            let t = self.get_node(&target).await?;
+            if t["planned_parent"].is_null() {
+                return Err(StoreError::Invalid(format!(
+                    "{target} is not in the design"
+                )));
+            }
+        }
+        // under itself: never
+        if target == id || cur.descendants(&id).contains(&target) {
+            return Err(StoreError::Invalid("a node cannot go inside itself".into()));
+        }
+        if let Some(v) = cur.version(&id).map(str::to_string) {
+            if cur.parent.get(&id) == Some(&target) {
+                return Ok(json!({"id": id, "parent": target, "moved": false}));
+            }
+            let mut ch = TreeChanges::default();
+            ch.parents.insert(id.clone(), target.clone());
+            if C4.contains(&coll.as_str()) {
+                let vcoll = version_collection(&coll).unwrap_or_default();
+                let vdoc = self.db.get(vcoll, key_of(&v), None).await?;
+                ch.defs.insert(id.clone(), vdoc["definition"].clone());
+            } else {
+                ch.leaves.insert(id.clone(), Some(v));
+            }
+            self.apply_tree_changes(Some(&release), &ch, by, None)
+                .await?;
+        } else if C4.contains(&coll.as_str()) {
+            self.db
+                .patch(&coll, key_of(&id), &json!({"planned_parent": target}), None)
+                .await?;
+        }
+        // the identity edge follows, so later changes find it where it now is
+        self.aql(
+            "FOR e IN @@contains FILTER e._to == @n
+               AND PARSE_IDENTIFIER(e._from).collection IN ['projects', 'contexts', 'containers', 'components']
+               REMOVE e IN @@contains",
+            json!({"n": id}),
+        )
+        .await?;
+        self.insert_edge("contains", &target, &id, json!({}))
+            .await?;
+        Ok(json!({"id": id, "parent": target, "moved": true, "misplaced": target == project_node}))
     }
 }

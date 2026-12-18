@@ -3,7 +3,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Json = any;
 
-export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "ghost";
+export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "ghost" | "misplaced";
 
 /** A test made from a reported bug (review 17.1), and what the test review agent said of it. */
 export interface BugTest {
@@ -34,6 +34,8 @@ export interface MapNode {
   version?: string | null;
   version_at?: string | null;
   changed_since?: boolean;
+  /** Outside its C4 parent (D-183): shown orange, left out of test runs, blocks a release. */
+  misplaced?: boolean;
   /** Set to expire then (D-182). */
   expires_at?: string | null;
   /** Expired: gone from the open release; a past release still shows it. */
@@ -335,6 +337,7 @@ export const api = {
   restoreNode: (id: string, release?: string | null, until?: string | null) => call<Json>("POST", "/api/design/nodes/restore", { id, release: release ?? null, until: until ?? null }),
   deleteCheck: (id: string) => call<{ name: string; blocker: string | null }>("GET", `/api/design/nodes/delete-check?id=${encodeURIComponent(id)}`),
   deleteNode: (id: string, confirm: string) => call<Json>("POST", "/api/design/nodes/delete", { id, confirm }),
+  moveNode: (id: string, parent: string | null) => call<Json>("POST", "/api/design/nodes/move", { id, parent }),
   bugTests: () => call<BugTest[]>("GET", "/api/bugs"),
   reviewTests: () => call<{ queued: string | null; already_queued: boolean }>("POST", "/api/tests/review"),
   approvals: (state = "pending") => call<Json[]>("GET", `/api/approvals?state=${state}`),

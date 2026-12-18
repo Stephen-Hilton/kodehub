@@ -234,6 +234,21 @@ impl Orchestrator {
         g: &CodeGraph,
         target: &str,
     ) -> anyhow::Result<Vec<String>> {
+        // what sits outside its C4 parent is left out of test runs until it is placed (D-183)
+        let tree = self.store.tree(None).await?;
+        let stray: BTreeSet<String> =
+            kodehub_store::lifecycle::misplaced(&tree, &self.store.project_node()?)
+                .into_iter()
+                .collect();
+        let placed = |key: &str| {
+            stray.is_empty()
+                || ["tests", "code"].iter().all(|c| {
+                    !tree
+                        .ancestors(&format!("{c}/{key}"))
+                        .iter()
+                        .any(|a| stray.contains(a))
+                })
+        };
         if target == "project"
             || target.starts_with("projects/")
             || target.starts_with("philosophy/")
@@ -241,7 +256,7 @@ impl Orchestrator {
             return Ok(g
                 .symbols
                 .values()
-                .filter(|s| s.kind == Kind::Test)
+                .filter(|s| s.kind == Kind::Test && placed(&s.id))
                 .map(|s| s.id.clone())
                 .collect());
         }
@@ -270,7 +285,7 @@ impl Orchestrator {
                 tests.extend(g.tests_reaching(s));
             }
         }
-        Ok(tests.into_iter().collect())
+        Ok(tests.into_iter().filter(|t| placed(t)).collect())
     }
 
     async fn job(

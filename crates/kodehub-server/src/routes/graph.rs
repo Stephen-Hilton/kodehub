@@ -583,6 +583,10 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
     let no_health = Default::default();
     let health = if live { &now_health } else { &no_health };
     let project_node = store.project_node()?;
+    // outside their C4 parent (D-183): orange, status "misplaced"
+    let stray: BTreeSet<String> = kodehub_store::lifecycle::misplaced(&tree, &project_node)
+        .into_iter()
+        .collect();
     let docs = store
         .aql(
             "FOR n IN UNION(
@@ -646,6 +650,15 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         if planned {
             r["planned"] = json!(true);
         }
+        let misplaced = stray.contains(&id)
+            || (planned
+                && level != "context"
+                && n["planned_parent"]
+                    .as_str()
+                    .is_none_or(|p| p.starts_with("projects/")));
+        if misplaced {
+            r["misplaced"] = json!(true);
+        }
         if level != "symbol" {
             // the node's own colour, else the nearest one above it, else the project's
             let mut at = Some(id.clone());
@@ -684,6 +697,8 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         // history mode shows structure and what changed, not today's health (review M6 #21)
         r["health"] = if !live {
             json!("history")
+        } else if misplaced {
+            json!("misplaced")
         } else {
             h.map(|h| h["health"].clone()).unwrap_or(json!("uncovered"))
         };
@@ -1073,5 +1088,29 @@ pub async fn delete_design_node(
         "node.changed",
         json!({"id": out["deleted"], "change": "deleted"}),
     );
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct MoveBody {
+    pub id: String,
+    /// The new parent; none (or the project) takes it out of every box.
+    pub parent: Option<String>,
+}
+
+/// Move a node to another parent, or out of every box (D-183).
+pub async fn move_design_node(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Extension(p): Extension<crate::auth::ProjectCtx>,
+    Json(b): Json<MoveBody>,
+) -> ApiResult<Value> {
+    may_edit_design(&who, &p)?;
+    let out = s
+        .store
+        .move_node(&b.id, b.parent.as_deref(), &who.id())
+        .await?;
+    s.events
+        .emit("node.changed", json!({"id": out["id"], "change": "moved"}));
     Ok(Json(out))
 }

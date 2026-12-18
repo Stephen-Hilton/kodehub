@@ -7,6 +7,7 @@ export const HEALTH: Record<string, { label: string; color: string; tint: string
   orphan: { label: "Orphan", color: "#64748b", tint: "rgba(100, 116, 139, 0.16)" },
   ghost: { label: "Proposed", color: "#a78bfa", tint: "rgba(167, 139, 250, 0.10)" },
   not_run: { label: "Not run", color: "#fbbf24", tint: "rgba(251, 191, 36, 0.10)" },
+  misplaced: { label: "Misplaced", color: "#fb923c", tint: "rgba(251, 146, 60, 0.16)" },
 };
 
 /** What each health word means, the one explanation shown wherever it appears (UI improvements 9.5). */
@@ -18,6 +19,7 @@ export const HEALTH_TIP: Record<string, string> = {
   orphan: "Orphan: no requirement reaches this code. Link it to a requirement, or expire it if nothing needs it.",
   ghost: "Proposed: an agent's proposal adds this; it becomes real when the proposal is accepted.",
   not_run: "Not run: the test exists but has not run at the current version of the code it checks.",
+  misplaced: "Misplaced: it sits outside its C4 parent (code outside a component, a component outside a container, a container outside a context). It is left out of scheduled test runs, and no release goes out until it is placed: right-click it and choose Change parent.",
 };
 
 export function healthOf(status: string | undefined) {
@@ -26,7 +28,7 @@ export function healthOf(status: string | undefined) {
 
 /** Overall status for a set of statuses (worst wins). */
 export function worst(statuses: string[]): string {
-  const rank: Record<string, number> = { fail: 4, at_risk: 3, not_run: 3, uncovered: 2, orphan: 1, pass: 0 };
+  const rank: Record<string, number> = { misplaced: 5, fail: 4, at_risk: 3, not_run: 3, uncovered: 2, orphan: 1, pass: 0 };
   let best = "pass";
   for (const s of statuses) if ((rank[s] ?? 0) > (rank[best] ?? 0)) best = s;
   return statuses.length ? best : "uncovered";

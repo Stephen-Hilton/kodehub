@@ -88,7 +88,10 @@ test("code is expired, gone from the design; going back to a release that had it
   await expect(exp).toContainText("It expired");
   await shot(page, "s19-undo.png");
   await exp.getByTestId("expired-undo").click();
+  await expect(page.locator(".toast", { hasText: "is back in the design" })).toBeVisible();
   await page.getByTestId("time-live").click();
+  // live again, from the server's own answer: it is back, no longer expired
+  await expect.poll(async () => (await mapNodes(page)).some((n) => n.label === "demo_users"), { timeout: 10000 }).toBe(true);
   await expect.poll(() => labels(page), { timeout: 10000 }).toContain("demo_users");
 });
 

@@ -12,7 +12,7 @@ import { Popover } from "./NodeOverlays";
 import { TestScheduleSection } from "./TestSchedule";
 import { useToast } from "./Toasts";
 
-export type DesignAction = "add_child" | "add_context" | "add_test" | "add_code" | "add_requirement" | "add_use_case" | "connect" | "open_use_case";
+export type DesignAction = "add_child" | "add_context" | "add_test" | "add_code" | "add_requirement" | "add_use_case" | "connect" | "open_use_case" | "change_parent";
 
 /** The level's name as a title says it (9.1). */
 const LEVEL_NAME: Record<string, string> = { context: "Context", container: "Container", component: "Component", symbol: "Code", use_case: "Use case" };
@@ -125,6 +125,9 @@ export function DesignMenu({ cy, nodes, disabled, onForm, onChanged, onConnectCh
       items.push({ action: "add_use_case", label: "Add a use case" });
     }
     items.push({ action: "connect", label: "Connect to another node…" });
+    // D-183: the next drag moves it between boxes (or out of every box)
+    if (n.level !== "context" && n.level !== "project" && n.kind !== "test" && !n.ghost)
+      items.push({ action: "change_parent", label: "Change parent…", hint: "then drag it into its new box" });
   }
 
   return (
@@ -181,7 +184,7 @@ export function DesignForm({ f, onClose, onDone, onOpenRequirement }: {
   if (f.action === "add_requirement" && n) return <AddRequirement node={n} x={f.x} y={f.y} nodeLeft={f.nodeLeft} onClose={onClose} onDone={onDone} onOpenRequirement={onOpenRequirement} />;
   const title = {
     add_context: "New context", add_child: child?.label ?? "Add", add_test: `A test for ${n?.label}`, add_code: `Code in ${n?.label}`,
-    add_use_case: `A use case for ${n?.label}`, add_requirement: "", connect: "", open_use_case: "",
+    add_use_case: `A use case for ${n?.label}`, add_requirement: "", connect: "", open_use_case: "", change_parent: "",
   }[f.action];
   const submit = (e: React.FormEvent) => {
     e.preventDefault();

@@ -304,6 +304,19 @@ function Shell({ me }: { me: Json }) {
   // Show in graph: the map unfolds the boxes around the node, moves it into view and makes it
   // pulse; its lightbox opens once it is on screen (9.6)
   const [focus, setFocus] = useState<{ id: string; n: number; from?: string } | null>(null);
+  // Change parent (D-183): the node whose next drag moves it between boxes
+  const [reparent, setReparent] = useState<string | null>(null);
+  const moveTo = async (id: string, parent: string | null | undefined) => {
+    setReparent(null);
+    if (parent === undefined) return;
+    const name = data.map?.nodes.find((n) => n.id === id)?.label ?? id;
+    try {
+      const r = await api.moveNode(id, parent);
+      const into = parent ? data.map?.nodes.find((n) => n.id === parent)?.label ?? parent : null;
+      toast(r.misplaced ? "info" : "success", into ? `${name} moved into ${into}` : `${name} is outside every box: misplaced until you place it`);
+    } catch (e) { toast("error", (e as Error).message); }
+    refreshDesign();
+  };
   /** `from`: the node it was asked from (a dependency), which is highlighted too, with the line. */
   const goToNode = (id: string, from?: string) => {
     setScreen("map");
@@ -329,11 +342,12 @@ function Shell({ me }: { me: Json }) {
         {mapSeen && (
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
             <SystemMap data={mapData} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
-              focus={focus} onFocused={(id) => setSelected({ id, ...anchorRef.current(id) })} layoutKey={project ? `design.${project}` : undefined}
+              focus={focus} onFocused={(id) => setSelected({ id, ...anchorRef.current(id) })}
+              reparent={at ? null : reparent} onReparent={moveTo} layoutKey={project ? `design.${project}` : undefined}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
               <NodeBadges cy={cy} docs={at ? undefined : docStatus} locks={at ? undefined : nodeLocks} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
-                onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f.node ? { ...f, ...anchorOf(f.node.id) } : f); }}
+                onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "change_parent" && f.node) { setReparent(f.node.id); return; } if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f.node ? { ...f, ...anchorOf(f.node.id) } : f); }}
                 onConnectChange={setConnecting} />}
               {!at && started === false && contexts > 0 && (
                 <div className="start-build glass" data-testid="start-build-bar">
