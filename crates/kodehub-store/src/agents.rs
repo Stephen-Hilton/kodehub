@@ -251,6 +251,14 @@ impl Store {
                 }
             }
         }
+        if let Some(b) = patch.get("backend").filter(|b| !b.is_null()) {
+            if !matches!(b.as_str(), Some("claude_code" | "api" | "recorded" | "")) {
+                return Err(StoreError::Invalid(
+                    "backend must be claude_code, api or recorded (empty: the agent default)"
+                        .into(),
+                ));
+            }
+        }
         let mut doc = serde_json::Map::new();
         for f in [
             "prompt",
@@ -258,6 +266,8 @@ impl Store {
             "description",
             "model",
             "instructions",
+            "backend",
+            "credential",
         ] {
             if let Some(v) = patch.get(f) {
                 doc.insert(f.into(), v.clone());

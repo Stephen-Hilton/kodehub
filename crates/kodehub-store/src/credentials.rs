@@ -53,6 +53,9 @@ pub struct Secret {
     pub kind: String,
     pub provider: String,
     pub source: String,
+    /// The stored credential's key (to note its usage limits against it), and its name.
+    pub id: String,
+    pub label: String,
     value: String,
 }
 
@@ -143,10 +146,25 @@ fn cred_key(scope: &str, provider: &str, kind: &str) -> String {
     blake3::hash(format!("{scope}|{provider}|{kind}").as_bytes()).to_hex()[..32].to_string()
 }
 
+/// A model credential may be named (UI review 11.4, D-174): a consultant keeps several
+/// subscriptions or keys, one per client, at the same scope. The unnamed one keeps the key it
+/// always had; each name has its own.
+fn named_key(scope: &str, provider: &str, kind: &str, label: &str) -> String {
+    let label = label.trim();
+    if label.is_empty() || !matches!(kind, "api_key" | "subscription_token") {
+        cred_key(scope, provider, kind)
+    } else {
+        blake3::hash(format!("{scope}|{provider}|{kind}|{label}").as_bytes()).to_hex()[..32]
+            .to_string()
+    }
+}
+
 fn public(c: &Value) -> Value {
     json!({"id": c["_key"], "scope": c["scope"], "provider": c["provider"], "kind": c["kind"],
            "label": c["label"], "fingerprint": c["fingerprint"],
            "created_at": c["created_at"], "created_by": c["created_by"],
+           // the usage limits last reported for a subscription (5-hour and 7-day windows)
+           "limits": c["limits"], "limits_at": c["limits_at"],
            // an optional end date (A10.2 `secrets.expires_at`): past it the secret is kept
            // but never handed out
            "expires_at": c["expires_at"], "expired": is_expired(c)})
@@ -251,7 +269,7 @@ impl Store {
         }
         let (nonce, ct) = encrypt(secret)?;
         let mut doc = json!({
-            "_key": cred_key(scope, provider, kind), "scope": scope, "provider": provider,
+            "_key": named_key(scope, provider, kind, label), "scope": scope, "provider": provider,
             "kind": kind, "label": label.trim(), "nonce": nonce, "ciphertext": ct,
             "fingerprint": &blake3::hash(secret.as_bytes()).to_hex()[..8],
             "created_at": now_iso(), "created_by": by.id(),
@@ -268,7 +286,7 @@ impl Store {
             )
             .await?;
         if let Some(holder) = holder_of(scope) {
-            let from = format!("{CREDENTIALS}/{}", cred_key(scope, provider, kind));
+            let from = format!("{CREDENTIALS}/{}", named_key(scope, provider, kind, label));
             self.db
                 .db_raw(
                     Method::POST,
@@ -335,14 +353,20 @@ impl Store {
         else {
             return Ok(None);
         };
+        Self::secret_of(&c, scope, provider, kind)
+    }
+
+    fn secret_of(c: &Value, scope: &str, provider: &str, kind: &str) -> Result<Option<Secret>> {
         // an expired credential is as good as absent: the next layer is asked instead
-        if is_expired(&c) {
+        if is_expired(c) {
             return Ok(None);
         }
         Ok(Some(Secret {
             kind: kind.to_string(),
             provider: provider.to_string(),
             source: scope.to_string(),
+            id: c["_key"].as_str().unwrap_or_default().to_string(),
+            label: c["label"].as_str().unwrap_or_default().to_string(),
             value: decrypt(
                 c["nonce"].as_str().unwrap_or_default(),
                 c["ciphertext"].as_str().unwrap_or_default(),
@@ -359,6 +383,80 @@ impl Store {
         actor: Option<&Principal>,
         backend: &str,
     ) -> Result<Option<Secret>> {
+        self.resolve_model_credential_named(project, actor, backend, None)
+            .await
+    }
+
+    /// A model credential at one scope: the one with this name, or with no name given the
+    /// unnamed one, else the newest named one (D-174).
+    async fn model_credential_at(
+        &self,
+        scope: &str,
+        kind: &str,
+        name: Option<&str>,
+    ) -> Result<Option<Secret>> {
+        let rows = self
+            .g_aql(
+                "FOR c IN @@c FILTER c.scope == @s AND c.provider == 'anthropic' AND c.kind == @k
+                   SORT c.created_at DESC RETURN c",
+                json!({"@c": CREDENTIALS, "s": scope, "k": kind}),
+            )
+            .await?;
+        let label = |c: &Value| c["label"].as_str().unwrap_or_default().trim().to_string();
+        let pick = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => rows.iter().find(|c| label(c) == n),
+            None => rows
+                .iter()
+                .find(|c| c["_key"] == cred_key(scope, "anthropic", kind))
+                .or_else(|| rows.iter().find(|c| !is_expired(c))),
+        };
+        match pick {
+            Some(c) => Self::secret_of(c, scope, "anthropic", kind),
+            None => Ok(None),
+        }
+    }
+
+    /// Note the usage limits a run reported for a credential (a subscription's 5-hour and
+    /// 7-day windows), so the Work queue can show them. Never the secret itself.
+    pub async fn note_credential_limits(&self, id: &str, limits: &Value) -> Result<()> {
+        if id.is_empty() || !limits.is_array() {
+            return Ok(());
+        }
+        self.db
+            .db_raw(
+                Method::PATCH,
+                &format!("/_api/document/{CREDENTIALS}/{id}"),
+                Some(&json!({"limits": limits, "limits_at": now_iso()})),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The public record of the model credential agents of the project would use (no secret).
+    pub async fn model_credential_info(
+        &self,
+        project: &str,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<Option<Value>> {
+        let Some(s) = self
+            .resolve_model_credential_named(project, None, backend, name)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(self.g_get(CREDENTIALS, &s.id).await?.map(|c| public(&c)))
+    }
+
+    /// `resolve_model_credential` for a credential chosen by name (an agent type's own login,
+    /// D-174). No name: the default one at each scope.
+    pub async fn resolve_model_credential_named(
+        &self,
+        project: &str,
+        actor: Option<&Principal>,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<Option<Secret>> {
         let owner = self.project_owner(project).await?;
         match backend {
             "claude_code" => {
@@ -371,7 +469,7 @@ impl Store {
                         return Ok(None);
                     }
                 }
-                self.credential_at(&format!("user:{u}"), "anthropic", "subscription_token")
+                self.model_credential_at(&format!("user:{u}"), "subscription_token", name)
                     .await
             }
             "api" => {
@@ -386,7 +484,7 @@ impl Store {
                     None => {}
                 }
                 for s in scopes {
-                    if let Some(sec) = self.credential_at(&s, "anthropic", "api_key").await? {
+                    if let Some(sec) = self.model_credential_at(&s, "api_key", name).await? {
                         return Ok(Some(sec));
                     }
                 }
@@ -461,6 +559,8 @@ mod tests {
             kind: "api_key".into(),
             provider: "anthropic".into(),
             source: "user:a".into(),
+            id: "k".into(),
+            label: String::new(),
             value: "sk-ant-api03-secret".into(),
         };
         assert!(!format!("{s:?}").contains("secret-"));

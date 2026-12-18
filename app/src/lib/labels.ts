@@ -5,6 +5,9 @@
 /** The graph of what we are building, from contexts down to the code (was "Map"). */
 export const DESIGN_LABEL = "Design";
 
+/** The tab of work waiting for and done by agents (UI review 11.1; was "Work"). */
+export const WORK_LABEL = "Work queue";
+
 /** The graph of how we are building it (was "Settings"). */
 export const CONFIGURATION_LABEL = "Configuration";
 

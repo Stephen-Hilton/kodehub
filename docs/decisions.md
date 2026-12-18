@@ -4,6 +4,45 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-174 UI improvements 11 and 13: the Work queue, and each agent's own settings
+- **Context:** Review 11.1–11.7, 13.1–13.4 and 4.3.
+- **Decision:**
+  1. The Work tab, its heading and the page title read "Work queue" (`WORK_LABEL`). The page
+     title names the screen on every tab. The "Agents at work" empty state says what the list
+     is for (agents a person runs with the Kodehub CLI) and where the hub's own agents are.
+  2. The agent team's tabs (Proposals, Orchestrator, Decisions) and each role explain
+     themselves on hover, and the open tab's purpose is written under the tabs.
+  3. Clicking an agent of the team opens its settings in a lightbox; "All agents" at the top
+     of the team opens the caps of every type, the cap on all agents together (the existing
+     `agent_caps_hard_limit`) and the agent defaults. The roles map to agent types: orchestrator
+     → planning, coder → coding, reviewer → review, tester → test_author. The Configuration
+     graph gains an "Agents" node (the same All agents body) above the agent types; the body
+     is one component (`AgentSettings.tsx`) used in both places.
+  4. Each agent type may choose its own backend (`agents.backend`), login (`agents.credential`,
+     a credential's name) and model (the existing `agents.model`); empty means the agent
+     default (the project's `agent_backend`, the default credential, `agent_model`). The engine
+     resolves them per task.
+  5. Model credentials may be named (the existing `label`). A named credential has its own key,
+     so one scope holds several (a consultant's subscriptions per client); the unnamed one keeps
+     its old key. With no name asked for, the unnamed one is used, else the newest. The Work
+     queue header shows the default login's name as a pill.
+  6. Subscription usage: the hosted agent reads Claude Code's `rate_limit_event` lines from the
+     stream-json output (5-hour and 7-day windows) and returns them with the usage; the hub
+     notes them on the credential (never the secret) and the Work queue shows them ("50% of
+     5-hour limit used"), or "not reported yet" before the first run. The OAuth token is still
+     never sent to the Messages API: the figures come from the CLI's own output.
+  7. Compute is "Automatic" by default (13.1): `auto` (or no setting) sizes an agent from what
+     its type does: coding, test author and import get Medium, the others Small. A size chosen
+     by hand still wins. Sizing from the cluster's free capacity and the other workloads is the
+     next step, not done here. Compute sits beside "At most this many at once".
+  8. The lightbox can show the prompt an agent actually starts with (built-in role prompt plus
+     the project's addition), read-only (`GET /api/agent-types/{name}/prompt`).
+  9. Ownership (11.7): agent types and every agent setting already belong to the project (the
+     `agents` collection and settings are per project). A type of the same name in another
+     project has its own settings. No change was needed; the lightbox says so.
+- **Consequence:** UI-checked on khk8s (`app/cluster/s11-work.spec.ts`). Every Rust image was
+  rebuilt (the ontology changed).
+
 ## D-173 UI improvements 9–10: lightboxes, and maintenance lists that act
 - **Context:** Review 9.1–9.11 and 10.1–10.5.
 - **Decision:**

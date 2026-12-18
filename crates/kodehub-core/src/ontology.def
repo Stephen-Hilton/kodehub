@@ -222,6 +222,8 @@ node agents agent project | An internal agent type for this project.
   prompt text opt spec:start_prompt | The start-up prompt. When left out, the built-in prompt named by prompt_file is used.
   permissions list req spec:allowed_actions | What the agent may do.
   model text inh | Project, then organization, then user model settings (the agent_model setting).
+  backend text opt + | The agent runtime for this type (claude_code, api or recorded); empty uses the agent_backend setting (the agent default).
+  credential text opt + | The name of the model credential (login) this type uses; empty uses the default one.
   prompt_file text opt + | The built-in prompt file.
   builtin boolean fill =false +
   description text opt +

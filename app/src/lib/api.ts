@@ -333,6 +333,7 @@ export const api = {
     call<Json>("DELETE", `/api/edges/${collection}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   agentTypes: () => call<{ agents: Json[]; permissions: { name: string; description: string }[] }>("GET", "/api/agent-types"),
   putAgentType: (name: string, patch: Json) => call<Json>("PUT", `/api/agent-types/${encodeURIComponent(name)}`, patch),
+  agentTypePrompt: (name: string) => call<{ name: string; builtin: string; full: string }>("GET", `/api/agent-types/${encodeURIComponent(name)}/prompt`),
   // layered settings, credentials, agent users and tokens
   scopeSettings: (scope: string) => call<Json>("GET", `/api/scopes/${scope}/settings`),
   setSetting: (scope: string, key: string, value: Json) => call<Json>("PUT", `/api/scopes/${scope}/settings/${key}`, { value }),

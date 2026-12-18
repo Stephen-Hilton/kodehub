@@ -3,6 +3,8 @@ import { api, localKey, type Json, type Proposal } from "../lib/api";
 import { relTime, STATE_ORDER, stateIndex } from "../lib/health";
 import { Bot, Check, Link, Scale, Send, X } from "./icons";
 import { useToast } from "./Toasts";
+import { Hint } from "./ui";
+import { ROLE_TYPE } from "./AgentSettings";
 
 const ROLE_COLORS: Record<string, string> = {
   orchestrator: "#8b9bff", tester: "#5eead4", coder: "#fbbf24", reviewer: "#f472b6",
@@ -40,19 +42,40 @@ export function agentTodos(cs: Proposal | undefined): Record<string, Todo[]> {
   };
 }
 
-function Team({ agents, active }: { agents: Json; active?: Proposal }) {
+/** What each role of the team does, on hover (11.3). */
+const ROLE_TIP: Record<string, string> = {
+  orchestrator: "Plans the work: turns requirements into work items, splits them, and decides what runs next. Runs as the planning agent type.",
+  coder: "Writes and changes code for one work item at a time, in a proposal that is reviewed and tested before it lands. Runs as the coding agent type.",
+  reviewer: "Reviews a proposal blind: it sees the requirements, the philosophy, the change and its tests, never who wrote it or why. Runs as the review agent type.",
+  tester: "Writes the tests that decide whether a requirement is met, before the code is written. Runs as the test author agent type.",
+  environment: "Builds and deploys releases into environments.",
+  documentation: "Writes the documents of contexts, containers and components.",
+};
+
+function Team({ agents, active, onOpen }: { agents: Json; active?: Proposal; onOpen?: (type: string) => void }) {
   const todos = agentTodos(active);
   return (
     <div style={{ padding: "4px 10px 8px" }} data-testid="agent-team">
+      {onOpen && (
+        <button className="agent agent-btn" onClick={() => onOpen("__all")} data-testid="agent-all">
+          <div className="avatar" style={{ background: "#8b9bff22", color: "#8b9bff" }}>∗</div>
+          <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+            <div className="row"><span className="agent-name">All agents</span></div>
+            <div className="agent-task">How many of each type, a cap on all of them at once, and the defaults</div>
+          </div>
+        </button>
+      )}
       {(agents?.agents ?? []).map((a: Json) => {
         const c = ROLE_COLORS[a.role] ?? "#94a3b8";
         const working = a.state === "working";
         const list = todos[a.role] ?? [];
+        const type = ROLE_TYPE[a.role];
+        const Tag = onOpen && type ? "button" : "div";
         return (
-          <div className="agent" key={a.role}>
+          <Tag className={`agent ${Tag === "button" ? "agent-btn" : ""}`} key={a.role} data-testid={`agent-${a.role}`} onClick={Tag === "button" ? () => onOpen!(type) : undefined}>
             <div className={`avatar ${working ? "working" : ""}`} style={{ background: `${c}22`, color: c }}>{a.role[0].toUpperCase()}</div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="row"><span className="agent-name">{a.role}</span>{a.role === "reviewer" && <span className="chip" title="Sees only requirements, mission, diff and tests">blind</span>}</div>
+            <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+              <div className="row"><Hint tip={ROLE_TIP[a.role] ?? a.role}><span className="agent-name">{a.role}</span></Hint>{a.role === "reviewer" && <span className="chip" title="Sees only requirements, mission, diff and tests">blind</span>}</div>
               <div className="agent-task">{working ? a.task : list.find((t) => t.now)?.label ?? (a.task ? `idle · last: ${a.task}` : "idle")}</div>
               {list.length > 0 && (
                 <div className="todos">
@@ -61,7 +84,7 @@ function Team({ agents, active }: { agents: Json; active?: Proposal }) {
               )}
             </div>
             <span className={`badge ${working ? "ghost" : "neutral"}`}>{working ? "working" : "idle"}</span>
-          </div>
+          </Tag>
         );
       })}
     </div>
@@ -380,8 +403,17 @@ function Decisions() {
   );
 }
 
-export function AgentsPanel({ agents, proposals, requirementsTitle, selectedNode, onClearRef }: {
+/** What each tab of the agent team holds (11.3). */
+const TAB_TIP = {
+  proposals: "Changes the agents propose, one per work item: its plan, tests, code, blind review and test results, and where it is in that pipeline. A proposal lands all or nothing.",
+  chat: "Talk to the orchestrator: ask for work (\"add rate limiting to login\"), ask why something happened, or point it at a node. It answers and queues work items.",
+  decisions: "Choices agents and people made while building, with the reason for each: what was chosen, what it justifies, and who made it.",
+};
+
+export function AgentsPanel({ agents, proposals, requirementsTitle, selectedNode, onClearRef, onOpenAgent }: {
   agents: Json; proposals: Proposal[]; requirementsTitle: (k: string) => string; selectedNode: string | null; onClearRef: () => void;
+  /** Open an agent type's settings ("__all": every agent) (11.5, 11.6). */
+  onOpenAgent?: (type: string) => void;
 }) {
   const [tab, setTab] = useState<"proposals" | "chat" | "decisions">("proposals");
   const open = proposals.filter((c) => !["accepted", "rejected"].includes(c.state));
@@ -396,12 +428,13 @@ export function AgentsPanel({ agents, proposals, requirementsTitle, selectedNode
           ? <span className="badge at_risk" title="Recorded backend: replays the canned doc 08 demo answers — switch to Claude Code in the status bar for real agents">demo replay</span>
           : <span className="chip" title="Agent backend">{agents?.backend === "claude_code" ? "Claude Code" : agents?.backend}{agents?.token_env ? ` · ${agents.token_env}` : ""}</span>}
       </div>
-      <Team agents={agents} active={open[0]} />
+      <Team agents={agents} active={open[0]} onOpen={onOpenAgent} />
       <div className="tabs">
-        <button className={`tab ${tab === "proposals" ? "active" : ""}`} onClick={() => setTab("proposals")} data-testid="tab-proposals">Proposals <span className="count">{open.length}</span></button>
-        <button className={`tab ${tab === "chat" ? "active" : ""}`} onClick={() => setTab("chat")} data-testid="tab-chat">Orchestrator</button>
-        <button className={`tab ${tab === "decisions" ? "active" : ""}`} onClick={() => setTab("decisions")} data-testid="tab-decisions">Decisions</button>
+        <Hint tip={TAB_TIP.proposals}><button className={`tab ${tab === "proposals" ? "active" : ""}`} onClick={() => setTab("proposals")} data-testid="tab-proposals">Proposals <span className="count">{open.length}</span></button></Hint>
+        <Hint tip={TAB_TIP.chat}><button className={`tab ${tab === "chat" ? "active" : ""}`} onClick={() => setTab("chat")} data-testid="tab-chat">Orchestrator</button></Hint>
+        <Hint tip={TAB_TIP.decisions}><button className={`tab ${tab === "decisions" ? "active" : ""}`} onClick={() => setTab("decisions")} data-testid="tab-decisions">Decisions</button></Hint>
       </div>
+      <div className="tab-about faint" data-testid="tab-about">{TAB_TIP[tab]}</div>
       {tab === "proposals" && (
         <div className="scroll" style={{ paddingBottom: 10 }}>
           {open.length === 0 && done.length === 0 && <div className="empty">No proposals. Edit a requirement or ask the orchestrator.</div>}

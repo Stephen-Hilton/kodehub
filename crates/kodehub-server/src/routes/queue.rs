@@ -37,7 +37,35 @@ pub async fn stats(
     let mut v = s.store.queue_stats(&p.id).await?;
     v["spend"] = s.store.project_spend(&p.id).await?;
     v["in_progress"] = json!(s.store.in_progress_by_node(&p.id).await?);
+    // the login the agents use by default: its name and kind, and a subscription's last
+    // reported usage limits (UI review 11.4); never the secret
+    let backend = s.store.setting(&p.id, "agent_backend").await?;
+    let backend = backend.as_str().unwrap_or("claude_code").to_string();
+    v["backend"] = json!(backend);
+    v["login"] = match backend.as_str() {
+        "api" | "claude_code" => json!(s
+            .store
+            .model_credential_info(&p.id, &backend, None)
+            .await
+            .ok()
+            .flatten()),
+        _ => Value::Null,
+    };
     Ok(Json(v))
+}
+
+/// The prompt an agent type actually starts with: the built-in role prompt with the project's
+/// start-up prompt added (UI review 13.2). Read-only.
+pub async fn agent_type_prompt(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+) -> ApiResult<Value> {
+    let doc = s.store.agent(&name).await?;
+    Ok(Json(json!({
+        "name": name,
+        "builtin": kodehub_agents::roles::prompt_text(doc["prompt_file"].as_str().unwrap_or("custom")),
+        "full": kodehub_agents::roles::system_for(&doc),
+    })))
 }
 
 #[derive(Deserialize)]

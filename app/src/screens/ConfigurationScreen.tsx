@@ -7,6 +7,7 @@
 import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Help } from "../components/Help";
+import { AgentBody, AllAgentsBody, useAgentSettings } from "../components/AgentSettings";
 import { When } from "../components/When";
 import { OntologyView } from "../components/OntologyView";
 import { DocBody, type OpenPage } from "../components/DocView";
@@ -18,15 +19,15 @@ import { api, releaseKey, type DocStatus, type Json, type Release } from "../lib
 import { agentTypeNameError, CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
-import { cadenceRows, cadenceValue, canBeOff, scheduleGroups, scheduleLevel, MANY_SCHEDULES, capError, gitRemoteProblem, hubRoleOf, hubRunsAgent, numberError, withCap, withCompute, withHubRole, CADENCE_LEVELS, COMPUTE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
+import { cadenceRows, cadenceValue, canBeOff, scheduleGroups, scheduleLevel, MANY_SCHEDULES, gitRemoteProblem, numberError, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
 
 
-type Kind = "project" | "agent" | "schedules" | "schedule" | "schedule_group" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
+type Kind = "project" | "agents" | "agent" | "schedules" | "schedule" | "schedule_group" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
 interface CNode { id: string; kind: Kind; label: string; sub?: string; ref?: Json }
 interface CEdge { source: string; target: string; label?: string; kind?: string }
 
 const COLOR: Record<Kind, string> = {
-  project: "#8b9bff", agent: "#a78bfa", schedules: "#5eead4", schedule: "#5eead4", schedule_group: "#5eead4", containers: "#38bdf8", container: "#38bdf8",
+  project: "#8b9bff", agents: "#a78bfa", agent: "#a78bfa", schedules: "#5eead4", schedule: "#5eead4", schedule_group: "#5eead4", containers: "#38bdf8", container: "#38bdf8",
   backup: "#fbbf24", storage: "#fcd34d", git: "#fb923c", credentials: "#f472b6", mcp: "#c084fc", releases: "#34d399", release: "#34d399", env: "#94a3b8",
 };
 
@@ -123,9 +124,9 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
 }) {
   const toast = useToast();
   const scope = `project:${project}`;
-  const [s, setS] = useState<Json>(null);
-  const [agents, setAgents] = useState<Json[]>([]);
-  const [catalogue, setCatalogue] = useState<{ name: string; description: string }[]>([]);
+  // settings and agent types, shared with the agent lightbox of the Work queue
+  const st = useAgentSettings(project, me);
+  const { s, setS, agents, loadSettings, loadAgents } = st;
   const [schedules, setSchedules] = useState<Json[]>([]);
   const [containers, setContainers] = useState<Json[]>([]);
   const [creds, setCreds] = useState<number>(0);
@@ -147,8 +148,6 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     ...versions.map((v) => ({ id: v._id, node: v._id, name: v.label })),
   ], [project, versions]);
 
-  const loadSettings = useCallback(() => api.scopeSettings(scope).then(setS).catch((e) => toast("error", e.message)), [scope, toast]);
-  const loadAgents = useCallback(() => api.agentTypes().then((r) => { setAgents(r.agents); setCatalogue(r.permissions); }).catch(() => {}), []);
   const loadSchedules = useCallback(() => api.schedules().then(setSchedules).catch(() => {}), []);
   const loadCounts = useCallback(() => {
     const user = me?.user?.key;
@@ -171,9 +170,12 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     const edges: CEdge[] = [];
     const add = (n: CNode, from?: string, label?: string, kind?: string) => { nodes.push(n); if (from) edges.push({ source: from, target: n.id, label, kind }); };
     add({ id: "project", kind: "project", label: "Project", sub: s ? `${PROJECT_SETTINGS.filter((d) => d.key !== "test_budget_pct").length} settings` : "" });
+    // every agent type hangs off one Agents node (All agents: the caps of all of them together)
+    const hard = s?.resolved?.agent_caps_hard_limit?.value;
+    add({ id: "agents", kind: "agents", label: "Agents", sub: `${agents.length} types${hard != null ? ` · ≤ ${hard} at once` : ""}` }, "project");
     for (const a of agents) {
       const cap = caps[a.name] ?? (a.name.startsWith("custom:") ? 1 : undefined);
-      add({ id: `agent:${a.name}`, kind: "agent", label: a.name.replace(/^custom:/, ""), sub: `${a.builtin ? "" : "custom · "}cap ${cap ?? 1}`, ref: a }, "project", "agent type");
+      add({ id: `agent:${a.name}`, kind: "agent", label: a.name.replace(/^custom:/, ""), sub: `${a.builtin ? "" : "custom · "}${cap ?? 1} at once`, ref: a }, "agents");
     }
     add({ id: "schedules", kind: "schedules", label: "Test schedule", sub: `${schedules.filter((x) => x.enabled).length} active` }, "project", "tests on");
     if (schedules.length <= MANY_SCHEDULES) {
@@ -327,7 +329,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
         </Popover>
       )}
       {open && node && (
-        <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" || node.kind === "project" || node.kind === "schedules" ? 480 : 400} onClose={close} testid={`cfg-overlay-${node.kind}`}>
+        <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" || node.kind === "agents" || node.kind === "project" || node.kind === "schedules" ? 480 : 400} onClose={close} testid={`cfg-overlay-${node.kind}`}>
           {node.kind === "project" && (
             <>
               <div className="pop-head"><b>Project settings</b><span className="faint">{project}</span></div>
@@ -342,17 +344,8 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
               </div>
             </>
           )}
-          {node.kind === "agent" && (
-            <AgentBody a={node.ref} catalogue={catalogue} editable={editable} cap={caps[node.ref.name]} caps={caps}
-              onCap={(n) => set("agent_caps", withCap(caps, node.ref.name, n))} onSaved={loadAgents}
-              runsHere={hubRunsAgent(s?.resolved?.hub_runs?.value, node.ref.name)}
-              onRuns={(hub) => set("hub_runs", withHubRole(s?.resolved?.hub_runs?.value, node.ref.name, hub))}
-              compute={(s?.resolved?.agent_compute?.value ?? {})[node.ref.name]}
-              onCompute={(level) => {
-                const all = withCompute(s?.resolved?.agent_compute?.value ?? {}, node.ref.name, level);
-                return Object.keys(all).length ? set("agent_compute", all) : clear("agent_compute");
-              }} />
-          )}
+          {node.kind === "agent" && <AgentBody a={agents.find((x) => x.name === node.ref.name) ?? node.ref} st={st} />}
+          {node.kind === "agents" && <AllAgentsBody st={st} />}
           {node.kind === "schedules" && s && (
             <SchedulesBody s={s} editable={editable} onSave={set} onClear={clear} onReplan={() => api.replanSchedules().then(loadSchedules)} />
           )}
@@ -445,93 +438,6 @@ function SettingRow({ d, v, editable, onSave, onClear }: { d: SettingMeta; v: Js
         {String(v?.source ?? "").startsWith("project:") && <button className="btn sm ghost-btn" onClick={onClear} title="Use the inherited value">Reset</button>}
       </div>
     </div>
-  );
-}
-
-/** An agent type (D-062) with its start-up prompt, its permissions and its concurrency cap. */
-function AgentBody({ a, catalogue, editable, cap, onCap, onSaved, compute, onCompute, runsHere, onRuns }: {
-  /** This installation's own agents do this type's work (`hub_runs.agent_roles`). */
-  runsHere: boolean; onRuns: (hub: boolean) => void;
-  a: Json; catalogue: { name: string; description: string }[]; editable: boolean; cap: number | undefined; caps: Record<string, number>;
-  /** The compute level chosen for this type (F-3): a level's name, exact amounts, or none. */
-  compute?: Json; onCompute: (level: string | null) => void;
-  /** Set this type's cap, or remove it (`null`: the type goes back to one at a time). */
-  onCap: (n: number | null) => void; onSaved: () => void;
-}) {
-  const toast = useToast();
-  const [draft, setDraft] = useState<{ prompt: string; permissions: string[] }>({ prompt: a.prompt ?? "", permissions: [...(a.permissions ?? [])] });
-  const [capDraft, setCapDraft] = useState(String(cap ?? 1));
-  const savedJson = JSON.stringify({ prompt: a.prompt ?? "", permissions: a.permissions ?? [] });
-  useEffect(() => { setDraft(JSON.parse(savedJson)); }, [savedJson]);
-  useEffect(() => { setCapDraft(String(cap ?? 1)); }, [cap]);
-  const err = capError(capDraft);
-  return (
-    <>
-      <div className="pop-head"><b>Agent type · {a.name.replace(/^custom:/, "")}</b>{!a.builtin && <span className="chip">custom</span>}</div>
-      <div className="pop-body" data-testid={`agent-type-${a.name}`}>
-        {a.description && <p className="faint" style={{ marginTop: 0 }}>{a.description}</p>}
-        <div className="setting-row" data-testid="agent-cap">
-          <div className="setting-label">At most this many at once <Help testid="help-agent-cap">
-            <span className="help-p">How many agents of this type may work on this project at the same time. Work beyond the cap waits in the queue. Default: {a.name === "coding" ? 3 : a.name === "test_author" || a.name === "review" || a.name === "planning" ? 2 : 1}.</span>
-            <span className="help-p">Raise it to finish more work in parallel (more spend at once, more merge negotiation); lower it to slow spending. 0 stops this type. Near a budget the orchestration agent lowers caps and puts them back when there is room; a person's hard limit always wins.</span>
-            <span className="help-p">A type with no cap set runs one at a time. Remove cap takes the cap off this type again.</span>
-          </Help></div>
-          <div className="row">
-            <input className={`input ${err ? "invalid" : ""}`} inputMode="numeric" style={{ width: 70 }} value={capDraft} disabled={!editable}
-              onChange={(e) => setCapDraft(e.target.value)} data-testid="agent-cap-input" name="kh-agent-cap" autoComplete="off" />
-            <button className="btn sm" disabled={!editable || !!err || Number(capDraft) === cap} onClick={() => onCap(Number(capDraft))} data-testid="agent-cap-save">{cap === undefined ? "Add cap" : "Save"}</button>
-            {cap !== undefined && <button className="btn sm ghost-btn" disabled={!editable} onClick={() => onCap(null)} data-testid="agent-cap-remove" title="Take the cap off this agent type: it runs one at a time">Remove cap</button>}
-          </div>
-        </div>
-        <div className="faint" style={{ fontSize: 11 }} data-testid="agent-cap-state">{cap === undefined ? "No cap set: one at a time" : `Cap: ${cap} at once`}</div>
-        {err && <div className="field-error" data-testid="agent-cap-error">{err}</div>}
-        {hubRoleOf(a.name) && (
-          <div className="setting-row" data-testid="agent-runs">
-            <div className="setting-label">Who does this work <Help testid="help-agent-runs">
-              <span className="help-p">Default: this hub's own agents. The hub takes queued work of this type itself, within seconds, and runs it with the model credentials stored here.</span>
-              <span className="help-p">Your own agents: the hub leaves this type's work in the queue for agents you start with the Kodehub CLI (kodehub agent start). They ask for the next work, lock what they change, and hand it in; the hub still reviews and tests it. Choose this when you run the agents on your own machines or models.</span>
-              <span className="help-p">{hubRoleOf(a.name) === a.name ? "It changes this agent type only." : `This type goes with the ${hubRoleOf(a.name)} role: changing it here changes it for planning, the import agent and every custom type.`} It applies to work claimed after the change.</span>
-            </Help></div>
-            <select className="input" style={{ width: 300 }} disabled={!editable} value={runsHere ? "hub" : "own"}
-              onChange={(e) => onRuns(e.target.value === "hub")} data-testid="agent-runs-select" name="kh-agent-runs" autoComplete="off">
-              <option value="hub">This hub's own agents</option>
-              <option value="own">My own agents, through the Kodehub CLI</option>
-            </select>
-          </div>
-        )}
-        <div className="setting-row" data-testid="agent-compute">
-          <div className="setting-label">Compute <Help testid="help-agent-compute">
-            <span className="help-p">How much processor and memory each agent of this type is given when this installation runs it in a container. Default: the small default every job gets (a tenth of a core and 128 MiB requested, no upper limit).</span>
-            <span className="help-p">{COMPUTE_LEVELS.map((l) => `${l.label}: cpu ${l.cpu}, memory ${l.memory}`).join(". ")}. A chosen level is both what the agent is promised and the most it may use.</span>
-            <span className="help-p">Raise it when agents of this type run out of memory or are slow on large code; lower it to fit more agents on the cluster. Exact amounts (any number of cores and any memory) are set with hosted-ops compute or the agent_compute setting. It applies to agents started after the change.</span>
-          </Help></div>
-          <select className="input" style={{ width: 210 }} disabled={!editable} value={typeof compute === "string" ? compute : compute ? "__exact" : ""}
-            onChange={(e) => { if (e.target.value !== "__exact") onCompute(e.target.value || null); }} data-testid="agent-compute-select" name="kh-agent-compute" autoComplete="off">
-            <option value="">Default (small job)</option>
-            {COMPUTE_LEVELS.map((l) => <option key={l.value} value={l.value}>{l.label} · {l.cpu} cpu · {l.memory}</option>)}
-            {compute && typeof compute !== "string" && <option value="__exact">Exact · {String(compute.cpu)} cpu · {String(compute.memory)}</option>}
-          </select>
-        </div>
-        <label className="label">Start-up prompt{a.builtin ? " (added to the built-in role prompt)" : ""} <Help testid="help-agent-prompt"><span className="help-p">Instructions every agent of this type reads before it starts a task in this project. Default: empty{a.builtin ? " (the built-in role prompt alone)" : ""}. Use it for house rules such as naming, libraries to prefer or things never to do. It never widens what the type is permitted to do.</span></Help></label>
-        <textarea className="textarea" value={draft.prompt} disabled={!editable} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} name="kh-agent-prompt" autoComplete="off" data-testid="agent-prompt" />
-        <label className="label">Permissions <Help testid="help-agent-permissions"><span className="help-p">What this agent type may do in this project. Whatever is allowed here, an agent never reviews its own work, and review and test writing stay with their own agents.</span></Help></label>
-        <div className="perm-grid">
-          {catalogue.map((p) => (
-            <label key={p.name} className="row" style={{ fontSize: 12, gap: 6 }} title={p.description}>
-              <input type="checkbox" disabled={!editable} checked={draft.permissions.includes(p.name)}
-                onChange={(e) => setDraft({ ...draft, permissions: e.target.checked ? [...draft.permissions, p.name] : draft.permissions.filter((x) => x !== p.name) })} />
-              <span className="mono">{p.name}</span>
-            </label>
-          ))}
-        </div>
-      </div>
-      {editable && (
-        <div className="pop-foot"><span className="spacer" />
-          <button className="btn sm primary" data-testid={`save-agent-${a.name}`} onClick={() => api.putAgentType(a.name, draft)
-            .then(() => { toast("success", `${a.name} saved`); onSaved(); }).catch((e) => toast("error", e.message))}>Save prompt and permissions</button>
-        </div>
-      )}
-    </>
   );
 }
 
@@ -893,6 +799,7 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
   const [kind, setKind] = useState("api_key");
   const [where, setWhere] = useState<"project" | "user">("project");
   const [secret, setSecret] = useState("");
+  const [label, setLabel] = useState("");
   const load = () => {
     if (user) api.credentials(`user:${user}`).then(setMine).catch(() => {});
     api.credentials(`project:${project}`).then(setProj).catch(() => {});
@@ -901,8 +808,8 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
   useEffect(() => { load(); }, [project, user]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
     try {
-      await api.putCredential({ scope: where === "user" ? `user:${user}` : `project:${project}`, provider: kind === "git_token" ? "git" : "anthropic", kind, secret });
-      setSecret("");
+      await api.putCredential({ scope: where === "user" ? `user:${user}` : `project:${project}`, provider: kind === "git_token" ? "git" : "anthropic", kind, secret, label: label.trim() });
+      setSecret(""); setLabel("");
       toast("success", "Stored encrypted");
       load();
     } catch (e) { toast("error", (e as Error).message); }
@@ -912,7 +819,7 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
       <div className="pop-head"><b>Credentials</b><Help testid="help-credentials"><span className="help-p">Model and Git credentials. Stored encrypted; never shown again, never logged. Agents receive them only for the duration of a task. A credential on this project wins over one on your account.</span></Help></div>
       <div className="pop-body" data-testid="credentials">
         {[...proj, ...mine].map((c) => (
-          <div key={c.id} className="row"><span className="chip">{c.kind.replace("_", " ")}</span><span className="faint">{c.scope} · …{c.fingerprint}</span><span className="spacer" />
+          <div key={c.id} className="row" data-testid={`credential-${c.label || c.kind}`}>{c.label && <b>{c.label}</b>}<span className="chip">{c.kind.replace("_", " ")}</span><span className="faint">{c.scope} · …{c.fingerprint}</span><span className="spacer" />
             <button className="btn sm ghost-btn" onClick={() => api.deleteCredential(c.id).then(load)}>Remove</button></div>
         ))}
         <form className="cred-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (secret) save(); }}>
@@ -937,6 +844,12 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
               Subscription tokens are for individual people working on personal projects, such as at home — not for production or
               for organizations, which must use API keys. Kodehub uses it only for projects you own yourself, only with the Claude
               Code CLI, and never sends it to the API. Check the provider's current terms before relying on it.
+            </div>
+          )}
+          {kind !== "git_token" && (
+            <div className="cfg-field">
+              <label className="cfg-label">Name <Help testid="help-credential-name"><span className="help-p">Optional. A name tells several logins apart, for example one subscription per client. An agent type can be set to use a login by its name (its lightbox, Login), and the Work queue shows the name of the login in use. Storing again under the same name replaces it.</span></Help></label>
+              <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Client A" name="kh-credential-name" autoComplete="off" data-testid="credential-name" />
             </div>
           )}
           <div className="row">

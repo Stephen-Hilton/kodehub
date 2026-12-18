@@ -169,7 +169,7 @@ async function designAt(page: Page, level: "context" | "container" | "component"
   await settled(page, "__kodehubCy");
 }
 
-const TABS = ["Design", "Requirements", "Work", "Configuration"];
+const TABS = ["Design", "Requirements", "Work queue", "Configuration"];
 
 // ------------------------------------------------------------------------------------- C1
 
@@ -408,7 +408,7 @@ test("C1.6 agent caps and the test cadence are rows to add, change and remove", 
   await expect.poll(caps).toEqual(Object.fromEntries(Object.entries(defaults).filter(([k]) => k !== "coding")));
   await expect(a.getByTestId("agent-cap-state")).toHaveText("No cap set: one at a time");
   await expect(a.getByTestId("agent-cap-remove")).toHaveCount(0);
-  await expect(a.getByTestId("agent-cap-save")).toHaveText("Add cap");
+  await expect(a.getByTestId("agent-cap-save")).toHaveText("Save");
   await a.getByTestId("agent-cap-input").fill("2");
   await a.getByTestId("agent-cap-save").click();
   await expect.poll(caps).toEqual({ ...defaults, coding: 2 });
@@ -1926,7 +1926,7 @@ test("H-8 H-10 H-11 the Work tab shows the agents connected through the CLI, the
   await page.getByTestId("tab-work").click();
   const panel = page.getByTestId("live-agents");
   await expect(panel).toBeVisible();
-  await expect(panel.getByTestId("live-agents-empty")).toHaveText("No agent is connected through the CLI.");
+  await expect(panel.getByTestId("live-agents-empty")).toContainText("No agent of your own is connected");
   await expect(panel.getByTestId("live-agents-count")).toHaveText("0 alive");
   await panel.getByTestId("help-live-agents").hover();
   await expect(page.getByTestId("help-live-agents-text")).toContainText("after three missed heartbeats the session has ended, its work goes back to the queue and its locks are released");

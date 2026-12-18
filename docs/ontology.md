@@ -851,6 +851,8 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `prompt` | text | `opt` |  | A10.2 name: `start_prompt`. The start-up prompt. When left out, the built-in prompt named by prompt_file is used. |
 | `permissions` | list | `req` |  | A10.2 name: `allowed_actions`. What the agent may do. |
 | `model` | text | `inh` |  | Project, then organization, then user model settings (the agent_model setting). |
+| `backend` | text | `opt` |  | added. The agent runtime for this type (claude_code, api or recorded); empty uses the agent_backend setting (the agent default). |
+| `credential` | text | `opt` |  | added. The name of the model credential (login) this type uses; empty uses the default one. |
 | `prompt_file` | text | `opt` |  | added. The built-in prompt file. |
 | `builtin` | boolean | `fill` | `false` | added |
 | `description` | text | `opt` |  | added |

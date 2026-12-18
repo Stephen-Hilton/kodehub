@@ -146,6 +146,8 @@ impl AgentBackend for ClaudeCodeBackend {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut transcript = Vec::new();
         let mut result: Option<Value> = None;
+        // a subscription's usage windows, as Claude Code reports them (5-hour, 7-day)
+        let mut limits: Vec<Value> = Vec::new();
         for line in stdout.lines() {
             let Ok(ev) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -180,6 +182,18 @@ impl AgentBackend for ClaudeCodeBackend {
                     }
                 }
                 Some("result") => result = Some(ev),
+                Some(t) if t.contains("rate_limit") => {
+                    let info = ev
+                        .get("rate_limit_info")
+                        .cloned()
+                        .unwrap_or_else(|| ev.clone());
+                    let kind = info["rateLimitType"].clone();
+                    limits.retain(|l: &Value| l["rateLimitType"] != kind);
+                    limits.push(json!({
+                        "rateLimitType": kind, "status": info["status"],
+                        "utilization": info["utilization"], "resetsAt": info["resetsAt"],
+                    }));
+                }
                 _ => {}
             }
         }
@@ -219,7 +233,7 @@ impl AgentBackend for ClaudeCodeBackend {
             model: task.model.clone(),
             duration_ms: start.elapsed().as_millis() as u64,
             usage: json!({"input_tokens": res["usage"]["input_tokens"], "output_tokens": res["usage"]["output_tokens"],
-                          "cost_usd": res["total_cost_usd"]}),
+                          "cost_usd": res["total_cost_usd"], "rate_limits": limits}),
         })
     }
 }

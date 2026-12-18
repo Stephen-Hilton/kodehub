@@ -645,6 +645,9 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
         "agent_compute" => match v.as_object() {
             Some(m) => {
                 for (role, level) in m {
+                    if level == "auto" {
+                        continue;
+                    }
                     if let Err(e) = compute_resources(level) {
                         return bad(&format!("{role}: {e}"));
                     }
@@ -699,6 +702,16 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             _ => bad("must be a non-empty list of {name, max_releases}"),
         },
         _ => Ok(()),
+    }
+}
+
+/// The level `auto` stands for (UI review 13.1, D-174): an estimate from what the type does.
+/// Agents that build and run code (coding, test author, import) get `medium`; agents that read
+/// and write the graph get `small`. Sizing from the cluster's free capacity comes later.
+pub fn auto_compute(agent_type: &str) -> &'static str {
+    match agent_type {
+        "coding" | "test_author" | "import" => "medium",
+        _ => "small",
     }
 }
 
@@ -771,10 +784,16 @@ impl Store {
     pub async fn agent_compute(&self, project: &str, agent_type: &str) -> Result<Option<Value>> {
         let all = self.setting(project, "agent_compute").await?;
         let level = match all.get(agent_type).or_else(|| all.get("default")) {
-            Some(l) if !l.is_null() => l,
-            _ => return Ok(None),
+            Some(l) if !l.is_null() => l.clone(),
+            // Automatic is the default (UI review 13.1)
+            _ => json!("auto"),
         };
-        compute_resources(level)
+        let level = if level == "auto" {
+            json!(auto_compute(agent_type))
+        } else {
+            level
+        };
+        compute_resources(&level)
             .map(Some)
             .map_err(StoreError::Invalid)
     }
@@ -916,6 +935,15 @@ mod tests {
         assert_eq!(d("test_cadence")["component_hours"], json!(2));
         assert_eq!(d("test_cadence")["project_hours"], json!(24));
         assert_eq!(d("blind_review"), json!(true));
+    }
+
+    #[test]
+    fn automatic_compute() {
+        // UI review 13.1: automatic is accepted and sized from what the type does
+        assert!(validate_value("agent_compute", &json!({"coding": "auto"})).is_ok());
+        assert_eq!(auto_compute("coding"), "medium");
+        assert_eq!(auto_compute("review"), "small");
+        assert!(compute_resources(&json!(auto_compute("import"))).is_ok());
     }
 
     #[test]

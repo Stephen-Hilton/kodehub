@@ -21,7 +21,7 @@ import { api, session, type DocStatus, type Json, type MapNode } from "./lib/api
 import { docHash, parseDocHash } from "./lib/docs";
 import { When } from "./components/When";
 import { onKodehubEvent, useKodehub } from "./lib/useKodehub";
-import { CONFIGURATION_LABEL, DESIGN_LABEL } from "./lib/labels";
+import { CONFIGURATION_LABEL, DESIGN_LABEL, WORK_LABEL } from "./lib/labels";
 import { ConfigurationScreen } from "./screens/ConfigurationScreen";
 import { ProjectPage } from "./screens/ProjectPage";
 import { ProjectLightbox } from "./components/ProjectLightbox";
@@ -47,7 +47,7 @@ function initialScreen(): Screen {
 const TABS: { id: Screen; label: string }[] = [
   { id: "map", label: DESIGN_LABEL },
   { id: "requirements", label: "Requirements" },
-  { id: "work", label: "Work" },
+  { id: "work", label: WORK_LABEL },
   { id: "configuration", label: CONFIGURATION_LABEL },
 ];
 
@@ -87,6 +87,11 @@ function Shell({ me }: { me: Json }) {
   const [project, setProject] = useState<string | null>(session.project());
   const [projects, setProjects] = useState<Json[]>([]);
   const [screen, setScreen] = useState<Screen>(initialScreen);
+  // the page title names the screen (11.1)
+  useEffect(() => {
+    const t = TABS.find((x) => x.id === screen)?.label ?? (screen === "projects" ? "Projects" : "");
+    document.title = t ? `${t} · Kodehub` : "Kodehub";
+  }, [screen]);
   useEffect(() => { if (screen !== "page") localStorage.setItem(SCREEN_KEY, screen); }, [screen]);
   const [projectBox, setProjectBox] = useState(false);
   const [configFocus, setConfigFocus] = useState<string | null>(null);
@@ -402,7 +407,7 @@ function Shell({ me }: { me: Json }) {
               onOpenRequirement={(k) => setEditor({ key: k, edge: false })} requirements={data.requirements} />
           </Modal>
         )}
-        {screen === "work" && <WorkScreen agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
+        {screen === "work" && project && <WorkScreen project={project} me={me} agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
         {screen === "configuration" && project && <ConfigurationScreen project={project} me={me} versions={data.versions} environments={data.environments}
           onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} onOpenDocPage={openDocPage}
           focus={configFocus} onFocused={clearFocus} />}

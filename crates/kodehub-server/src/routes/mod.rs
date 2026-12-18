@@ -231,6 +231,10 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/projects/restore", post(queue::restore))
         .route("/api/agent-types/{name}", put(queue::put_agent_type))
+        .route(
+            "/api/agent-types/{name}/prompt",
+            get(queue::agent_type_prompt),
+        )
         .route("/api/events", get(crate::events::ws_events))
         // the ontology, hubs and inherited properties (build spec A10)
         .route("/api/ontology", get(ontology::get))

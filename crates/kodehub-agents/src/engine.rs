@@ -109,9 +109,54 @@ impl Engine {
     /// and hands the answer back. The one exception calls no model either: the `recorded`
     /// backend outside a cluster replays stored answers in this process (tests, the demo).
     pub async fn backend(&self) -> Result<Arc<dyn AgentBackend>> {
+        self.backend_for(None).await
+    }
+
+    /// An agent type's own backend and login (UI review 4.3, 13.3, D-174): set on the type,
+    /// else the agent default (the `agent_backend` setting and the default credential).
+    async fn own_choice(&self, role: Option<&str>) -> (Option<String>, Option<String>) {
+        let Some(r) = role else { return (None, None) };
+        if kodehub_store::request_project().is_none() {
+            return (None, None);
+        }
+        let Ok(doc) = self.store.agent(r).await else {
+            return (None, None);
+        };
+        let text = |k: &str| {
+            doc[k]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        (text("backend"), text("credential"))
+    }
+
+    /// The backend and the credential name one task runs with: the type's own, else the
+    /// project's choice, else the configuration.
+    pub async fn choice_for(&self, role: Option<&str>) -> (String, Option<String>) {
+        let cfg = self.config.read().await.clone();
+        let (own, cred) = self.own_choice(role).await;
+        let project = kodehub_store::request_project();
+        let mut choice = cfg.agents.backend.clone();
+        if let Some(p) = &project {
+            if let Ok(r) = self.store.resolve_settings(p, None).await {
+                if let Some(v) = r.get("agent_backend").filter(|v| v["source"] != "default") {
+                    if let Some(b) = v["value"].as_str() {
+                        choice = b.to_string();
+                    }
+                }
+            }
+        }
+        (own.unwrap_or(choice), cred)
+    }
+
+    /// `backend` for one agent type.
+    pub async fn backend_for(&self, role: Option<&str>) -> Result<Arc<dyn AgentBackend>> {
         if let Some(b) = &self.backend_override {
             return Ok(b.clone());
         }
+        let (own, cred) = self.own_choice(role).await;
         let cfg = self.config.read().await.clone();
         // the project's `agent_backend` setting wins when someone set it (spec §12.1)
         let project = kodehub_store::request_project();
@@ -125,6 +170,9 @@ impl Engine {
                 }
             }
         }
+        if let Some(b) = own {
+            choice = b;
+        }
         // inside the cluster every agent task runs in its own container (spec §4.1)
         let in_cluster = std::env::var("KODEHUB_RUNTIME").as_deref() == Ok("kubernetes");
         let containers =
@@ -132,8 +180,14 @@ impl Engine {
         if choice == "recorded" && !containers {
             return Ok(self.shared_recording(&cfg)?);
         }
-        self.agent_process(&cfg, &choice, project.as_deref(), in_cluster)
-            .await
+        self.agent_process(
+            &cfg,
+            &choice,
+            project.as_deref(),
+            in_cluster,
+            cred.as_deref(),
+        )
+        .await
     }
 
     /// Forget the loaded recordings (the next task reloads its project's from the start).
@@ -399,11 +453,16 @@ impl Engine {
         choice: &str,
         project: Option<&str>,
         in_cluster: bool,
+        cred: Option<&str>,
     ) -> Result<Arc<dyn AgentBackend>> {
         let mut env: Vec<(String, String)> = Vec::new();
         let stored = |kind: &'static str| async move {
             match project {
-                Some(p) => self.store.resolve_model_credential(p, None, kind).await,
+                Some(p) => {
+                    self.store
+                        .resolve_model_credential_named(p, None, kind, cred)
+                        .await
+                }
                 None => Ok(None),
             }
         };
@@ -498,7 +557,7 @@ impl Engine {
         }
         let cs = task.work_item.clone();
         self.set_status(task.role, "working", &task.label, cs.as_deref());
-        let res = match self.backend().await {
+        let res = match self.backend_for(Some(&role_name)).await {
             Ok(b) => {
                 crate::CURRENT_AGENT_TYPE
                     .scope(role_name.clone(), b.run(&task))
@@ -507,6 +566,25 @@ impl Engine {
             Err(e) => Err(e),
         };
         self.set_status(task.role, "idle", &task.label, cs.as_deref());
+        // a subscription reports its 5-hour and 7-day limits with each run (UI review 11.4)
+        if let (Some(p), Ok(o)) = (&project, &res) {
+            if o.usage["rate_limits"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+            {
+                let (b, name) = self.choice_for(Some(&role_name)).await;
+                if let Ok(Some(s)) = self
+                    .store
+                    .resolve_model_credential_named(p, None, &b, name.as_deref())
+                    .await
+                {
+                    let _ = self
+                        .store
+                        .note_credential_limits(&s.id, &o.usage["rate_limits"])
+                        .await;
+                }
+            }
+        }
         if let (Some(p), Ok(o)) = (&project, &res) {
             let _ = self
                 .store
