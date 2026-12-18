@@ -5,6 +5,7 @@ pub mod agents;
 pub mod arango;
 pub mod audit;
 pub mod backups;
+pub mod bugs;
 pub mod c4;
 pub mod credentials;
 pub mod decisions;

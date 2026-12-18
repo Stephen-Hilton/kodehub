@@ -3,8 +3,10 @@
 // browser, so a reload shows the graph as it was left.
 import type { Cells, LayoutMode } from "./mapModel";
 
-export interface Arrangement { mode: LayoutMode; save: boolean; cells: Cells }
-export const DEFAULT_ARRANGEMENT: Arrangement = { mode: "auto", save: true, cells: {} };
+/** How far a person moved a node from where its cell puts it (a box carries what it holds). */
+export type Offsets = Record<string, { x: number; y: number }>;
+export interface Arrangement { mode: LayoutMode; save: boolean; cells: Cells; offsets: Offsets }
+export const DEFAULT_ARRANGEMENT: Arrangement = { mode: "auto", save: true, cells: {}, offsets: {} };
 const key = (graph: string) => `kodehub.layout.${graph}`;
 
 export function loadArrangement(graph: string | undefined): Arrangement {
@@ -16,6 +18,7 @@ export function loadArrangement(graph: string | undefined): Arrangement {
       mode: ["auto", "lr", "td", "grid"].includes(v.mode) ? v.mode : "auto",
       save: v.save !== false,
       cells: v.save !== false && v.cells && typeof v.cells === "object" ? v.cells : {},
+      offsets: v.save !== false && v.offsets && typeof v.offsets === "object" ? v.offsets : {},
     };
   } catch { return DEFAULT_ARRANGEMENT; }
 }
@@ -23,5 +26,5 @@ export function loadArrangement(graph: string | undefined): Arrangement {
 /** Remembers the mode and the choice always; the cells only when the person asked for that. */
 export function saveArrangement(graph: string | undefined, a: Arrangement) {
   if (!graph) return;
-  try { localStorage.setItem(key(graph), JSON.stringify({ mode: a.mode, save: a.save, cells: a.save ? a.cells : {} })); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(key(graph), JSON.stringify({ mode: a.mode, save: a.save, cells: a.save ? a.cells : {}, offsets: a.save ? a.offsets : {} })); } catch { /* storage unavailable */ }
 }

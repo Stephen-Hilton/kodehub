@@ -21,6 +21,10 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
     ("modify_code", "Propose new versions of existing code"),
     ("write_tests", "Propose new tests"),
     ("modify_tests", "Propose new versions of existing tests"),
+    (
+        "review_tests",
+        "Judge whether tests are still valid (a human approves retiring one)",
+    ),
     ("review_code", "Blind-review a work item's proposal"),
     ("run_tests", "Run tests"),
     ("build", "Request builds"),
@@ -90,6 +94,13 @@ pub const BUILTIN: &[Builtin] = &[
             "schedule_tests",
             "create_work_items",
         ],
+    },
+    Builtin {
+        name: "test_review",
+        prompt: "test_review",
+        tool_role: "tester",
+        description: "Before each release, checks that every test is still valid; a human approves retiring an obsolete one.",
+        permissions: &["review_tests", "create_work_items"],
     },
     Builtin {
         name: "review",

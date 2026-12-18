@@ -106,7 +106,11 @@ impl Store {
             let other = o["_key"].as_str().unwrap_or_default().to_string();
             let decision = if shared_end_state || o["intent"]["shared_end_state"] == true {
                 "negotiate"
-            } else if score >= threshold {
+            } else if score >= threshold
+                // each reported bug gets a test of its own, made from its own report (D-178)
+                && w["kind"] != crate::bugs::BUG_KIND
+                && o["kind"] != crate::bugs::BUG_KIND
+            {
                 "absorbed"
             } else {
                 "sequenced"

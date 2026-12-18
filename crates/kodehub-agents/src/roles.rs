@@ -20,6 +20,7 @@ pub fn prompt_text(file: &str) -> &'static str {
         "reviewer" => include_str!("../prompts/reviewer.md"),
         "tester" => include_str!("../prompts/tester.md"),
         "test_author" => include_str!("../prompts/test_author.md"),
+        "test_review" => include_str!("../prompts/test_review.md"),
         "planning" => include_str!("../prompts/planning.md"),
         "architect" => include_str!("../prompts/architect.md"),
         "import" => include_str!("../prompts/import.md"),
@@ -82,7 +83,7 @@ pub fn actions_schema() -> Value {
                         "type": {"type": "string", "enum": [
                             "create_nodes", "enqueue", "git_decision", "propose_requirement_change", "set_philosophy",
                             "write_tests", "schedule", "external_blocker",
-                            "use_case_verdict", "import_mapping", "note"
+                            "use_case_verdict", "import_mapping", "test_verdict", "note"
                         ]}
                     },
                     "required": ["type"],

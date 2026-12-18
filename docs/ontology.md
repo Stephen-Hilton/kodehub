@@ -1018,6 +1018,10 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `tags` | list | `opt` |  | added |
 | `description` | text | `opt` |  | added |
 | `work_item` | ref | `sys` |  | added |
+| `origin` | enum requirement\|bug | `opt` |  | added. bug when a reported bug made it (review 17.1, D-178): the test stays required in every later release until a human retires it. |
+| `bug` | document | `opt` |  | added. The report a bug test reproduces: title, report, the node it was seen on, who reported it, when, and the work item that wrote the test. |
+| `validity` | document | `sys` |  | added. The test review agent's latest verdict (review 17.2): valid, obsolete or unsure, why, by whom, when; an obsolete verdict waits for a human (approval pending, approved or rejected). |
+| `retired_at` | time | `sys` |  | added. When a human retired it: it left the open release and runs no more. |
 
 #### `doc` (collection `docs`)
 

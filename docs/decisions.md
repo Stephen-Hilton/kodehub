@@ -4,6 +4,65 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-179 Design graph: a dragged node stays where it is let go; Show in graph points at the node
+- **Context:** Two problems the owner reported. (1) Every node dragged on the Design graph
+  glided back when released. Review 8.2 made nodes snap into cells: a drop moved a node only
+  when it landed in another cell, and a node with no siblings could never move. Worse,
+  Cytoscape reports every node inside a dragged box as let go too, and each of those was taken
+  as a drop of its own, which put the box back. (2) Show in graph (Requirements → merge
+  candidates) opened the right lightbox but did not show the node: it could be folded away,
+  or be a planted fixture that is drawn only with tests shown.
+- **Decision:** Only the node a person picked up counts as dropped. Dropped on a sibling, the
+  two trade cells as before; dropped anywhere else, the node keeps the place it was put, as an
+  offset from its cell (a box carries what it holds). Offsets are part of the saved
+  arrangement; a new layout mode and "Forget where I placed nodes" clear them. Show in graph
+  unfolds the boxes around the node, turns tests on when the node needs them, moves the node
+  into the left third of the view, and makes it pulse with an amber ring for eight seconds
+  before its lightbox opens beside it. An open lightbox now follows its node on any move of the
+  view, not only after a layout.
+- **Consequence:** Nodes can overlap when a person places them so; that is their choice, and
+  "Minimize line crossings" or "Forget where I placed nodes" puts the grid back.
+
+---
+
+## D-178 UI review 17: a reported bug becomes a permanent test; a test review agent keeps tests valid
+- **Context:** Review 17.1 asks for a bug reporter that turns a bug report or error message into
+  a test on the right C4 node, required in every later release. Review 17.2 asks for an agent
+  that checks, before each release, that tests are still valid (a later change, such as skins
+  making a colour dynamic, can make a bug test obsolete). The owner said a bug needs no node of
+  its own: a test with a bug origin is enough, and a test agent places it.
+- **Decision:**
+  - Tests gain `origin` (`bug`), `bug` (the report: title, text, where it was seen, who, when,
+    the work item), `validity` (the review's verdict) and `retired_at`.
+  - **Report a bug** (next to the project's tabs, `POST /api/bugs`) queues a high-priority work
+    item for the test author agent, kind `bug`, with the C4 outline in its input. It writes one
+    or two tests that reproduce the bug and places them where the fault lives: a component as
+    always, or — for a test only — a container or a context (`containers/<key>`,
+    `contexts/<key>` in `component`). The tests are accepted before the fix, like any
+    tests-first proposal; the hub marks them as bug tests and queues a `coding` work item
+    `fix_bug` with them as its failing and acceptance tests.
+  - "Required for all future releases" needs no new gate: a bug test is in the release tree, so
+    a project test run with it failing is not a passing run, and no release becomes a release
+    candidate (D-176) while it fails.
+  - A new built-in agent type **`test_review`** (permission `review_tests`, in the Testing
+    module) reads the current release's tests, bug tests first, with their bodies, the code
+    they test and the requirements they verify, and answers `test_verdict`s: valid, obsolete
+    or unsure, with a reason. It never removes a test. An obsolete verdict is an approval of
+    kind `retire_test` on the Work queue; approving removes the test from the open release
+    (earlier releases keep it) and marks it retired; rejecting keeps it, and a later obsolete
+    verdict on it stays rejected.
+  - A test review is queued whenever a release is opened (at most one waits at a time), and on
+    request (**Review tests now** in the Bug tests panel of the Releases tab,
+    `POST /api/tests/review`). The panel lists each bug test: the bug, the test, where it sits,
+    whether it passes now, and the review's verdict.
+- **Consequence:** The failing-test stand-in for "bugs" a release addresses (D-176) now has a
+  real source. Reviewing on release open rather than at candidacy keeps the review ahead of
+  the passing runs that make a candidate; candidacy is computed, not an event. A test review
+  reads at most 60 tests per run; a large project needs more runs (or a schedule) to cover
+  them all.
+
+---
+
 ## D-177 UI improvements 4.5 and 16.2: the terminal is a pod of its own, with Claude Code and the Kodehub MCP tools
 - **Context:** Review 4.5 and 16.2: "Connect Claude Code" failed with `claude: command not found`
   because the terminal's shell ran inside the orchestrator, whose image has no Claude Code. The

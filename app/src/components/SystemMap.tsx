@@ -165,6 +165,8 @@ function style(): StylesheetJson {
     { selector: "node.symbol.h-history", style: { "border-color": "#56607a", "background-color": "#121826", color: "#c3c9d8" } },
     { selector: "node.h-history", style: { "border-color": "rgba(148,163,184,0.3)" } },
     { selector: "node.changed", style: { "underlay-color": "#5eead4", "underlay-opacity": 0.25, "underlay-padding": 7, "underlay-shape": "round-rectangle" } as never },
+    { selector: "node.focus", style: { "border-color": "#fbbf24", "border-width": 4, "underlay-color": "#fbbf24", "underlay-opacity": 0.6, "underlay-padding": 16, "underlay-shape": "round-rectangle" } as never },
+    { selector: "node.focus.focus-dim", style: { "underlay-opacity": 0.12 } as never },
     { selector: "node.sel", style: { "underlay-color": "#8b9bff", "underlay-opacity": 0.35, "underlay-padding": 8, "underlay-shape": "round-rectangle", "border-width": 2.4 } as never },
     { selector: "node.hl", style: { "border-width": 2.4 } },
     { selector: ".dim", style: { opacity: 0.16 } },
@@ -199,7 +201,12 @@ function style(): StylesheetJson {
 
 const DEPTH_LABELS = ["Contexts", "Containers", "Components", "Code"];
 
-export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey }: {
+export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey, focus, onFocused }: {
+  /** A node to show a person (Show in graph): its boxes unfold, the view moves to it, and it
+   *  pulses until they look at it. `n` changes on every request. */
+  focus?: { id: string; n: number } | null;
+  /** The focused node is on screen: where to put its lightbox can now be measured. */
+  onFocused?: (id: string) => void;
   data: MapData | null; selected: string | null; highlight: Set<string> | null; onSelect: (id: string | null, node?: MapNode) => void;
   showTests: boolean; setShowTests: (b: boolean) => void; historyMode: boolean; children?: React.ReactNode;
   /** Where the person's arrangement of this graph is kept (the project's id). */
@@ -237,26 +244,47 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   const [rev, setRev] = useState(0);
   const changeArr = useCallback((next: Arrangement) => {
     relayoutBy.current = "arrangement";
+    arrRef.current = next;
     setRev((r) => r + 1);
     setArr(next);
     saveArrangement(layoutKey, next);
   }, [layoutKey]);
-  /** A node let go after a drag snaps into the cell under it (8.2); the others make room. */
+  /** Where the node being dragged was picked up. */
+  const grabbedAt = useRef<{ id: string; x: number; y: number } | null>(null);
+  /** A node let go on a sibling trades places with it (8.2); let go anywhere else, it stays
+   *  where it was put. Both are kept in the person's arrangement. */
   const dropRef = useRef<(n: cytoscape.NodeSingular) => void>(() => {});
   dropRef.current = (el) => {
     const node = el.data("__node") as MapNode | undefined;
     const a = arrRef.current;
+    const from = grabbedAt.current;
+    // a box carries what it holds, and Cytoscape reports each of those as let go too: only the
+    // node the person picked up is a drop
+    if (!from || from.id !== el.id()) return;
+    grabbedAt.current = null;
     if (!node || node.level === "project") { changeArr({ ...a }); return; }
     const key = gridKey(node.parent && !byId.get(node.parent) ? { ...node, parent: null } : node);
     const g = grids.current.get(key);
     const p = el.position();
     const cells = g ? dropInGrid(g, node.id, p.x, p.y) : null;
-    // nothing moved to another cell: back into its own
-    changeArr(cells ? { ...a, cells: { ...a.cells, [key]: cells } } : { ...a });
+    const to = cells?.[node.id];
+    const traded = !!(g && to && Object.entries(g.cells).some(([id, c]) => id !== node.id && c.r === to.r && c.c === to.c));
+    if (cells && traded) {
+      // onto a sibling: the two trade cells, and both sit in their cells again
+      const offsets = { ...a.offsets };
+      for (const [id, c] of Object.entries(g!.cells)) if (c.r === to!.r && c.c === to!.c) delete offsets[id];
+      delete offsets[node.id];
+      changeArr({ ...a, cells: { ...a.cells, [key]: cells }, offsets });
+      return;
+    }
+    const dx = p.x - from.x, dy = p.y - from.y;
+    if (Math.hypot(dx, dy) < 2) { changeArr({ ...a }); return; }
+    const was = a.offsets[node.id] ?? { x: 0, y: 0 };
+    changeArr({ ...a, offsets: { ...a.offsets, [node.id]: { x: was.x + dx, y: was.y + dy } } });
   };
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const setMode = (mode: LayoutMode) => changeArr({ ...arr, mode, cells: {} });
+  const setMode = (mode: LayoutMode) => changeArr({ ...arr, mode, cells: {}, offsets: {} });
   const untangle = () => {
     if (!data) return;
     setBusy(true);
@@ -271,7 +299,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       } else toast("info", r.before === 0 ? "No lines cross." : `No better arrangement found (${r.before} crossings).`);
     }, 30);
   };
-  const arrKey = useMemo(() => JSON.stringify([arr.mode, arr.cells]), [arr]);
+  const arrKey = useMemo(() => JSON.stringify([arr.mode, arr.cells, arr.offsets]), [arr]);
   /** The grids of the last layout, to snap a dropped node into a cell. */
   const grids = useRef<Map<string, Grid>>(new Map());
   /** Why the next layout runs: a drop or a new arrangement animates and keeps the view. */
@@ -303,6 +331,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       onSelectRef.current(id, e.target.data("__node"));
     });
     c.on("tap", (e) => { if (e.target === c) onSelectRef.current(null); });
+    c.on("grab", "node", (e) => { const p = e.target.position(); grabbedAt.current = { id: e.target.id(), x: p.x, y: p.y }; });
     c.on("dragfree", "node", (e) => dropRef.current(e.target));
     c.on("dbltap", "node", (e) => {
       const id = e.target.id();
@@ -419,7 +448,19 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       });
       const r = layoutGraph(data, showTests, { aspect: Math.max(0.6, c.width() / Math.max(c.height(), 1)), visible: shown ?? undefined, mode: arr.mode, cells: arr.cells });
       grids.current = r.grids;
-      const pos = r.pos;
+      // where a person moved a node, it stays: a box's move carries everything inside it
+      const pos = new Map(r.pos);
+      const moved = arr.offsets;
+      if (Object.keys(moved).length) {
+        for (const [id, p] of r.pos) {
+          let x = p.x, y = p.y;
+          for (let a: string | null | undefined = id; a; a = byId.get(a)?.parent) {
+            const o = moved[a];
+            if (o) { x += o.x; y += o.y; }
+          }
+          pos.set(id, { x, y });
+        }
+      }
       // what was unfolded since the last folded view (none after a change of depth)
       lastShown.current = shown ? { depth, expanded } : null;
       const opened = shown && before && before.depth === depth ? [...expanded].filter((id) => !before.expanded.has(id)) : [];
@@ -472,10 +513,12 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
           if (!el.nonempty()) continue;
           const hidden = el.hasClass("hidden");
           const collapsed = el.hasClass("collapsed");
+          // a node being shown (Show in graph) keeps pulsing through a change of selection
+          const focused = (el.hasClass("focus") ? " focus" : "") + (el.hasClass("focus-dim") ? " focus-dim" : "");
           el.data({ ...e.data, __node: byId.get(e.data.id as string) });
           // a colour that was cleared is taken off the drawn node too (data() only adds)
           if (e.data.color === undefined && el.data("color") !== undefined) el.removeData("color");
-          el.classes(e.classes + (hidden ? " hidden" : "") + (collapsed ? " collapsed" : ""));
+          el.classes(e.classes + (hidden ? " hidden" : "") + (collapsed ? " collapsed" : "") + focused);
         }
       });
     }
@@ -527,6 +570,56 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
       }, 60);
     }
   }, [selected]);
+
+  // Show in graph: unfold the boxes around the node, bring it into view and make it pulse
+  const onFocusedRef = useRef(onFocused);
+  onFocusedRef.current = onFocused;
+  useEffect(() => {
+    if (!focus || !data) return;
+    const target = byId.get(focus.id);
+    const around: string[] = [];
+    for (let p = target?.parent; p; p = byId.get(p)?.parent) around.push(p);
+    const folded = around.some((a) => !expanded.has(a));
+    if (folded) setExpanded((s) => { const n = new Set(s); around.forEach((a) => n.add(a)); return n; });
+    // tests and planted fixtures are drawn only with tests shown
+    const needTests = !!target && !shownOnMap(target, showTests);
+    if (needTests) setShowTests(true);
+    let stop = false, tries = 0;
+    const timers: number[] = [];
+    const later = (f: () => void, ms: number) => { timers.push(window.setTimeout(f, ms)); };
+    const go = () => {
+      if (stop) return;
+      const c = cy.current;
+      const n = c?.getElementById(focus.id);
+      if (!c || !n || n.empty() || !n.visible()) {
+        if (tries++ < 30) later(go, 100); else onFocusedRef.current?.(focus.id);
+        return;
+      }
+      // the node goes to the left third of the view, so its lightbox has room beside it
+      const z = Math.max(c.zoom(), 1);
+      const p = n.position();
+      auto.current = true;
+      let done = false;
+      const arrived = () => {
+          if (done) return;
+          done = true;
+          auto.current = false;
+          if (stop) return;
+          onFocusedRef.current?.(focus.id);
+          c.nodes(".focus").removeClass("focus focus-dim");
+          n.addClass("focus");
+          for (let i = 1; i <= 8; i++) later(() => n.toggleClass("focus-dim", i % 2 === 1), i * 380);
+          later(() => n.removeClass("focus focus-dim"), 8000);
+      };
+      // another animation of the view may cut this one short: the pulse starts regardless
+      c.animate({ zoom: z, pan: { x: c.width() * 0.3 - p.x * z, y: c.height() * 0.45 - p.y * z } } as never, { duration: 300, complete: arrived } as never);
+      later(arrived, 450);
+    };
+    // a box that unfolds lays the graph out again first
+    later(go, folded || needTests ? 750 : 80);
+    return () => { stop = true; timers.forEach((t) => window.clearTimeout(t)); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.n]);
 
   const matches = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -631,7 +724,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
               <Hint tip="Moves siblings between their cells while that lowers the number of lines that cross, ideally to none. Your arrangement is kept where it does not add crossings." as="div">
                 <button className="menu-item" role="menuitem" onClick={untangle} disabled={busy} data-testid="layout-untangle">{busy ? <span className="spin" /> : <span className="menu-check" />}Minimize line crossings</button>
               </Hint>
-              <button className="menu-item" role="menuitem" onClick={() => changeArr({ ...arr, cells: {} })} disabled={!Object.keys(arr.cells).length} data-testid="layout-reset">
+              <button className="menu-item" role="menuitem" onClick={() => changeArr({ ...arr, cells: {}, offsets: {} })} disabled={!Object.keys(arr.cells).length && !Object.keys(arr.offsets).length} data-testid="layout-reset">
                 <span className="menu-check" />Forget where I placed nodes
               </button>
               <div className="menu-sep" />
@@ -639,7 +732,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
                 <input type="checkbox" checked={arr.save} onChange={(e) => changeArr({ ...arr, save: e.target.checked })} />
                 Save positions I place nodes in
               </label>
-              <div className="menu-note">Drag a node to move it: it snaps into place among its siblings, and the others make room.</div>
+              <div className="menu-note">Drag a node to move it: it stays where you let go. Drop it on a sibling and the two trade places.</div>
             </div>
           )}
         </div>

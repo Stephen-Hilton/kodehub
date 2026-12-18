@@ -483,7 +483,7 @@ impl Store {
             let tree = self.tree(Some(&release_id)).await?;
             let locked = if is_new {
                 match &pv.component {
-                    Some(c) => Some(format!("components/{}", self.db.pkey(key_of(c))?)),
+                    Some(c) => Some(self.placement_of(c, kind)?),
                     None => None,
                 }
             } else {
@@ -541,7 +541,7 @@ impl Store {
             "signature": n.signature,
             "body": n.body,
             "attributes": n.attributes,
-            "component": pv.component.as_deref().map(|c| self.db.pkey(key_of(c))).transpose()?,
+            "component": pv.component.as_deref().map(|c| self.placement_entry(c, kind)).transpose()?,
             "member_of": pv.member_of.as_deref().map(|c| self.db.pkey(key_of(c))).transpose()?,
             "verifies": pv.verifies.iter().map(|r| self.db.pkey(key_of(r))).collect::<Result<Vec<_>>>()?,
             "tests_for": pv.tests_for.iter().map(|r| self.db.pkey(key_of(r))).collect::<Result<Vec<_>>>()?,
@@ -625,12 +625,12 @@ impl Store {
             let component = pv
                 .component
                 .as_deref()
-                .map(|c| self.db.pkey(key_of(c)))
+                .map(|c| self.placement_entry(c, kind))
                 .transpose()?;
             // a lock held by another agent session binds an import too
             if let Some(c) = &component {
                 if checked.insert(c.clone()) {
-                    self.refuse_locked_by_another(&tree, &format!("components/{c}"), &w)
+                    self.refuse_locked_by_another(&tree, &self.placement_of(c, kind)?, &w)
                         .await?;
                 }
             }
@@ -940,6 +940,33 @@ impl Store {
         g.edges.sort();
         g.edges.dedup();
         Ok((g, touched))
+    }
+
+    /// Where a new node goes: a component (its key, or `components/<key>`), or — for a test
+    /// only — a container or a context (`containers/<key>`, `contexts/<key>`), the level a
+    /// bug's test belongs at (review 17.1, D-178).
+    pub(crate) fn placement_of(&self, c: &str, kind: Kind) -> Result<String> {
+        match c.split_once('/') {
+            Some(("components", k)) => self.db.pid("components", k),
+            Some((coll @ ("containers" | "contexts"), k)) if kind == Kind::Test => {
+                self.db.pid(coll, k)
+            }
+            Some((coll @ ("containers" | "contexts"), _)) => Err(StoreError::Invalid(format!(
+                "only a test can sit directly in a {}; code goes into a component",
+                &coll[..coll.len() - 1]
+            ))),
+            _ => self.db.pid("components", key_of(c)),
+        }
+    }
+
+    /// The `component` a proposal entry records: a component's key, as always, or the full id
+    /// of the container or context a test sits in.
+    fn placement_entry(&self, c: &str, kind: Kind) -> Result<String> {
+        let id = self.placement_of(c, kind)?;
+        Ok(match id.strip_prefix("components/") {
+            Some(k) => k.to_string(),
+            None => id,
+        })
     }
 
     /// Tests that must pass for this proposal: tests reaching any touched node, tests that
@@ -1422,7 +1449,7 @@ impl Store {
                 }
                 if x["new"] == json!(true) {
                     let comp = match x["component"].as_str() {
-                        Some(c) if !c.is_empty() => Some(self.db.pid("components", key_of(c))?),
+                        Some(c) if !c.is_empty() => Some(self.placement_of(c, Kind::Test)?),
                         _ => {
                             // the component of the first related node
                             let related: Vec<String> = g.edges.iter()

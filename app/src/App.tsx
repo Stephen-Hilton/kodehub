@@ -1,7 +1,8 @@
 import type { Core } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./theme.css";
-import { Eye, Logo, X } from "./components/icons";
+import { BugIcon, Eye, Logo, X } from "./components/icons";
+import { BugReport } from "./components/BugReport";
 import { MissionBanner } from "./components/MissionBanner";
 import { AppHeader } from "./components/AppHeader";
 import { DesignForm, DesignMenu, DesignNodeBody, UseCaseBody, type FormState } from "./components/DesignMenu";
@@ -56,9 +57,9 @@ const TABS: { id: Screen; label: string }[] = [
 /** The project's own header (UI improvements 2.4, 5.1): which project, its screens, and its
  *  philosophy and figures. On All projects it holds only the project switcher, set to "All
  *  projects", and nothing that belongs to one project. */
-function TopNav({ screen, setScreen, projects, project, onProject, attention, status, onProjectBox }: {
+function TopNav({ screen, setScreen, projects, project, onProject, attention, status, onProjectBox, onBug }: {
   screen: Screen; setScreen: (s: Screen) => void; projects: Json[]; project: string | null; onProject: (id: string) => void; attention: number;
-  status: React.ReactNode; onProjectBox: () => void;
+  status: React.ReactNode; onProjectBox: () => void; onBug: () => void;
 }) {
   const all = screen === "projects" || !project;
   return (
@@ -79,6 +80,8 @@ function TopNav({ screen, setScreen, projects, project, onProject, attention, st
           ))}
         </div>
       )}
+      {!all && <Hint tip="Report a bug or paste an error message: the test author agent turns it into a test that stays in every later release, and a coding agent fixes it.">
+        <button className="btn sm ghost-btn bug-btn" onClick={onBug} data-testid="report-bug"><BugIcon size={14} /> Report a bug</button></Hint>}
       {!all ? status : <span className="spacer" />}
     </nav>
   );
@@ -116,6 +119,7 @@ function Shell({ me }: { me: Json }) {
   const [selected, setSelected] = useState<{ id: string; x: number; y: number; nodeLeft?: number } | null>(null);
   const [highlight, setHighlight] = useState<Set<string> | null>(null);
   const [selectedReq, setSelectedReq] = useState<string | null>(null);
+  const [bugOpen, setBugOpen] = useState(false);
   const [editor, setEditor] = useState<{ key: string | null; edge: boolean; anchor?: EditorAnchor } | null>(null);
   const [environment, setEnvironment] = useState("dev");
   const [showTests, setShowTests] = useState(false);
@@ -280,28 +284,29 @@ function Shell({ me }: { me: Json }) {
   // moves with its node, so it never ends up on top of it (9.6)
   useEffect(() => {
     if (!cy) return;
-    const follow = () => setSelected((s) => (s ? { id: s.id, ...anchorRef.current(s.id) } : s));
-    cy.on("layoutstop", follow);
-    return () => { cy.off("layoutstop", follow); };
+    // also when the view moves (a fit or pan after the layout): once per frame at most
+    let frame = 0;
+    const follow = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        setSelected((s) => {
+          if (!s) return s;
+          const a = anchorRef.current(s.id);
+          return a.x === s.x && a.y === s.y && a.nodeLeft === s.nodeLeft ? s : { id: s.id, ...a };
+        });
+      });
+    };
+    cy.on("layoutstop viewport", follow);
+    return () => { cy.off("layoutstop viewport", follow); if (frame) cancelAnimationFrame(frame); };
   }, [cy]);
+  // Show in graph: the map unfolds the boxes around the node, moves it into view and makes it
+  // pulse; its lightbox opens once it is on screen (9.6)
+  const [focus, setFocus] = useState<{ id: string; n: number } | null>(null);
   const goToNode = (id: string) => {
     setScreen("map");
-    // the graph may be shown for the first time by this very click: wait until the node is drawn
-    let tries = 0;
-    const go = () => {
-      const c = cyRef.current;
-      const n = c?.getElementById(id);
-      if (c && n && !n.empty()) {
-        // the node goes to the left third of the view, so its lightbox has room beside it and
-        // never covers it; the lightbox is placed once the view has moved (9.6)
-        const z = Math.max(c.zoom(), 1);
-        const p = n.position();
-        c.animate({ zoom: z, pan: { x: c.width() * 0.3 - p.x * z, y: c.height() * 0.45 - p.y * z } } as never,
-          { duration: 250, complete: () => setSelected({ id, ...anchorRef.current(id) }) } as never);
-      } else if (tries++ < 12) window.setTimeout(go, 75);
-      else setSelected({ id, ...anchorRef.current(id) });
-    };
-    window.setTimeout(go, 50);
+    setSelected(null);
+    setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 }));
   };
 
   return (
@@ -309,7 +314,7 @@ function Shell({ me }: { me: Json }) {
       <AppHeader me={me} connected={data.connected} onAllProjects={() => { setScreen("projects"); setBadge(null); setSelected(null); }} />
       <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} projects={projects}
         project={project} onProject={openProject} attention={attention}
-        onProjectBox={() => { setScreen("map"); setProjectBox(true); }}
+        onProjectBox={() => { setScreen("map"); setProjectBox(true); }} onBug={() => setBugOpen(true)}
         status={<MissionBanner mission={data.map?.mission} requirements={data.requirements}
           openProposals={data.proposals.filter((c) => !["accepted", "rejected"].includes(c.state)).length} testsTotal={testsTotal} loaded={data.loaded} />} />
       <div className="main single">
@@ -321,7 +326,8 @@ function Shell({ me }: { me: Json }) {
         {/* once shown, the map stays mounted (and keeps its layout) while other screens are shown */}
         {mapSeen && (
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
-            <SystemMap data={mapData} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode} layoutKey={project ? `design.${project}` : undefined}
+            <SystemMap data={mapData} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
+              focus={focus} onFocused={(id) => setSelected({ id, ...anchorRef.current(id) })} layoutKey={project ? `design.${project}` : undefined}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
               <NodeBadges cy={cy} docs={at ? undefined : docStatus} locks={at ? undefined : nodeLocks} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
@@ -429,6 +435,7 @@ function Shell({ me }: { me: Json }) {
         project={screen === "projects" ? null : project} admin={!!me?.principal?.is_admin} onConfigure={() => setScreen("configuration")}
         onReleases={() => setScreen("releases")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
       {terminalOpen && <TerminalDock onClose={() => setTerminalOpen(false)} resizer={null} />}
+      {bugOpen && <BugReport node={selected?.id && /^(contexts|containers|components|code)\//.test(selected.id) ? selected.id : null} onClose={() => setBugOpen(false)} />}
       {editor && editor.key && <ReqHighlight k={editor.key} set={setSelectedReq} />}
       {editor && <RequirementEditor reqKey={editor.key} tags={data.tags} focusEdgeCase={editor.edge} anchor={editor.anchor} onClose={() => setEditor(null)} />}
     </div>

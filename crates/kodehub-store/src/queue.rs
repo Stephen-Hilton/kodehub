@@ -26,6 +26,7 @@ pub const PRIORITY_LOW: i64 = 10;
 pub const AGENT_TYPES: &[&str] = &[
     "coding",
     "test_author",
+    "test_review",
     "review",
     "planning",
     "architect",

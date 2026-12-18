@@ -181,6 +181,16 @@ pub async fn create_release(
             .await?;
     }
     s.events.emit("release.changed", json!({"id": v["_id"]}));
+    // a new release starts with a check that its tests are all still valid (review 17.2)
+    if let Some(p) = s.store.db.project() {
+        let why = format!("release {} opened", v["label"].as_str().unwrap_or("?"));
+        if let Ok(Some(w)) = s.store.queue_test_review(&p, &why, &who.id()).await {
+            s.events.emit(
+                "work.queued",
+                json!({"key": w["_key"], "agent_type": w["agent_type"]}),
+            );
+        }
+    }
     Ok(Json(
         s.store
             .get_release(v["_id"].as_str().unwrap_or_default())

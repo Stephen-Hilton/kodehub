@@ -3,6 +3,7 @@
 
 pub mod agent_tasks;
 pub mod agents;
+pub mod bugs;
 pub mod c4;
 pub mod deploy;
 pub mod docs;
@@ -393,6 +394,8 @@ pub fn api() -> Router<AppState> {
         .route("/api/chat", get(agents::history).post(agents::chat))
         .route("/api/chat/{key}/apply", post(agents::apply_chat))
         // tests & runs
+        .route("/api/bugs", get(bugs::list).post(bugs::report))
+        .route("/api/tests/review", post(bugs::review))
         .route("/api/tests/run", post(runs::run_tests))
         .route("/api/tests/results", get(runs::test_results))
         .route("/api/run", post(runs::run_now))

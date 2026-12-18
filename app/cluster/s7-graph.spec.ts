@@ -86,6 +86,7 @@ test("a dragged node snaps into a cell; the arrangement survives a reload; the L
   await page.evaluate(([a, b]) => {
     const c = (window as unknown as { __kodehubCy: Cy }).__kodehubCy;
     const n = c.getElementById(a.id);
+    n.emit("grab");
     n.position({ x: b.x, y: b.y });
     n.emit("dragfree");
   }, [a, b]);

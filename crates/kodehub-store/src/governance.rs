@@ -127,6 +127,17 @@ impl Store {
                     "decided_at": d["decided_at"], "note": d["note"],
                 })
             }
+            // the test review agent judged a test obsolete (review 17.2, D-178)
+            "tests" => json!({
+                "_key": format!("{coll}:{key}"), "kind": "retire_test",
+                "state": approval_state(d["validity"]["approval"].as_str().unwrap_or("")),
+                "proposal": {"name": d["display_name"], "test": d["_id"], "origin": d["origin"],
+                             "bug": d["bug"]},
+                "node": d["_id"], "rationale": d["validity"]["reason"],
+                "requested_by": d["validity"]["by"], "created_at": d["validity"]["at"],
+                "decided_by": d["validity"]["decided_by"], "decided_at": d["validity"]["decided_at"],
+                "note": d["validity"]["note"],
+            }),
             _ => json!({
                 "_key": format!("{coll}:{key}"),
                 "kind": if coll == "contexts" { "new_context" } else { "new_container" },
@@ -149,7 +160,8 @@ impl Store {
                        OR (v.decided_at != null AND v.proposal != null)
                        RETURN {c: 'requirement_versions', k: v._key, at: v.created_at}),
                     (FOR n IN @@contexts FILTER n.approval != null RETURN {c: 'contexts', k: n._key, at: n.created_at}),
-                    (FOR n IN @@containers FILTER n.approval != null RETURN {c: 'containers', k: n._key, at: n.created_at}))
+                    (FOR n IN @@containers FILTER n.approval != null RETURN {c: 'containers', k: n._key, at: n.created_at}),
+                    (FOR t IN @@tests FILTER t.validity.approval != null RETURN {c: 'tests', k: t._key, at: t.validity.at}))
                    SORT x.at DESC LIMIT 200 RETURN x",
                 json!({}),
             )
@@ -259,6 +271,22 @@ impl Store {
                     self.insert_edge("contains", &parent, &id, json!({}))
                         .await?;
                 }
+            }
+            "tests" => {
+                // approving retires the test; rejecting keeps it, and the verdict stands kept
+                let id = format!("tests/{k}");
+                if approve {
+                    self.retire_test(&id, by).await?;
+                }
+                self.db
+                    .patch(
+                        coll,
+                        k,
+                        &json!({"validity": {"approval": if approve { "approved" } else { "rejected" },
+                                "decided_by": by, "decided_at": now, "note": note}}),
+                        None,
+                    )
+                    .await?;
             }
             _ => return Err(StoreError::NotFound(format!("approval {key}"))),
         }

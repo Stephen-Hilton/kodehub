@@ -82,8 +82,8 @@ async fn approvals_agents_schedules_and_chats() {
 
     // agent types are project data with permissions; defaults are wide but separate
     let agents = s.list_agents().await.unwrap();
-    // the eight of v0.1 and the documentation agent (DOC-5)
-    assert_eq!(agents.len(), 9);
+    // the eight of v0.1, the documentation agent (DOC-5) and the test review agent (D-178)
+    assert_eq!(agents.len(), 10);
     assert!(s
         .agent_may("documentation", "write_documents")
         .await

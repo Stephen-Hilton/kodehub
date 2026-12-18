@@ -45,11 +45,12 @@ pub const ACTIONS: [&str; 6] = [
 /// The types of ephemeral container the agent scales.
 pub const CONTAINER_KINDS: [&str; 3] = ["build", "test", "agent"];
 /// The roles of the Agents module (A6), as agent types.
-pub const AGENT_ROLES: [&str; 8] = [
+pub const AGENT_ROLES: [&str; 9] = [
     "planning",
     "architect",
     "coding",
     "test_author",
+    "test_review",
     "design",
     "documentation",
     "review",

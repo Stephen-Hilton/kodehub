@@ -29,6 +29,7 @@ pub const ROLES: &[&str] = &[
     "architect",
     "coding",
     "test_author",
+    "test_review",
     "design",
     "documentation",
     "review",

@@ -659,6 +659,23 @@ impl Engine {
             serde_json::to_string_pretty(&children).unwrap_or_default(),
             serde_json::to_string_pretty(&ctx["requirements"]).unwrap_or_default(),
         );
+        // a bug report needs the map to place its test on; a test review needs the tests
+        let mut input = input;
+        let kind = w["kind"].as_str().unwrap_or("");
+        if kind == kodehub_store::bugs::BUG_KIND {
+            let outline = self.store.c4_outline().await.unwrap_or_default();
+            input.push_str(&format!(
+                "\n\n## The C4 outline (where the test can go)\n{}",
+                serde_json::to_string_pretty(&outline).unwrap_or_default()
+            ));
+        } else if kind == kodehub_store::bugs::TEST_REVIEW {
+            let tests = self.store.tests_for_review(60).await.unwrap_or_default();
+            input.push_str(&format!(
+                "\n\n## Tests to review ({} shown, bug tests first)\n{}",
+                tests.len(),
+                serde_json::to_string_pretty(&tests).unwrap_or_default()
+            ));
+        }
         let model = doc["model"]
             .as_str()
             .map(str::to_string)

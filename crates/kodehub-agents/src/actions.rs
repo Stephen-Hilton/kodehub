@@ -140,6 +140,35 @@ pub async fn apply(ctx: &ApplyCtx<'_>, actions: &[Value]) -> Result<Value> {
             "write_tests" => {
                 let k = write_tests(ctx, a, &by).await?;
                 push(&mut report, "applied", json!({"tests_work_item": k}));
+                if ctx.work_item["kind"] == kodehub_store::bugs::BUG_KIND {
+                    let fix = bug_follow_up(ctx, a, &by).await?;
+                    push(&mut report, "applied", fix["applied"].clone());
+                    if let Some(k) = fix["enqueued"].as_str() {
+                        push(&mut report, "enqueued", json!(k));
+                    }
+                }
+            }
+            "test_verdict" => {
+                let wi = ctx.work_item["_key"].as_str();
+                for v in list(a, "verdicts") {
+                    let test = v["test"].as_str().unwrap_or("");
+                    let verdict = v["verdict"].as_str().unwrap_or("");
+                    let out = ctx
+                        .store
+                        .set_test_validity(
+                            test,
+                            verdict,
+                            v["reason"].as_str().unwrap_or(""),
+                            &by,
+                            wi,
+                        )
+                        .await?;
+                    push(
+                        &mut report,
+                        "applied",
+                        json!({"test": test, "verdict": verdict, "approval": out["approval"]}),
+                    );
+                }
             }
             "schedule" => {
                 for s in list(a, "schedules") {
@@ -207,6 +236,7 @@ pub fn permission_for(action: &str) -> Option<&'static str> {
         "propose_requirement_change" => "modify_requirements",
         "set_philosophy" => "set_philosophy",
         "write_tests" => "write_tests",
+        "test_verdict" => "review_tests",
         "schedule" => "schedule_tests",
         "external_blocker" => "report_blockers",
         "use_case_verdict" => "check_use_cases",
@@ -224,11 +254,56 @@ fn push(report: &mut Value, k: &str, v: Value) {
 /// Tests before code (spec §14.3): the tests go in as the proposal of the test author's own
 /// work item, accepted while the code does not exist yet; they fail until a coding agent
 /// implements the component.
-async fn write_tests(ctx: &ApplyCtx<'_>, a: &Value, by: &str) -> Result<String> {
-    let component = a["component"]
+/// After a bug's tests are in: mark them as bug tests with the report, and queue the coding
+/// work that makes them pass (review 17.1, D-178).
+async fn bug_follow_up(ctx: &ApplyCtx<'_>, a: &Value, by: &str) -> Result<Value> {
+    let wi = ctx.work_item["_key"].as_str().unwrap_or_default();
+    let bug = ctx.work_item["task"]["bug"].clone();
+    let tests = ctx.store.mark_bug_tests(wi, &bug).await?;
+    if tests.is_empty() {
+        return Ok(json!({"applied": {"bug_tests": []}}));
+    }
+    let keys: Vec<String> = tests
+        .iter()
+        .map(|t| kodehub_store::key_of(t).to_string())
+        .collect();
+    let place = placement(ctx, a);
+    let w = ctx
+        .store
+        .enqueue(&NewWorkItem {
+            project: ctx.project.to_string(),
+            agent_type: "coding".into(),
+            kind: "fix_bug".into(),
+            target: place,
+            priority: kodehub_store::queue::PRIORITY_HIGH,
+            task: json!({"bug": bug, "tests": tests,
+                         "instructions": "Fix the bug: make its tests pass without weakening them."}),
+            failing_tests: keys.clone(),
+            acceptance_tests: keys,
+            requested_by: Some(by.to_string()),
+            ..Default::default()
+        })
+        .await?;
+    Ok(json!({"applied": {"bug_tests": tests}, "enqueued": w["_key"]}))
+}
+
+/// Where a role's new tests go: the `component` it names (a component, or for a test a
+/// container or context id), else the work item's target when that is a C4 box.
+fn placement(ctx: &ApplyCtx<'_>, a: &Value) -> Option<String> {
+    a["component"]
         .as_str()
-        .or(ctx.work_item["target"].as_str())
-        .map(str::to_string);
+        .filter(|c| !c.trim().is_empty())
+        .or(ctx.work_item["target"].as_str().filter(|t| {
+            ctx.work_item["kind"] != kodehub_store::bugs::BUG_KIND
+                || ["contexts/", "containers/", "components/"]
+                    .iter()
+                    .any(|p| t.starts_with(p))
+        }))
+        .map(str::to_string)
+}
+
+async fn write_tests(ctx: &ApplyCtx<'_>, a: &Value, by: &str) -> Result<String> {
+    let component = placement(ctx, a);
     let reqs: Vec<String> = list(a, "tests")
         .iter()
         .flat_map(|t| t["verifies"].as_array().cloned().unwrap_or_default())
@@ -271,9 +346,14 @@ async fn write_tests(ctx: &ApplyCtx<'_>, a: &Value, by: &str) -> Result<String> 
                     signature: String::new(),
                     body: t["body"].as_str().unwrap_or("").into(),
                     attributes: Some(attributes),
-                    component: component
-                        .as_ref()
-                        .map(|c| kodehub_store::key_of(c).to_string()),
+                    // a component's key, or the id of the container or context a test sits in
+                    component: component.as_ref().map(|c| {
+                        if c.starts_with("components/") {
+                            kodehub_store::key_of(c).to_string()
+                        } else {
+                            c.clone()
+                        }
+                    }),
                     member_of: None,
                     verifies: t["verifies"]
                         .as_array()

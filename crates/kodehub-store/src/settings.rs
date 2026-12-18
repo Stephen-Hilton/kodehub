@@ -88,7 +88,7 @@ pub fn registry() -> Vec<SettingDef> {
         SettingDef {
             key: "agent_caps",
             default: || {
-                json!({"coding": 3, "test_author": 2, "review": 2, "planning": 2,
+                json!({"coding": 3, "test_author": 2, "test_review": 1, "review": 2, "planning": 2,
                        "architect": 1, "import": 1, "design": 1, "security": 1,
                        "documentation": 1})
             },

@@ -34,11 +34,12 @@ pub const MODULES: [(&str, &str); 5] = [
 ];
 
 /// The roles of the Agents module (A6). A customer picks roles, not custom agents.
-pub const AGENT_ROLES: [&str; 8] = [
+pub const AGENT_ROLES: [&str; 9] = [
     "planning",
     "architect",
     "coding",
     "test_author",
+    "test_review",
     "design",
     "documentation",
     "review",
@@ -46,7 +47,7 @@ pub const AGENT_ROLES: [&str; 8] = [
 ];
 
 /// The agent roles the Testing module brings: the test agents, security testing included.
-pub const TESTING_ROLES: [&str; 2] = ["test_author", "security"];
+pub const TESTING_ROLES: [&str; 3] = ["test_author", "test_review", "security"];
 
 /// The standard bundles (A6): name, modules.
 pub const BUNDLES: [(&str, &[&str]); 4] = [
@@ -477,7 +478,7 @@ mod tests {
         let testing = Selection::parse("core,testing").unwrap();
         assert_eq!(
             testing.hub_runs(),
-            json!({"testing": true, "build_release": false, "agent_roles": ["security", "test_author"]}),
+            json!({"testing": true, "build_release": false, "agent_roles": ["security", "test_author", "test_review"]}),
             "the test agents come with the test containers"
         );
         let build = Selection::parse("build_release").unwrap();

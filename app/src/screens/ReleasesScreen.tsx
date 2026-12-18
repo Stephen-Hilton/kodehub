@@ -3,13 +3,13 @@
 // promotion rule (N passing runs of the whole project in a row) it is a release candidate;
 // once its approver approves it, it is released (and frozen).
 import { useEffect, useMemo, useState } from "react";
-import { api, type Json, type Release, type Requirement } from "../lib/api";
+import { api, type BugTest, type Json, type Release, type Requirement } from "../lib/api";
 import { compareReleases } from "../lib/releases";
 import { useToast } from "../components/Toasts";
 import { Help } from "../components/Help";
 import { LbTitle, Modal, Pill, type Tone } from "../components/ui";
 import { When } from "../components/When";
-import { CONFIGURATION_LABEL } from "../lib/labels";
+import { CONFIGURATION_LABEL, WORK_LABEL } from "../lib/labels";
 
 type Stage = "open" | "candidate" | "released" | "frozen";
 type Detail = Release & { stage?: Stage; passing_runs?: number; passing_runs_needed?: number; addresses?: string[]; promotion?: { passing_runs: number; approver?: string }; approved_by?: string; approved_at?: string };
@@ -96,9 +96,63 @@ export function ReleasesScreen({ versions, environments, me, onChanged }: { vers
           {!shown.length && <tr><td colSpan={5} className="faint" data-testid="releases-empty">No release matches this filter.</td></tr>}
         </tbody>
       </table>
+      <BugTests />
       <p className="faint releases-note">The {CONFIGURATION_LABEL} graph shows the releases as one node with each release below it. With hundreds of releases that will not scale: the graph shape is to be revisited (UI review 15.3).</p>
       {open && <ReleaseLightbox id={open} me={me} onClose={() => setOpen(null)} onChanged={onChanged} />}
       {creating && <NewReleaseLightbox versions={versions} onClose={() => setCreating(false)} onCreated={(r) => { setCreating(false); onChanged(); setOpen(r._id); }} />}
+    </div>
+  );
+}
+
+/** Tests made from reported bugs (review 17): each stays in every release until a person
+ *  retires it; the test review agent says whether each is still valid. */
+function BugTests() {
+  const toast = useToast();
+  const [rows, setRows] = useState<BugTest[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.bugTests().then(setRows).catch(() => setRows([]));
+  useEffect(() => { load(); }, []);
+  const review = async () => {
+    setBusy(true);
+    try {
+      const r = await api.reviewTests();
+      toast(r.already_queued ? "info" : "success", r.already_queued ? "A test review is already waiting or running." : `The test review agent will check the tests (work item ${r.queued}).`);
+    } catch (e) { toast("error", e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+  const verdict = (t: BugTest) => {
+    if (t.retired_at) return <Pill tone="ghost" title="A person retired it: it left the open release and runs no more.">retired</Pill>;
+    const v = t.validity;
+    if (!v) return <span className="faint">not reviewed yet</span>;
+    if (v.verdict === "obsolete") return <Pill tone={v.approval === "rejected" ? "neutral" : "risk"} title={v.reason}>{v.approval === "rejected" ? "kept by a person" : "obsolete? needs you"}</Pill>;
+    return <Pill tone={v.verdict === "valid" ? "pass" : "neutral"} title={v.reason}>{v.verdict}</Pill>;
+  };
+  return (
+    <div className="card bug-tests" data-testid="bug-tests">
+      <div className="section-head">
+        <span className="section-title">Bug tests</span>
+        <Help testid="help-bug-tests"><span className="help-p">Every reported bug becomes a test that reproduces it, placed where the fault lives in the graph. The test stays in every later release: no release becomes a release candidate while it fails. Before each release the test review agent checks that every test still makes sense; a test it calls obsolete waits on the {WORK_LABEL} tab for a person to retire it or keep it.</span></Help>
+        <span className="spacer" />
+        <button type="button" className="btn sm" disabled={busy} onClick={review} data-testid="bug-tests-review">Review tests now</button>
+      </div>
+      {rows === null ? <div className="faint">Loading…</div> : !rows.length ? (
+        <div className="faint" data-testid="bug-tests-empty">No bug tests yet. Use <b>Report a bug</b> at the top to report one.</div>
+      ) : (
+        <table className="releases-table" data-testid="bug-tests-table">
+          <thead><tr><th>Bug</th><th>Test</th><th>Where</th><th>Now</th><th>Review</th><th>Reported</th></tr></thead>
+          <tbody>
+            {rows.map((t) => (
+              <tr key={t.id} data-testid={`bug-test-${t.key}`}>
+                <td title={t.bug?.report}>{t.bug?.title ?? "—"}</td>
+                <td className="mono">{t.name}</td>
+                <td>{t.placed_name ?? <span className="faint">—</span>}</td>
+                <td>{t.retired_at ? <span className="faint">—</span> : <Pill tone={t.status === "pass" ? "pass" : t.status === "fail" ? "fail" : "neutral"}>{t.status === "pass" ? "fixed" : t.status === "fail" ? "failing" : t.status}</Pill>}</td>
+                <td>{verdict(t)}</td>
+                <td>{t.bug?.reported_at ? <When at={t.bug.reported_at} /> : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

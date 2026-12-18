@@ -53,6 +53,7 @@ export function Logo({ size = 26 }: { size?: number }) {
     </svg>
   );
 }
+export const BugIcon = (p: P) => <Svg {...p}><rect x="7.5" y="7.5" width="9" height="12" rx="4.5" /><path d="M9.5 7.5a2.5 2.5 0 015 0M12 11v8.5M3.5 10.5l4 1.5M20.5 10.5l-4 1.5M3.5 16h4M20.5 16h-4M4.5 21l3.5-2.5M19.5 21L16 18.5" /></Svg>;
 export const DocIcon = (p: P) => <Svg {...p}><path d="M7 3.5h7l4 4V20.5H7z" /><path d="M14 3.5v4h4M10 12h5M10 16h5" /></Svg>;
 
 /** One icon per node type (UI improvements 1.5), drawn on the 24px grid as SVG markup so the
@@ -75,6 +76,7 @@ export const NODE_ICON_SVG: Record<string, string> = {
   credentials: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M13.8 9.2l2 2"/>',
   access: '<path d="M12 3l8 3v6c0 4.5-3.5 8-8 9-4.5-1-8-4.5-8-9V6z"/>',
   document: '<path d="M7 3.5h7l4 4V20.5H7z"/><path d="M14 3.5v4h4M10 12h5M10 16h5"/>',
+  bug: '<rect x="7.5" y="7.5" width="9" height="12" rx="4.5"/><path d="M9.5 7.5a2.5 2.5 0 015 0M12 11v8.5M3.5 10.5l4 1.5M20.5 10.5l-4 1.5M3.5 16h4M20.5 16h-4"/>',
 };
 
 /** The icon of a node type as a React element (UI improvements 1.5). */

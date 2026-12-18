@@ -5,6 +5,13 @@ export type Json = any;
 
 export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "ghost";
 
+/** A test made from a reported bug (review 17.1), and what the test review agent said of it. */
+export interface BugTest {
+  id: string; key: string; name: string; status: string; in_release: boolean; placed_in?: string; placed_name?: string; retired_at?: string;
+  bug?: { title: string; report: string; node?: string | null; reported_by?: string; reported_at?: string; work_item?: string };
+  validity?: { verdict: "valid" | "obsolete" | "unsure"; reason?: string; at?: string; approval?: "pending" | "approved" | "rejected" };
+}
+
 export interface MapNode {
   id: string;
   key: string;
@@ -317,6 +324,10 @@ export const api = {
   replanSchedules: () => call<Json[]>("POST", "/api/schedules/replan"),
   setScheduleEnabled: (key: string, enabled: boolean) => call<Json>("POST", `/api/schedules/${key}/enabled`, { enabled }),
   testNow: (target: string) => call<Json>("POST", "/api/test-now", { target }),
+  // bug reports become tests; the test review agent keeps tests valid (review 17, D-178)
+  reportBug: (b: { title: string; report: string; node?: string | null }) => call<Json>("POST", "/api/bugs", b),
+  bugTests: () => call<BugTest[]>("GET", "/api/bugs"),
+  reviewTests: () => call<{ queued: string | null; already_queued: boolean }>("POST", "/api/tests/review"),
   approvals: (state = "pending") => call<Json[]>("GET", `/api/approvals?state=${state}`),
   decide: (key: string, approve: boolean, note = "") => call<Json>("POST", `/api/approvals/${key}/decide`, { approve, note }),
   notifications: () => call<Json[]>("GET", "/api/notifications?unread=true"),
