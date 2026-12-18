@@ -4,6 +4,31 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-182 Expire and delete Design graph nodes
+- **Context:** A component made by mistake ("asfe") could not be removed. The owner asked for
+  two ways: expire (an end time, undone later from a past release) and delete (a hard, warned,
+  irreversible removal for a node with no value to the record, never for a node that holds others).
+- **Decision:**
+  - Contexts, containers, components and code can be expired or deleted (tests keep their own
+    retirement, D-178).
+  - **Expire** (anyone who can edit the design): now, or at a later time. Expiring takes the node
+    and everything beneath it out of the open release; earlier releases keep them. The node
+    records `expired_at`, `expired_by` and `expired_release`; what went with it records
+    `expired_with`. A later time is kept as `expires_at`, and it takes effect the first time the
+    live graph is read after it (no timer process needed).
+  - **Undo:** going back in time to a release that has the node, its lightbox offers *Undo
+    expiry*: the subtree goes back into the open release as it was there (under its old parent
+    when that is still in the design, otherwise unplaced), optionally with a new expiry time.
+  - **Delete** (owners and admins, after typing the node's name): refused while it holds any
+    node, and while any release other than an open one holds it (then: expire it). It is taken
+    out of every open release; the node, its versions and every edge touching them are removed.
+- **Consequence:** An ontology change reaches the database only from images built with it: every
+  core image must be rebuilt together, or an older one resets the collection schemas on start.
+  A node that was only planned (never in a release) and is expired cannot be brought back from
+  history: delete is the right tool for those.
+
+---
+
 ## D-181 Minimize line crossings also keeps lines from running under nodes; a followed dependency lights up both ends
 - **Context:** The owner saw lines between code drawn underneath other code after Best fit and
   Minimize line crossings, and asked that nodes be treated like lines to keep clear of. Following

@@ -925,6 +925,12 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `decided_by` | ref | `sys` |  | added |
 | `note` | text | `opt` |  | added |
 | `updated_at` | time | `sys` |  | added |
+| `expires_at` | time | `opt` |  | added. A person set it to expire then (D-182); it takes effect the first time the graph is read after. |
+| `expires_by` | ref | `sys` |  | added |
+| `expired_at` | time | `sys` |  | added. When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182). |
+| `expired_by` | ref | `sys` |  | added |
+| `expired_release` | ref | `sys` |  | added. The open release it left. |
+| `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
 
 #### `container` (collection `containers`)
 
@@ -954,6 +960,12 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `decided_by` | ref | `sys` |  | added |
 | `note` | text | `opt` |  | added |
 | `updated_at` | time | `sys` |  | added |
+| `expires_at` | time | `opt` |  | added. A person set it to expire then (D-182); it takes effect the first time the graph is read after. |
+| `expires_by` | ref | `sys` |  | added |
+| `expired_at` | time | `sys` |  | added. When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182). |
+| `expired_by` | ref | `sys` |  | added |
+| `expired_release` | ref | `sys` |  | added. The open release it left. |
+| `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
 
 #### `component` (collection `components`)
 
@@ -983,6 +995,12 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `decided_by` | ref | `sys` |  | added |
 | `note` | text | `opt` |  | added |
 | `updated_at` | time | `sys` |  | added |
+| `expires_at` | time | `opt` |  | added. A person set it to expire then (D-182); it takes effect the first time the graph is read after. |
+| `expires_by` | ref | `sys` |  | added |
+| `expired_at` | time | `sys` |  | added. When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182). |
+| `expired_by` | ref | `sys` |  | added |
+| `expired_release` | ref | `sys` |  | added. The open release it left. |
+| `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
 
 #### `code` (collection `code`)
 
@@ -1001,6 +1019,12 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `tags` | list | `opt` |  | added |
 | `description` | text | `opt` |  | added |
 | `work_item` | ref | `sys` |  | added. The work item that added the node. |
+| `expires_at` | time | `opt` |  | added. A person set it to expire then (D-182); it takes effect the first time the graph is read after. |
+| `expires_by` | ref | `sys` |  | added |
+| `expired_at` | time | `sys` |  | added. When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182). |
+| `expired_by` | ref | `sys` |  | added |
+| `expired_release` | ref | `sys` |  | added. The open release it left. |
+| `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
 
 #### `test` (collection `tests`)
 

@@ -34,6 +34,10 @@ export interface MapNode {
   version?: string | null;
   version_at?: string | null;
   changed_since?: boolean;
+  /** Set to expire then (D-182). */
+  expires_at?: string | null;
+  /** Expired: gone from the open release; a past release still shows it. */
+  expired_at?: string | null;
   /** v0.1 in-node badges (spec §8.3). */
   lifecycle?: "planned" | "in_build" | "ready_for_test" | "live";
   requirements?: { own: Record<string, number>; total: Record<string, number> };
@@ -326,6 +330,11 @@ export const api = {
   testNow: (target: string) => call<Json>("POST", "/api/test-now", { target }),
   // bug reports become tests; the test review agent keeps tests valid (review 17, D-178)
   reportBug: (b: { title: string; report: string; node?: string | null }) => call<Json>("POST", "/api/bugs", b),
+  // expire and delete (D-182)
+  expireNode: (id: string, at?: string | null) => call<Json>("POST", "/api/design/nodes/expire", { id, at: at ?? null }),
+  restoreNode: (id: string, release?: string | null, until?: string | null) => call<Json>("POST", "/api/design/nodes/restore", { id, release: release ?? null, until: until ?? null }),
+  deleteCheck: (id: string) => call<{ name: string; blocker: string | null }>("GET", `/api/design/nodes/delete-check?id=${encodeURIComponent(id)}`),
+  deleteNode: (id: string, confirm: string) => call<Json>("POST", "/api/design/nodes/delete", { id, confirm }),
   bugTests: () => call<BugTest[]>("GET", "/api/bugs"),
   reviewTests: () => call<{ queued: string | null; already_queued: boolean }>("POST", "/api/tests/review"),
   approvals: (state = "pending") => call<Json[]>("GET", `/api/approvals?state=${state}`),

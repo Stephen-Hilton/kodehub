@@ -21,6 +21,7 @@ pub mod hubs;
 pub mod identity;
 pub mod import;
 pub mod intents;
+pub mod lifecycle;
 pub mod metering;
 pub mod migrate;
 pub mod negotiation;

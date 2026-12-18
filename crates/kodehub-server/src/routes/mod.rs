@@ -268,6 +268,13 @@ pub fn api() -> Router<AppState> {
             get(graph::get_node_path).patch(graph::patch_node),
         )
         .route("/api/design/nodes", post(graph::create_design_node))
+        .route("/api/design/nodes/expire", post(graph::expire_design_node))
+        .route(
+            "/api/design/nodes/restore",
+            post(graph::restore_design_node),
+        )
+        .route("/api/design/nodes/delete-check", get(graph::delete_check))
+        .route("/api/design/nodes/delete", post(graph::delete_design_node))
         .route("/api/query", post(graph::query_nodes))
         .route("/api/traverse", post(graph::traverse))
         .route(

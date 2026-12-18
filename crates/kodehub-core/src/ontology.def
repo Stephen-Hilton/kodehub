@@ -281,6 +281,12 @@ node contexts context project | A C4 context. Presentation and lifecycle only; c
   decided_by ref sys +
   note text opt +
   updated_at time sys +
+  expires_at time opt + | A person set it to expire then (D-182); it takes effect the first time the graph is read after.
+  expires_by ref sys +
+  expired_at time sys + | When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182).
+  expired_by ref sys +
+  expired_release ref sys + | The open release it left.
+  expired_with ref sys + | Set on what went along when a node above it expired.
 
 node containers container project | A C4 container.
   title text req spec:name
@@ -304,6 +310,12 @@ node containers container project | A C4 container.
   decided_by ref sys +
   note text opt +
   updated_at time sys +
+  expires_at time opt + | A person set it to expire then (D-182); it takes effect the first time the graph is read after.
+  expires_by ref sys +
+  expired_at time sys + | When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182).
+  expired_by ref sys +
+  expired_release ref sys + | The open release it left.
+  expired_with ref sys + | Set on what went along when a node above it expired.
 
 node components component project | A C4 component.
   title text req spec:name
@@ -327,6 +339,12 @@ node components component project | A C4 component.
   decided_by ref sys +
   note text opt +
   updated_at time sys +
+  expires_at time opt + | A person set it to expire then (D-182); it takes effect the first time the graph is read after.
+  expires_by ref sys +
+  expired_at time sys + | When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182).
+  expired_by ref sys +
+  expired_release ref sys + | The open release it left.
+  expired_with ref sys + | Set on what went along when a node above it expired.
 
 node code code project | A function, class, trait or enum, or a whole file kept as one node (kind module: a language Kodehub does not decompose).
   display_name text req spec:name
@@ -339,6 +357,12 @@ node code code project | A function, class, trait or enum, or a whole file kept 
   tags list opt +
   description text opt +
   work_item ref sys + | The work item that added the node.
+  expires_at time opt + | A person set it to expire then (D-182); it takes effect the first time the graph is read after.
+  expires_by ref sys +
+  expired_at time sys + | When it expired: it left the open release with everything beneath it; earlier releases keep it (D-182).
+  expired_by ref sys +
+  expired_release ref sys + | The open release it left.
+  expired_with ref sys + | Set on what went along when a node above it expired.
 
 node tests test project | An unversioned test.
   display_name text req spec:name

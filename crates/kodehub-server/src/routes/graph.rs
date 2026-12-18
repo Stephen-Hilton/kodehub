@@ -559,6 +559,12 @@ fn map_level(coll: &str) -> &'static str {
 /// code edges, and (live view) ghost nodes from open proposals and C4 nodes awaiting placement.
 pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiResult<Value> {
     let store = &s.store;
+    // expiries set for a time now past take effect before anything is shown (D-182)
+    if q.at.is_none() {
+        if let Err(e) = store.apply_due_expiries().await {
+            tracing::warn!("due expiries: {e}");
+        }
+    }
     let current = store.current_release().await?;
     let pv = match &q.at {
         Some(a) => store.release_id(a)?,
@@ -611,7 +617,7 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         let level = map_level(coll);
         let in_tree = tree.version(&id).is_some();
         // C4 nodes awaiting a human (planned, unplaced) show in the live view only
-        let planned = !in_tree && level != "symbol" && live;
+        let planned = !in_tree && level != "symbol" && live && n["expired_at"].is_null();
         if !in_tree && !planned {
             continue;
         }
@@ -635,6 +641,7 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
             "parent": parent, "kind": n["kind"], "language": n["language"], "tags": n["tags"],
             "description": n["description"], "version": version,
             "candidates": n["candidates"], "lifecycle_raw": n["lifecycle"],
+            "expires_at": n["expires_at"], "expired_at": n["expired_at"],
         });
         if planned {
             r["planned"] = json!(true);
@@ -953,4 +960,118 @@ pub async fn common_contexts() -> ApiResult<Value> {
         .iter()
         .map(|(n, d)| json!({"name": n, "description": d}))
         .collect::<Vec<_>>())))
+}
+
+// ---------------------------------------------------------------- expire and delete (D-182)
+
+#[derive(Deserialize)]
+pub struct ExpireBody {
+    pub id: String,
+    /// When to expire it (RFC 3339); now when missing or already past.
+    pub at: Option<String>,
+}
+
+fn may_edit_design(who: &Principal, p: &crate::auth::ProjectCtx) -> Result<(), ApiError> {
+    if !who.is_human() || p.permission < kodehub_store::Permission::Write {
+        return Err(ApiError::forbidden(
+            "only a person who can edit the design expires a node",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn expire_design_node(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Extension(p): Extension<crate::auth::ProjectCtx>,
+    Json(b): Json<ExpireBody>,
+) -> ApiResult<Value> {
+    may_edit_design(&who, &p)?;
+    let out = s
+        .store
+        .expire_node(&b.id, b.at.as_deref(), &who.id())
+        .await?;
+    s.events.emit(
+        "node.changed",
+        json!({"id": out["id"], "change": "expired"}),
+    );
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct RestoreBody {
+    pub id: String,
+    /// A release in which it lived (the one the person went back to).
+    pub release: Option<String>,
+    /// A new expiry time, if any.
+    pub until: Option<String>,
+}
+
+pub async fn restore_design_node(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Extension(p): Extension<crate::auth::ProjectCtx>,
+    Json(b): Json<RestoreBody>,
+) -> ApiResult<Value> {
+    may_edit_design(&who, &p)?;
+    let out = s
+        .store
+        .unexpire_node(&b.id, b.release.as_deref(), b.until.as_deref(), &who.id())
+        .await?;
+    s.events.emit(
+        "node.changed",
+        json!({"id": out["id"], "change": "restored"}),
+    );
+    Ok(Json(out))
+}
+
+/// Whether the caller may delete the node, and if not why.
+pub async fn delete_check(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Extension(p): Extension<crate::auth::ProjectCtx>,
+    Query(q): Query<IdQuery>,
+) -> ApiResult<Value> {
+    let doc = s.store.get_node(&q.id).await?;
+    let blocker = if !who.is_human() || p.permission < kodehub_store::Permission::Admin {
+        Some("only the project's owners and admins delete nodes".to_string())
+    } else {
+        s.store.delete_blocker(&q.id).await?
+    };
+    Ok(Json(
+        json!({"name": kodehub_store::lifecycle::display_name(&doc), "blocker": blocker}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteBody {
+    pub id: String,
+    /// The node's name, typed by the person to confirm.
+    pub confirm: String,
+}
+
+pub async fn delete_design_node(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Extension(p): Extension<crate::auth::ProjectCtx>,
+    Json(b): Json<DeleteBody>,
+) -> ApiResult<Value> {
+    if !who.is_human() || p.permission < kodehub_store::Permission::Admin {
+        return Err(ApiError::forbidden(
+            "only the project's owners and admins delete nodes",
+        ));
+    }
+    let doc = s.store.get_node(&b.id).await?;
+    let name = kodehub_store::lifecycle::display_name(&doc);
+    if b.confirm.trim() != name {
+        return Err(ApiError::bad_request(format!(
+            "type `{name}` to confirm the delete"
+        )));
+    }
+    let out = s.store.delete_node(&b.id, &who.id()).await?;
+    s.events.emit(
+        "node.changed",
+        json!({"id": out["deleted"], "change": "deleted"}),
+    );
+    Ok(Json(out))
 }

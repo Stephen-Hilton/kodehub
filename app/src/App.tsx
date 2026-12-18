@@ -2,6 +2,7 @@ import type { Core } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./theme.css";
 import { BugIcon, Eye, Logo, X } from "./components/icons";
+import { ExpiredBody, LifecycleSection } from "./components/NodeLifecycle";
 import { BugReport } from "./components/BugReport";
 import { MissionBanner } from "./components/MissionBanner";
 import { AppHeader } from "./components/AppHeader";
@@ -387,12 +388,19 @@ function Shell({ me }: { me: Json }) {
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={400} onClose={() => setSelected(null)} testid="design-node-overlay">
                 <DesignNodeBody node={designNode} onChanged={refreshDesign}
                   onAction={(action) => { const { x, y, nodeLeft } = selected; setSelected(null); setForm({ action, node: designNode, x, y, nodeLeft }); }} />
+                <div className="pop-body"><LifecycleSection node={designNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></div>
+              </Popover>
+            )}
+            {at && selectedNode?.expired_at && selected && screen === "map" && (
+              <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={400} onClose={() => setSelected(null)} testid="expired-node-overlay">
+                <ExpiredBody node={selectedNode} release={at} onChanged={() => { setSelected(null); refreshDesign(); }} />
               </Popover>
             )}
             {symbolKey && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={460} onClose={() => setSelected(null)} testid="node-overlay">
                 <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
                   onNavigate={(id) => goToNode(id, selected.id)} onOpenTest={(key, name) => setTestBox({ key, name })} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
+                {selectedNode && <div className="pop-body"><LifecycleSection node={selectedNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></div>}
               </Popover>
             )}
             {testBox && screen === "map" && (
