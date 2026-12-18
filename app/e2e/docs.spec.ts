@@ -230,7 +230,7 @@ test("every documentable node has a documentation button that opens its document
   await page.goto("/");
   await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
   // documents add no tab and no side panel (C6.9): the tabs are the four there were
-  await expect(page.getByTestId("topnav").locator(".tab")).toHaveText(["Design", "Requirements", "Work queue", "Configuration"]);
+  await expect(page.getByTestId("topnav").locator(".tab")).toHaveText(["Design", "Requirements", "Work queue", "Releases", "Configuration"]);
 
   // -- the Design graph: quiet when current, marked when stale, greyed when none --
   const current = page.getByTestId("badge-doc-components/credential-verification");

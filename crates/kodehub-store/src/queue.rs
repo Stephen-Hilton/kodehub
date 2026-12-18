@@ -521,6 +521,20 @@ impl Store {
             }
         }
         self.close_intents(&project, key, "done").await?;
+        // a passing run counts for the scheduled nodes inside what it tested (D-175)
+        let passed = result["failed"].as_u64() == Some(0)
+            && result["errors"].as_u64().unwrap_or(0) == 0
+            && result["passed"].as_u64().unwrap_or(0) > 0;
+        if w["agent_type"] == "test_run" && passed {
+            let scope = w["task"]["scope"]
+                .as_str()
+                .or(w["target"].as_str())
+                .unwrap_or("project")
+                .to_string();
+            if let Err(e) = self.credit_schedules(&project, &scope, key).await {
+                tracing::warn!("work item {key}: schedules not credited: {e}");
+            }
+        }
         Ok(done)
     }
 

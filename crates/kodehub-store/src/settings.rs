@@ -55,6 +55,24 @@ pub fn registry() -> Vec<SettingDef> {
                 "How often each C4 level is retested, in hours. A level between code and the project can be \"off\" (no timer for it). The daily project run is always kept.",
         },
         SettingDef {
+            key: "test_node_schedules",
+            default: || json!({}),
+            per_actor: false,
+            description: "A test timer for one node, over its level's cadence: {node id: hours, or \"off\"}. The node ids are project, contexts/…, containers/…, components/…, code/…. The daily project run is always kept.",
+        },
+        SettingDef {
+            key: "test_on_update",
+            default: || json!({}),
+            per_actor: false,
+            description: "Test a node every time something in it is updated: {node id: true or false}. Code is tested when it lands unless set to false here.",
+        },
+        SettingDef {
+            key: "test_parent_runs_count",
+            default: || json!(true),
+            per_actor: false,
+            description: "A passing test run of a node also counts for every node inside it: their next scheduled run is counted from it, so a child is not tested again just after its parent.",
+        },
+        SettingDef {
             key: "test_budget_pct",
             default: || json!(30),
             per_actor: false,
@@ -655,6 +673,20 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
                 Ok(())
             }
             None => bad("must map agent types (or `default`) to a compute level"),
+        },
+        "test_node_schedules" => match v.as_object() {
+            Some(m)
+                if m.values().all(|x| {
+                    x == "off" || x.as_f64().is_some_and(|h| h * 3600.0 >= 60.0)
+                }) =>
+            {
+                Ok(())
+            }
+            _ => bad("must map node ids to hours (at least a minute) or \"off\""),
+        },
+        "test_on_update" => match v.as_object() {
+            Some(m) if m.values().all(Value::is_boolean) => Ok(()),
+            _ => bad("must map node ids to true or false"),
         },
         "agent_caps" => match v.as_object() {
             Some(m) if m.values().all(|x| x.as_u64().is_some()) => Ok(()),

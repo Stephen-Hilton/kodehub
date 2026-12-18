@@ -44,6 +44,8 @@ fn refuse_sys_fields(body: &Value) -> Result<(), ApiError> {
 
 /// The properties of a release a caller may write (build spec B4.6, H-17).
 const RELEASE_FIELDS: &[&str] = &[
+    "addresses",
+    "promotion",
     "name",
     "major",
     "minor",
@@ -140,6 +142,13 @@ pub async fn create_release(
     refuse_sys_fields(&raw)?;
     refuse_unknown_fields(&raw, &["based_on", "make_current"])?;
     label_from_version(&mut raw)?;
+    // what it addresses and when it is promoted are written once the release exists (15.2)
+    let mut plan = json!({});
+    for k in ["addresses", "promotion"] {
+        if let Some(v) = raw.as_object_mut().and_then(|o| o.remove(k)) {
+            plan[k] = v;
+        }
+    }
     let mut b: NewReleaseBody =
         serde_json::from_value(raw).map_err(|e| ApiError::bad_request(e.to_string()))?;
     // the project's first release exists before the next one is opened
@@ -161,6 +170,11 @@ pub async fn create_release(
         ));
     }
     let v = s.store.create_release_with(&b.release, &who.id()).await?;
+    if plan.as_object().is_some_and(|o| !o.is_empty()) {
+        s.store
+            .update_release(v["_id"].as_str().unwrap_or_default(), &plan, &who.id())
+            .await?;
+    }
     if hotfix && b.make_current.unwrap_or(true) {
         s.store
             .set_current_release(v["_id"].as_str().unwrap_or_default())
@@ -196,6 +210,20 @@ pub async fn patch_release(
     s.store.update_release(&id, &patch, &who.id()).await?;
     s.events
         .emit("release.changed", json!({"id": id, "change": "relabelled"}));
+    Ok(Json(s.store.get_release(&id).await?))
+}
+
+/// Approve a release candidate as released (UI review 15.2, D-176): its promotion rule is met,
+/// and the person is its approver (or a project admin when it names none). It is frozen.
+pub async fn approve_release(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(k): Path<String>,
+) -> ApiResult<Value> {
+    let id = s.store.resolve_release(&k).await?;
+    s.store.approve_release(&id, &who.id()).await?;
+    s.events
+        .emit("release.changed", json!({"id": id, "change": "approved"}));
     Ok(Json(s.store.get_release(&id).await?))
 }
 

@@ -140,7 +140,7 @@ test("the Configuration graph shows agents, schedules, backups and releases", as
   await page.goto("/");
   await page.getByTestId("tab-configuration").click();
   await expect(page.getByTestId("config-graph")).toBeVisible();
-  for (const id of ["cfg-project", "cfg-schedules", "cfg-backup", "cfg-releases", "cfg-git", "cfg-storage"]) await expect(page.getByTestId(id)).toHaveCount(1);
+  for (const id of ["cfg-project", "cfg-agents", "cfg-backup", "cfg-releases", "cfg-git", "cfg-storage"]) await expect(page.getByTestId(id)).toHaveCount(1);
   // the agent types of the project are nodes of the graph
   const names = () => page.locator(".config-index button").allInnerTexts();
   for (const want of ["Releases", "Backups", "Test schedule", "coding", "review", "documentation", "0.1.0"]) await expect.poll(names).toContain(want);

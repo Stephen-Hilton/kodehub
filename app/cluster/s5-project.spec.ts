@@ -49,10 +49,10 @@ test("the project node opens the project's lightbox: philosophy, document, relea
   await expect(box.locator(".lb-section h3")).toHaveText(["Philosophy", "About the project", "Releases", "Settings"]);
   await shot(page, "s5-project-lightbox.png");
   // a setting opens on its node of the Configuration graph
-  await box.getByTestId("project-goto-schedules").click();
+  await box.getByTestId("project-goto-git").click();
   await expect(page.getByTestId("project-lightbox")).toHaveCount(0);
   await expect(page.getByTestId("configuration-screen")).toBeVisible();
-  await expect(page.getByTestId("cfg-overlay-schedules")).toBeVisible();
+  await expect(page.getByTestId("cfg-overlay-git")).toBeVisible();
 });
 
 test("the project icon opens the same lightbox; its highlight is the icon alone", async ({ page }) => {

@@ -9,6 +9,7 @@ import { Help } from "./Help";
 import { HealthPill, Hint, LbTitle } from "./ui";
 import { DESIGN_LABEL } from "../lib/labels";
 import { Popover } from "./NodeOverlays";
+import { TestScheduleSection } from "./TestSchedule";
 import { useToast } from "./Toasts";
 
 export type DesignAction = "add_child" | "add_context" | "add_test" | "add_code" | "add_requirement" | "add_use_case" | "connect" | "open_use_case";
@@ -391,6 +392,7 @@ export function DesignNodeBody({ node, onChanged, onAction }: { node: MapNode; o
           </Hint>
         </div>
         <div className="faint" style={{ fontSize: 12 }}>Right-click the node for the same menu, and to connect it to another node. Double-click opens or folds what is inside.</div>
+        <TestScheduleSection node={node.id} />
       </div>
       <div className="pop-foot"><span className="spacer" />
         <button className="btn sm primary" disabled={busy || text === (node.description ?? "")} data-testid="design-node-save">Save</button></div>

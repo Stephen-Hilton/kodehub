@@ -57,7 +57,9 @@ export function Popover({ x, y, onClose, children, width = 380, testid, nodeLeft
     // screen (still animating into view, or panned away) must not drag its card off with it.
     const maxLeft = window.innerWidth - r.width - 8;
     const left = Math.max(8, Math.min(!fits && flipped >= 8 ? flipped : x, maxLeft));
-    const top = y + r.height > window.innerHeight - 8 ? Math.max(8, y - r.height - 24) : y;
+    const above = y + r.height > window.innerHeight - 8 ? y - r.height - 24 : y;
+    // and inside it vertically too, whatever the node's own place
+    const top = Math.max(8, Math.min(above, window.innerHeight - r.height - 8));
     setPos({ left, top });
   }, [x, y, nodeLeft, size]);
   useEffect(() => { moved.current = false; }, [x, y, nodeLeft]);

@@ -1075,6 +1075,10 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `tree_rev` | integer | `sys` |  | added. The compare-and-set revision of the tree. |
 | `based_on` | ref releases | `sys` |  | added. The release it started from (also the based_on edge). |
 | `hotfix_of` | ref releases | `sys` |  | added |
+| `addresses` | list | `opt` |  | added. The requirements and bugs this release is to address (UI review 15.2). |
+| `promotion` | document | `opt` |  | added. When it becomes a release candidate and who approves it: {passing_runs, approver}. |
+| `approved_by` | text | `sys` |  | added. Who approved it as released. |
+| `approved_at` | time | `sys` |  | added |
 | `updated_at` | time | `sys` |  | added |
 | `updated_by` | ref | `sys` |  | added |
 

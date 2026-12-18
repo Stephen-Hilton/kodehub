@@ -7,6 +7,7 @@ import { DocAccordion, DocBody, type OpenPage } from "./DocView";
 import { api, type DocView, type Json, type Release } from "../lib/api";
 import { CONFIGURATION_LABEL, DESIGN_LABEL } from "../lib/labels";
 import { LbTitle, Modal, Pill } from "./ui";
+import { TestScheduleSection } from "./TestSchedule";
 
 export function ProjectLightbox({ project, name, mission, onClose, onConfiguration, onOpenPage }: {
   project: string; name?: string; mission: Json; onClose: () => void;
@@ -27,7 +28,6 @@ export function ProjectLightbox({ project, name, mission, onClose, onConfigurati
   const current = releases?.find((r) => r.current);
   const settings: { id: string; title: string; what: string }[] = [
     { id: "project", title: "Project settings", what: "Who can see and change the project, blind review, negotiation rounds, the agent backend, pausing all work." },
-    { id: "schedules", title: "Test schedule", what: "How often each level of tests runs, and how much of the agents' time testing may use." },
     { id: "releases", title: "Releases and environments", what: "Every release, where each is deployed, and promotion between environments." },
     { id: "git", title: "Git sync", what: "Whether and how often the project is written to a Git repository." },
   ];
@@ -62,6 +62,9 @@ export function ProjectLightbox({ project, name, mission, onClose, onConfigurati
               {r.current && <span className="badge ghost">current</span>}
             </>} />
         ))}
+      </section>
+      <section className="lb-section" data-testid="project-test-schedule">
+        <TestScheduleSection node="project" />
       </section>
       <section className="lb-section" data-testid="project-settings-links">
         <h3>Settings</h3>

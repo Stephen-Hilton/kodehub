@@ -393,6 +393,10 @@ node releases release project | A release of a project: a manifest of exact node
   tree_rev integer sys + | The compare-and-set revision of the tree.
   based_on ref(releases) sys + | The release it started from (also the based_on edge).
   hotfix_of ref(releases) sys +
+  addresses list opt + | The requirements and bugs this release is to address (UI review 15.2).
+  promotion document opt + | When it becomes a release candidate and who approves it: {passing_runs, approver}.
+  approved_by text sys + | Who approved it as released.
+  approved_at time sys +
   updated_at time sys +
   updated_by ref sys +
 

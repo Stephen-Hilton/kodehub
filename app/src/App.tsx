@@ -28,12 +28,13 @@ import { ProjectLightbox } from "./components/ProjectLightbox";
 import { withProjectNode } from "./lib/mapModel";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { RequirementsScreen } from "./screens/RequirementsScreen";
+import { ReleasesScreen } from "./screens/ReleasesScreen";
 import { WorkScreen } from "./screens/WorkScreen";
 
 
 // Use cases live on the Design graph and releases on the Configuration graph (UI review 2.3–2.4)
 // The project page (its README) is the front page of a project, not a tab (build spec C6.1).
-type Screen = "page" | "map" | "requirements" | "work" | "configuration" | "projects";
+type Screen = "page" | "map" | "requirements" | "work" | "releases" | "configuration" | "projects";
 
 /** Where the person was, kept across a reload (UI improvements 5.2): a document page when the
  *  address names one, else the last screen, else the Design graph of the open project. */
@@ -42,12 +43,13 @@ function initialScreen(): Screen {
   if (!session.project()) return "projects";
   if (parseDocHash(window.location.hash)) return "page";
   const kept = localStorage.getItem(SCREEN_KEY);
-  return kept && ["map", "requirements", "work", "configuration", "projects"].includes(kept) ? (kept as Screen) : "map";
+  return kept && ["map", "requirements", "work", "releases", "configuration", "projects"].includes(kept) ? (kept as Screen) : "map";
 }
 const TABS: { id: Screen; label: string }[] = [
   { id: "map", label: DESIGN_LABEL },
   { id: "requirements", label: "Requirements" },
   { id: "work", label: WORK_LABEL },
+  { id: "releases", label: "Releases" },
   { id: "configuration", label: CONFIGURATION_LABEL },
 ];
 
@@ -408,9 +410,11 @@ function Shell({ me }: { me: Json }) {
           </Modal>
         )}
         {screen === "work" && project && <WorkScreen project={project} me={me} agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
-        {screen === "configuration" && project && <ConfigurationScreen project={project} me={me} versions={data.versions} environments={data.environments}
+        {screen === "configuration" && project && <ConfigurationScreen project={project} projectName={projectName} me={me} versions={data.versions} environments={data.environments}
           onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} onOpenDocPage={openDocPage}
           focus={configFocus} onFocused={clearFocus} />}
+        {screen === "releases" && project && <ReleasesScreen versions={data.versions} environments={data.environments} me={me}
+          onChanged={() => data.refresh(["versions", "environments", "timeline"])} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
       {screen !== "projects" && project && data.timeline.length > 1 && <TimeSlider events={data.timeline} at={at} compareAt={compareAt}
@@ -423,7 +427,7 @@ function Shell({ me }: { me: Json }) {
       <StatusBar environment={environment} setEnvironment={setEnvironment} environments={data.environments} settings={data.settings} health={health}
         onSetToken={(t) => api.patchAgents({ token_env: t }).then(() => toast("success", t ? `New agent work will use ${t}` : "Agents will use the claude CLI login")).catch((e) => toast("error", e.message))}
         project={screen === "projects" ? null : project} admin={!!me?.principal?.is_admin} onConfigure={() => setScreen("configuration")}
-        onReleases={() => setScreen("configuration")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
+        onReleases={() => setScreen("releases")} onTerminal={() => setTerminalOpen((t) => !t)} terminalOpen={terminalOpen} />
       {terminalOpen && <TerminalDock onClose={() => setTerminalOpen(false)} resizer={null} />}
       {editor && editor.key && <ReqHighlight k={editor.key} set={setSelectedReq} />}
       {editor && <RequirementEditor reqKey={editor.key} tags={data.tags} focusEdgeCase={editor.edge} anchor={editor.anchor} onClose={() => setEditor(null)} />}

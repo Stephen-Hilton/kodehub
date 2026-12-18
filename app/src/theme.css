@@ -591,7 +591,8 @@ button.chip { cursor: pointer; }
 /* a keyboard and screen-reader route to every node of the canvas-drawn graph */
 .config-index { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .config-index:focus-within { position: static; width: auto; height: auto; clip: auto; display: flex; flex-wrap: wrap; gap: 4px; }
-.config-toolbar { position: absolute; top: 10px; right: 10px; padding: 6px; z-index: 2; }
+.config-tools { position: absolute; top: 10px; right: 10px; z-index: 2; display: flex; gap: 8px; align-items: flex-start; }
+.config-toolbar { padding: 6px; }
 .config-toolbar .input { width: 160px; height: 26px; }
 .config-toolbar .row { flex-wrap: wrap; max-width: 420px; }
 
@@ -789,3 +790,43 @@ button.onto-cluster { background: transparent; color: inherit; font: inherit; fo
 .setting-row { flex-wrap: wrap; }
 .setting-row > div:first-child { flex: 1 1 180px; min-width: 160px; }
 .pop-head { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+
+/* ---- Configuration graph (UI review 12) */
+.cfg-title { display: inline-flex; align-items: center; gap: 7px; }
+.config-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; padding: 8px 12px; border-radius: 10px; pointer-events: auto; max-width: calc(100% - 24px); }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-item > span { color: var(--text); }
+.env-fields { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 4px 0; font-size: 12.5px; }
+.env-fields dt { color: var(--muted); }
+.env-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.chain-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; }
+.chain-step { display: inline-flex; gap: 6px; align-items: center; }
+.chain-step.on .pill { border-color: var(--accent); color: var(--accent); }
+.test-schedule { display: flex; flex-direction: column; gap: 8px; }
+.level-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; padding: 3px 0; }
+.level-name { width: 92px; }
+.config-tools .layout-menu { left: auto; right: 0; }
+.config-screen .config-legend { position: static; margin-top: 8px; }
+
+/* Releases tab (UI review 15) */
+.releases-filters { gap: 6px; }
+.releases-filters .chip { height: 26px; padding: 0 12px; font-size: 12px; cursor: pointer; }
+.releases-filters .chip.on { background: var(--accent-soft, rgba(129,140,248,.18)); color: var(--text); border-color: var(--accent); }
+.releases-envs { display: flex; gap: 8px; flex-wrap: wrap; }
+.env-cell { display: flex; flex-direction: column; gap: 2px; min-width: 110px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--s2); font-size: 12px; }
+.releases-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
+.releases-table th { text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 6px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.releases-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+.releases-table td:nth-child(2) { white-space: normal; width: 40%; }
+.releases-table tr.clickable { cursor: pointer; }
+.releases-table tr.clickable:hover td { background: var(--s3); }
+.releases-table .pill { margin-right: 4px; }
+.releases-note { font-size: 12px; margin: 0; }
+.release-steps { display: flex; flex-direction: column; gap: 16px; }
+.choice { flex: 1; display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 12px; line-height: 1.5; }
+.choice.on { border-color: var(--accent); background: var(--s3); }
+.choice input { margin-top: 3px; }
+.addr-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.check-row { display: flex; gap: 8px; align-items: center; font-size: 12px; cursor: pointer; }
+.release-flow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.addr-done { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }

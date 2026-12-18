@@ -4,6 +4,54 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-176 UI improvements 15: a Releases tab, and a guided release with a promotion rule
+- **Context:** Review 15.1–15.3. The release lightbox offered "open/current" and a freeform
+  number form, with no sense of what would happen or how a release becomes final.
+- **Decision:**
+  1. A **Releases** tab (and the footer's Releases button) lists every release with its stage
+     and the environments it runs in, with filters: all, in an environment, upcoming (open),
+     frozen. A strip shows what each environment runs now.
+  2. **New release** is a lightbox in four steps: major / minor / patch (the next number is
+     computed from the newest release), an optional name, what it is to address, and its
+     promotion rule. It says what opening does: the open release is frozen and its unfinished
+     work moves into the new one (B3, D-142).
+  3. A release gains `addresses` (requirement ids and failing test ids) and `promotion`
+     (`{passing_runs 1–50, approver}`), editable while it is open. The spec has no bug node;
+     **a bug is a failing test** until one exists.
+  4. The release's **stage** is computed, not stored: `open`; `candidate` once the project's
+     last N test runs since the release was opened all passed (N defaults to 3); `released`
+     once approved; `frozen` otherwise. `POST /api/releases/{key}/approve` needs the
+     candidate stage and the named approver (any member when none is named), records
+     `approved_by`/`approved_at`, and freezes the release.
+  5. The stage is a pill at the top right of the release lightbox.
+  6. **To revisit (15.3):** the Configuration graph keeps one Releases node with each release
+     below it. Hundreds of releases will not fit; the shape is to be revisited.
+- **Consequence:** `candidate` in the release status (open and not all tests passed, D-076)
+  keeps its meaning for the API; the UI's "release candidate" is the new `stage`.
+
+## D-175 UI improvements 12 and 14: the Configuration graph, and test schedules on each node
+- **Context:** Review 12.1–12.7 and 14.1–14.4.
+- **Decision:**
+  1. Configuration nodes are named by kind with an icon: processes (Git sync, backups, object
+     store) are orange, access (credentials, external agents) pink; a legend sits below the
+     canvas, with hover help. Every lightbox title reads "Type: Name".
+  2. An **Ephemeral containers** parent holds the container definitions, including the
+     built-in build and agent containers.
+  3. Schedule nodes are gone: each lightbox (project, context, container, component, code,
+     test) has a **Test schedule** section: project default, off, or every N hours/days/weeks,
+     and "test every time it is updated". New project settings `test_node_schedules`
+     ({node id: hours | "off"}), `test_on_update` ({node id: bool}) and
+     `test_parent_runs_count` (default true: a passing run of a parent resets the timers of
+     everything inside it, `credited_by`).
+  4. Environments show what runs in them and whether they need a sign-off; their lightbox edits
+     the promotion chain (add, remove, sign-off) through the `environments` setting.
+  5. A **Layout** menu (top down, left to right, untangle, reset, save) lays the graph out as a
+     compact tree; saved and dragged positions are kept per project in the browser, and new
+     nodes go into free room by their siblings.
+  6. A popover is kept inside the window.
+- **Consequence:** The schedule screens' cadence helpers stay in `settingsMeta` (unit-tested)
+  but the UI no longer uses them.
+
 ## D-174 UI improvements 11 and 13: the Work queue, and each agent's own settings
 - **Context:** Review 11.1–11.7, 13.1–13.4 and 4.3.
 - **Decision:**

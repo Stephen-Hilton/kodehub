@@ -202,27 +202,54 @@ impl Store {
             .await
             .unwrap_or(1.0);
         let levels = levels.map(|(c, l, h)| (c, l, h * scale));
+        // a node's own timer wins over its level's (UI review 14.1, D-175): hours, or off
+        let own = self.setting(project, "test_node_schedules").await?;
+        let own_hours = |id: &str| -> Option<Option<f64>> {
+            match &own[id] {
+                Value::Null => None,
+                v if v == "off" => Some(None),
+                v => v.as_f64().filter(|h| *h * 3600.0 >= 60.0).map(Some),
+            }
+        };
         let mut eligible = Vec::new();
         let mut off: Vec<&str> = Vec::new();
+        let mut off_nodes: Vec<String> = Vec::new();
         for (coll, level, h) in levels {
             // off: the project does not run this level on a timer (the daily project run
             // still tests everything beneath it, spec §11.3)
             if h <= 0.0 {
                 off.push(level);
-                continue;
             }
             for (id, l) in &lifecycle {
                 if !id.starts_with(&format!("{coll}/")) {
                     continue;
                 }
                 let st = l["state"].as_str().unwrap_or("planned");
-                if matches!(st, "ready_for_test" | "live") {
-                    eligible.push((id.clone(), level, (h * 3600.0) as i64));
+                if !matches!(st, "ready_for_test" | "live") {
+                    continue;
+                }
+                match own_hours(id) {
+                    Some(Some(mine)) => eligible.push((id.clone(), level, (mine * 3600.0) as i64)),
+                    Some(None) => off_nodes.push(id.clone()),
+                    None if h > 0.0 => eligible.push((id.clone(), level, (h * 3600.0) as i64)),
+                    None => {}
+                }
+            }
+        }
+        // code with a timer of its own (code is otherwise tested when it lands)
+        if let Some(m) = own.as_object() {
+            for (id, v) in m {
+                if id.starts_with("code/") || id.starts_with("tests/") {
+                    if let Some(h) = v.as_f64().filter(|h| *h * 3600.0 >= 60.0) {
+                        eligible.push((id.clone(), "code", (h * 3600.0) as i64));
+                    }
                 }
             }
         }
         // the daily full-project run is always kept: never off, never rarer than daily
-        let project_hours = Some(hours("project_hours", 24.0))
+        let project_hours = own_hours("project")
+            .flatten()
+            .or(Some(hours("project_hours", 24.0)))
             .filter(|h| *h > 0.0)
             .unwrap_or(24.0);
         let project_secs = ((project_hours * 3600.0).min(24.0 * 3600.0) as i64).max(60);
@@ -264,13 +291,72 @@ impl Store {
         self.g_aql(
             "FOR s IN @@s FILTER s.project == @p AND s.always != true AND s.target NOT IN @keep
                  AND s.disabled_reason != @paused
-               UPDATE s WITH {enabled: false, disabled_reason: s.level IN @off
+               UPDATE s WITH {enabled: false, disabled_reason: s.target IN @off_nodes
+                   ? 'off for this node' : s.level IN @off
                    ? 'this level is off in the test cadence' : 'not ready for test'} IN @@s",
             json!({"@s": SCHEDULES, "p": project, "keep": keep.into_iter().collect::<Vec<_>>(),
-                   "paused": PAUSED, "off": off}),
+                   "paused": PAUSED, "off": off, "off_nodes": off_nodes}),
         )
         .await?;
         Ok(out)
+    }
+
+    /// A passing test run of `scope` counts for every scheduled node inside it (UI review 14.3,
+    /// D-175): their next run is counted from now, so a container is not tested again an hour
+    /// after the project run that tested it. Off with the `test_parent_runs_count` setting.
+    pub async fn credit_schedules(
+        &self,
+        project: &str,
+        scope: &str,
+        work_item: &str,
+    ) -> Result<usize> {
+        if self.setting(project, "test_parent_runs_count").await? == json!(false) {
+            return Ok(0);
+        }
+        let ps = self.for_project(project);
+        let inside: Vec<String> = if scope == "project" || scope.starts_with("projects/") {
+            Vec::new()
+        } else {
+            let root = ps.db.qid(scope)?;
+            ps.aql(
+                "FOR v IN 0..8 OUTBOUND @n @@contains RETURN v._id",
+                json!({"n": root}),
+            )
+            .await?
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+        };
+        let whole = inside.is_empty();
+        let schedules = self.list_schedules(project).await?;
+        let now = chrono::Utc::now();
+        let mut n = 0;
+        for s in schedules {
+            if s["action"].as_str().unwrap_or("test_run") != "test_run" || s["enabled"] != true {
+                continue;
+            }
+            let target = s["target"].as_str().unwrap_or_default();
+            let qualified = if target.contains('/') {
+                ps.db.qid(target).unwrap_or_else(|_| target.to_string())
+            } else {
+                target.to_string()
+            };
+            let covered =
+                target != scope && ((whole && target != "project") || inside.contains(&qualified));
+            if !covered {
+                continue;
+            }
+            let interval = s["interval_secs"].as_i64().unwrap_or(3600);
+            self.g_patch(
+                SCHEDULES,
+                s["_key"].as_str().unwrap_or_default(),
+                &json!({"last_run": ts(now), "next_due": ts(now + chrono::Duration::seconds(interval)),
+                        "credited_by": work_item}),
+            )
+            .await?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// How much to stretch the tiered intervals so tests fit the budget (≥ 1.0). Capacity is the

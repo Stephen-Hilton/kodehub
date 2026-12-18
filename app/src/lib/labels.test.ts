@@ -30,7 +30,7 @@ describe("the names of the two graphs (build spec C2.1, C2.6)", () => {
     expect(app).toMatch(/\{ id: "configuration", label: CONFIGURATION_LABEL \}/);
     // the tabs folded into the two graphs are gone (C2.3, C2.4)
     const tabs = app.slice(app.indexOf("const TABS"), app.indexOf("];", app.indexOf("const TABS")));
-    expect([...tabs.matchAll(/id: "(\w+)"/g)].map((m) => m[1])).toEqual(["map", "requirements", "work", "configuration"]);
+    expect([...tabs.matchAll(/id: "(\w+)"/g)].map((m) => m[1])).toEqual(["map", "requirements", "work", "releases", "configuration"]); // Releases: UI review 15.1
   });
 });
 

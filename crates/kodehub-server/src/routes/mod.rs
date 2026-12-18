@@ -417,6 +417,7 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/deployers/{key}", put(deploy::put_deployer))
         .route("/api/releases/{key}/freeze", post(deploy::freeze_release))
+        .route("/api/releases/{key}/approve", post(deploy::approve_release))
         .route("/api/releases/{key}/current", post(deploy::make_current))
         .route("/api/releases/{key}/hotfix", post(deploy::hotfix))
         .route("/api/releases/{key}/trace", get(deploy::trace))

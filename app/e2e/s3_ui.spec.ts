@@ -169,7 +169,7 @@ async function designAt(page: Page, level: "context" | "container" | "component"
   await settled(page, "__kodehubCy");
 }
 
-const TABS = ["Design", "Requirements", "Work queue", "Configuration"];
+const TABS = ["Design", "Requirements", "Work queue", "Releases", "Configuration"];
 
 // ------------------------------------------------------------------------------------- C1
 
@@ -438,48 +438,10 @@ test("C1.6 agent caps and the test cadence are rows to add, change and remove", 
   // the stored shape is what it always was: a map of agent type to a whole number
   for (const [type, n] of Object.entries(await caps())) { expect(typeof type).toBe("string"); expect(Number.isInteger(n) && n >= 0, `${type}: ${n}`).toBe(true); }
 
-  // --- the test cadence: rows of level + interval + unit
-  const stored = await cadence();
-  expect(stored).toEqual({ code: "on_landing", component_hours: 2, container_hours: 4, context_hours: 12, project_hours: 24 });
-  const s = await openConfigNode(page, "schedules");
-  const rows = s.getByTestId("cadence-rows").locator('[data-testid^="cadence-"][data-testid$="-remove"]');
-  await expect(rows).toHaveCount(5);
-  await expect(s.getByTestId("cadence-add")).toHaveCount(0); // every level has its row
-  // remove two rows, save: their keys are gone and nothing else changed
-  await s.getByTestId("cadence-container-remove").click();
-  await s.getByTestId("cadence-context-remove").click();
-  await expect(rows).toHaveCount(3);
-  await s.getByTestId("cadence-save").click();
-  await expect.poll(cadence).toEqual({ code: "on_landing", component_hours: 2, project_hours: 24 });
-  // add one back, with a unit; a bad interval is refused before it is sent
-  await s.getByTestId("cadence-add").click();
-  await expect(rows).toHaveCount(4);
-  await s.getByTestId("cadence-container-every").fill("0");
-  await expect(s.getByTestId("cadence-error")).toContainText("container: enter an interval above 0");
-  await expect(s.getByTestId("cadence-save")).toBeDisabled();
-  await s.getByTestId("cadence-container-every").fill("abc");
-  await expect(s.getByTestId("cadence-save")).toBeDisabled();
-  await s.getByTestId("cadence-container-every").fill("30");
-  await s.getByTestId("cadence-container-unit").selectOption("minutes");
-  await expect(s.getByTestId("cadence-error")).toHaveCount(0);
-  await s.getByTestId("cadence-save").click();
-  await expect.poll(cadence).toEqual({ code: "on_landing", component_hours: 2, container_hours: 0.5, project_hours: 24 });
-  // days are stored as hours; the full run may not be rarer than daily
-  await s.getByTestId("cadence-add").click();
-  await s.getByTestId("cadence-context-every").fill("2");
-  await s.getByTestId("cadence-context-unit").selectOption("days");
-  await s.getByTestId("cadence-project-every").fill("3");
-  await expect(s.getByTestId("cadence-error")).toContainText("at least daily");
-  await s.getByTestId("cadence-project-every").fill("1");
-  await s.getByTestId("cadence-save").click();
-  await expect.poll(cadence).toEqual({ code: "on_landing", component_hours: 2, container_hours: 0.5, context_hours: 48, project_hours: 24 });
-  // reopened, the rows show what was stored
-  await page.keyboard.press("Escape");
-  const again = await openConfigNode(page, "schedules");
-  await expect(again.getByTestId("cadence-container-every")).toHaveValue("30");
-  await expect(again.getByTestId("cadence-container-unit")).toHaveValue("minutes");
-  await expect(again.getByTestId("cadence-context-every")).toHaveValue("2");
-  await expect(again.getByTestId("cadence-context-unit")).toHaveValue("days");
+  // --- the test cadence lives in each node's own lightbox now (D-175): no schedules node
+  expect(await cadence()).toEqual({ code: "on_landing", component_hours: 2, container_hours: 4, context_hours: 12, project_hours: 24 });
+  await expect(page.getByTestId("cfg-schedules")).toHaveCount(0);
+  // (the per-level defaults and per-node schedules are covered by app/cluster/s12-config.spec.ts)
 });
 
 test("C1.7 creating a project starts nothing; a person starts the build", async ({ page, request }) => {
@@ -664,11 +626,11 @@ test("C2.3 releases are nodes on the Configuration graph; there is no Releases t
   await expect(one.getByTestId("release-state-0.1.1")).toHaveText("frozen");
   await expect(one.getByTestId("release-root-hash")).toHaveText(/^[0-9a-f]{16}…$/);
   await page.keyboard.press("Escape");
-  // the status bar's Releases button leads to the graph, not to a tab of its own
+  // the status bar's Releases button opens the Releases tab (UI review 15.1, D-176)
   await page.getByTestId("tab-map").click();
   await page.getByTestId("open-releases").click();
-  await expect(page.getByTestId("config-graph")).toBeVisible();
-  await expect(page.locator(".tabs .tab.on")).toHaveText("Configuration");
+  await expect(page.getByTestId("releases-screen")).toBeVisible();
+  await expect(page.locator(".tabs .tab.on")).toHaveText("Releases");
 });
 
 test("C2.4 use cases are nodes on the Design graph; there is no Use Cases tab", async ({ page, request }) => {

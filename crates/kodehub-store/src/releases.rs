@@ -257,6 +257,8 @@ impl Store {
             .as_object()
             .ok_or_else(|| StoreError::Invalid("a release patch is an object".into()))?;
         const EDITABLE: &[&str] = &[
+            "addresses",
+            "promotion",
             "name",
             "major",
             "minor",
@@ -309,6 +311,27 @@ impl Store {
             build_metadata: text("build_metadata", &cur.build_metadata)?,
             based_on: None,
         };
+        // what it is to address, and its promotion rule (15.2)
+        if let Some(a) = obj.get("addresses") {
+            if !(a.is_null() || a.as_array().is_some_and(|l| l.iter().all(Value::is_string))) {
+                return Err(StoreError::Invalid(
+                    "`addresses` of a release is a list of requirement or bug ids".into(),
+                ));
+            }
+        }
+        if let Some(p) = obj.get("promotion") {
+            let ok = p.is_null()
+                || (p.is_object()
+                    && p["passing_runs"]
+                        .as_u64()
+                        .is_some_and(|n| (1..=50).contains(&n))
+                    && (p["approver"].is_null() || p["approver"].is_string()));
+            if !ok {
+                return Err(StoreError::Invalid(
+                    "`promotion` is {passing_runs: 1 to 50, approver: a user or empty}".into(),
+                ));
+            }
+        }
         let label = self.fill_release_label(&wanted, Some(&id)).await?;
         // optional properties are removed, not stored as null (N-3)
         let mut next = doc.clone();
@@ -328,6 +351,17 @@ impl Store {
                 Some(x) => o.insert(k.into(), json!(x)),
                 None => o.remove(k),
             };
+        }
+        for k in ["addresses", "promotion"] {
+            match obj.get(k) {
+                Some(Value::Null) => {
+                    o.remove(k);
+                }
+                Some(v) => {
+                    o.insert(k.into(), v.clone());
+                }
+                None => {}
+            }
         }
         match obj.get("name") {
             Some(Value::String(s)) if !s.trim().is_empty() => {
@@ -599,6 +633,41 @@ impl Store {
 
     // ------------------------------------------------------------------ candidate, complete
 
+    /// Approve a release candidate (15.2, D-176): its rule is met and the approver (when the
+    /// release names one) is the person; the release is recorded as approved and frozen.
+    pub async fn approve_release(&self, release: &str, by: &str) -> Result<Value> {
+        let id = self.release_id(release)?;
+        let st = self.release_status(&id).await?;
+        if st["stage"] != "candidate" {
+            return Err(StoreError::Invalid(format!(
+                "this release is not a release candidate yet: {} of {} passing runs in a row",
+                st["passing_runs"], st["passing_runs_needed"]
+            )));
+        }
+        let doc = self.get_node(&id).await?;
+        if let Some(a) = doc["promotion"]["approver"]
+            .as_str()
+            .filter(|a| !a.trim().is_empty())
+        {
+            let who = by.trim_start_matches("users/");
+            if a.trim_start_matches("users/") != who {
+                return Err(StoreError::Invalid(format!(
+                    "{a} approves this release, not {who}"
+                )));
+            }
+        }
+        let key = id.split_once('/').map(|x| x.1).unwrap_or(&id).to_string();
+        self.db
+            .patch(
+                "releases",
+                &key,
+                &json!({"approved_by": by, "approved_at": now_iso()}),
+                None,
+            )
+            .await?;
+        self.freeze_release(&id, by, "approved as released").await
+    }
+
     /// What a release exposes for people and for the later Git sync (B4.9, B4.10, B4.12):
     /// `tests_passed`, `use_cases_passed`, `candidate`, `complete` and the state of every
     /// declared build target.
@@ -608,6 +677,7 @@ impl Store {
     /// - `candidate`: the release is open and its tests have not all passed.
     /// - `complete`: tests and use cases passed, and every declared build target of every
     ///   component has a build for that platform and its tests passing on it.
+    /// - `stage` (D-176): open, candidate (its promotion rule is met), released or frozen.
     pub async fn release_status(&self, release: &str) -> Result<Value> {
         let id = self.release_id(release)?;
         let doc = self.get_node(&id).await?;
@@ -702,6 +772,31 @@ impl Store {
         }
         let targets_ok = targets.iter().all(|t| t["ok"] == true);
         let open = doc["state"] == "open";
+        // the promotion rule (15.2): this many passing runs of the whole project in a row,
+        // since the release was opened, make it a release candidate; an approval releases it
+        let need = doc["promotion"]["passing_runs"].as_u64().unwrap_or(3);
+        let runs = self
+            .g_aql(
+                "FOR w IN @@w FILTER w.project == @p AND w.agent_type == 'test_run'
+                   AND w.state IN ['done', 'failed'] AND w.done_at >= @since
+                   AND (w.task.scope == 'project' OR w.target == 'project' OR w.target == null)
+                   SORT w.done_at DESC LIMIT 60
+                   RETURN w.state == 'done' AND w.result.failed == 0 AND w.result.passed > 0",
+                json!({"@w": crate::queue::WORK_ITEMS, "p": self.db.require_project()?,
+                       "since": doc["created_at"].as_str().unwrap_or("")}),
+            )
+            .await
+            .unwrap_or_default();
+        let passing_runs = runs.iter().take_while(|r| **r == json!(true)).count() as u64;
+        let stage = if doc["approved_by"].is_string() {
+            "released"
+        } else if !open {
+            "frozen"
+        } else if passing_runs >= need {
+            "candidate"
+        } else {
+            "open"
+        };
         Ok(json!({
             "tests": tests.len(),
             "tests_passed": tests_passed,
@@ -711,6 +806,7 @@ impl Store {
             "candidate": open && !tests_passed,
             "build_targets": targets,
             "complete": tests_passed && use_cases_passed && targets_ok,
+            "passing_runs": passing_runs, "passing_runs_needed": need, "stage": stage,
         }))
     }
 }

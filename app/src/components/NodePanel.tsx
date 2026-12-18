@@ -16,6 +16,7 @@ function notRunnable(reason: string | undefined): string {
   return r ? `${r[0].toUpperCase()}${r.slice(1)}.` : "Kodehub cannot call it with typed arguments.";
 }
 import { RunForm } from "./RunForm";
+import { TestScheduleSection } from "./TestSchedule";
 import { useToast } from "./Toasts";
 
 const argsKey = (k: string) => `kodehub.args.${k}`;
@@ -298,6 +299,10 @@ export function NodePanel({ symbolKey, environment, onNavigate, onOpenRequiremen
             ))}
           </div>
         )}
+
+        <div className="np-section" data-testid="np-test-schedule">
+          <TestScheduleSection node={`${d.kind === "test" ? "tests" : "code"}/${symbolKey}`} />
+        </div>
 
         <div className="np-section">
           <div className="section-title"><span>Version history</span><span className="faint">closure {String(d.closure_hash).slice(0, 10)}</span></div>

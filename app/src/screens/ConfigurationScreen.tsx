@@ -1,12 +1,13 @@
 // Configuration (UI review §2): how we are building — a labeled property graph instead of a
 // long page of settings. The project is a node; attached to it are the agent types (each with
-// its concurrency cap), the test schedule with its schedules and test containers, backups, the
+// its concurrency cap), the ephemeral containers, backups, the
 // Git sync, credentials, external agents, and the releases with the
 // environments they run in. Every node is edited in an overlay next to it. Values are layered:
 // each shows where it comes from (app default, user / org, project).
 import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Help } from "../components/Help";
+import { Help, Hint } from "../components/Help";
+import { NodeIcon, nodeIconUrl } from "../components/icons";
 import { AgentBody, AllAgentsBody, useAgentSettings } from "../components/AgentSettings";
 import { When } from "../components/When";
 import { OntologyView } from "../components/OntologyView";
@@ -15,21 +16,168 @@ import { DocButton } from "../components/NodeBadges";
 import { Popover } from "../components/NodeOverlays";
 import { onKodehubEvent } from "../lib/useKodehub";
 import { useToast } from "../components/Toasts";
-import { api, releaseKey, type DocStatus, type Json, type Release } from "../lib/api";
+import { api, releaseKey, session, type DocStatus, type Json, type Release } from "../lib/api";
 import { agentTypeNameError, CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
-import { cadenceRows, cadenceValue, canBeOff, scheduleGroups, scheduleLevel, MANY_SCHEDULES, gitRemoteProblem, numberError, CADENCE_LEVELS, PROJECT_SETTINGS, UNITS, type CadenceRow, type SettingMeta } from "../lib/settingsMeta";
+import { gitRemoteProblem, numberError, PROJECT_SETTINGS, type SettingMeta } from "../lib/settingsMeta";
 
 
-type Kind = "project" | "agents" | "agent" | "schedules" | "schedule" | "schedule_group" | "containers" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
+type Kind = "project" | "agents" | "agent" | "ephemeral" | "container" | "backup" | "storage" | "git" | "credentials" | "mcp" | "releases" | "release" | "env";
 interface CNode { id: string; kind: Kind; label: string; sub?: string; ref?: Json }
 interface CEdge { source: string; target: string; label?: string; kind?: string }
 
 const COLOR: Record<Kind, string> = {
-  project: "#8b9bff", agents: "#a78bfa", agent: "#a78bfa", schedules: "#5eead4", schedule: "#5eead4", schedule_group: "#5eead4", containers: "#38bdf8", container: "#38bdf8",
-  backup: "#fbbf24", storage: "#fcd34d", git: "#fb923c", credentials: "#f472b6", mcp: "#c084fc", releases: "#34d399", release: "#34d399", env: "#94a3b8",
+  project: "#8b9bff", agents: "#a78bfa", agent: "#a78bfa", ephemeral: "#38bdf8", container: "#38bdf8",
+  backup: "#fb923c", storage: "#fb923c", git: "#fb923c", credentials: "#f472b6", mcp: "#f472b6", releases: "#34d399", release: "#34d399", env: "#94a3b8",
 };
+
+/** What each kind of node is (12.1, 12.2): its icon, its type's name, and its legend entry.
+ *  Backups, the object store and the Git sync are processes: work the hub does for the
+ *  project on its own (D-175). */
+const KIND_ICON: Record<Kind, string> = {
+  project: "project", agents: "agent", agent: "agent", ephemeral: "ephemeral", container: "ephemeral",
+  backup: "process", storage: "process", git: "process", credentials: "credentials", mcp: "access", releases: "releases", release: "release", env: "environment",
+};
+const LEGEND: { kind: Kind; label: string; tip: string }[] = [
+  { kind: "project", label: "project", tip: "The project itself: its settings." },
+  { kind: "agent", label: "agents", tip: "The agent team and each agent type: how many run, on what, with which prompt and permissions." },
+  { kind: "container", label: "ephemeral containers", tip: "Containers started for one job and then removed: test runs, builds, agents." },
+  { kind: "git", label: "processes", tip: "Work the hub does for the project on its own: backups, the object store, the Git sync." },
+  { kind: "credentials", label: "access", tip: "Who and what may reach the project: stored credentials, external agents." },
+  { kind: "release", label: "releases", tip: "Snapshots of the whole project, and the environments they run in." },
+  { kind: "env", label: "environments", tip: "Where a release runs. A release moves up the chain one environment at a time." },
+];
+
+type CfgLayout = "td" | "lr" | "untangle";
+interface CfgArrangement { mode: CfgLayout; save: boolean; pos: Record<string, { x: number; y: number }> }
+function loadCfgArrangement(key: string): CfgArrangement {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (v && ["td", "lr", "untangle"].includes(v.mode)) return { mode: v.mode, save: !!v.save, pos: v.pos ?? {} };
+  } catch { /* nothing saved */ }
+  return { mode: "td", save: false, pos: {} };
+}
+function saveCfgArrangement(key: string, a: CfgArrangement) {
+  try { localStorage.setItem(key, JSON.stringify(a)); } catch { /* private mode */ }
+}
+/** Lay the graph out (12.7): a compact tree. Each node's children wrap into a small grid
+ *  below it (to the right of it, left to right), so a parent with nine agent types does not
+ *  stretch the graph into one long row; the environments stay in one row, in order, like the
+ *  chain they are. "Runs in" and next-environment lines are drawn, not followed. */
+function arrange(c: Core, mode: CfgLayout, animate: boolean) {
+  if (mode === "untangle") {
+    c.layout({ name: "cose", animate, animationDuration: 450, padding: 30, nodeRepulsion: () => 9000, idealEdgeLength: () => 90, fit: true, randomize: false } as never).run();
+    return;
+  }
+  const kids: Record<string, string[]> = {};
+  const seen = new Set(["project"]);
+  const queue = ["project"];
+  const isEnv = (id: string) => id.startsWith("env:");
+  // environments hang off Releases together, in their order
+  const envIds = c.nodes().filter((n) => isEnv(n.id())).map((n) => n.id());
+  while (queue.length) {
+    const id = queue.shift()!;
+    const out: string[] = [];
+    c.edges(`[source = "${id}"]`).forEach((e) => {
+      if (e.hasClass("e-runs_in") || e.hasClass("e-next")) return;
+      const t = e.target().id();
+      if (!seen.has(t)) { seen.add(t); out.push(t); }
+    });
+    if (id === "releases") for (const e of envIds) if (!seen.has(e)) { seen.add(e); out.push(e); }
+    kids[id] = out;
+    queue.push(...out);
+  }
+  // nodes with nothing below them first: lines to the larger groups then pass between them
+  // instead of through a group (the environments keep their order)
+  const hasKids = (id: string) => c.edges(`[source = "${id}"]`).filter((e) => !e.hasClass("e-runs_in") && !e.hasClass("e-next")).nonempty();
+  for (const id of Object.keys(kids)) if (id !== "releases") kids[id].sort((a, b) => Number(hasKids(a)) - Number(hasKids(b)));
+  const W = 232, H = 74;
+  let rootCols = 4;
+  const cols = (id: string, n: number) => (id === "project" ? Math.min(rootCols, n) : id === "releases" ? n : Math.max(1, Math.min(4, Math.ceil(Math.sqrt(n) * 1.25))));
+  const size: Record<string, { w: number; h: number; rows: string[][] }> = {};
+  const measure = (id: string): { w: number; h: number } => {
+    const ks = kids[id] ?? [];
+    if (!ks.length) { size[id] = { w: W, h: H, rows: [] }; return size[id]; }
+    const per = cols(id, ks.length);
+    const rows: string[][] = [];
+    for (let i = 0; i < ks.length; i += per) rows.push(ks.slice(i, i + per));
+    let w = W, h = H;
+    for (const r of rows) {
+      const ms = r.map(measure);
+      w = Math.max(w, ms.reduce((a, m) => a + m.w, 0));
+      h += Math.max(...ms.map((m) => m.h));
+    }
+    size[id] = { w, h, rows };
+    return size[id];
+  };
+  // the project's own children: the number per row, and leaves first or last, that lets the
+  // whole graph be drawn largest in this canvas
+  const cw = Math.max(400, c.width() - 60), ch = Math.max(300, c.height() - 60);
+  const leavesFirst = [...kids.project];
+  const leavesLast = [...kids.project].reverse().sort((a, b) => Number(hasKids(b)) - Number(hasKids(a)));
+  let best = { zoom: -1, cols: 4, order: leavesFirst };
+  for (const order of [leavesFirst, leavesLast]) {
+    for (let n = 1; n <= order.length; n++) {
+      kids.project = order; rootCols = n;
+      const m = measure("project");
+      const [w, h] = mode === "lr" ? [m.h * 3, m.w / 3] : [m.w, m.h];
+      const zoom = Math.min(cw / w, ch / h);
+      if (zoom > best.zoom) best = { zoom, cols: n, order };
+    }
+  }
+  kids.project = best.order; rootCols = best.cols;
+  measure("project");
+  const pos: Record<string, { x: number; y: number }> = {};
+  const place = (id: string, x: number, y: number) => {
+    const sz = size[id];
+    pos[id] = { x: x + sz.w / 2, y: y + H / 2 };
+    let ry = y + H;
+    for (const r of sz.rows) {
+      const rw = r.reduce((a, k) => a + size[k].w, 0);
+      let rx = x + (sz.w - rw) / 2;
+      for (const k of r) { place(k, rx, ry); rx += size[k].w; }
+      ry += Math.max(...r.map((k) => size[k].h));
+    }
+  };
+  place("project", 0, 0);
+  // anything the tree did not reach goes below it
+  let extra = 0;
+  c.nodes().forEach((n) => { if (!pos[n.id()]) pos[n.id()] = { x: (extra++) * W, y: size.project.h + H }; });
+  const at = (id: string) => (mode === "lr" ? { x: pos[id].y * 3, y: pos[id].x / 3 } : pos[id]);
+  if (animate) {
+    c.nodes().forEach((n) => { n.animate({ position: at(n.id()) } as never, { duration: 350 } as never); });
+    window.setTimeout(() => c.animate({ fit: { eles: c.elements(), padding: 30 } } as never, { duration: 250 } as never), 360);
+  } else {
+    c.nodes().forEach((n) => { n.position(at(n.id())); });
+    c.fit(undefined, 30);
+  }
+}
+function placeSaved(c: Core, pos: Record<string, { x: number; y: number }>) {
+  for (const [id, p] of Object.entries(pos)) { const n = c.getElementById(id); if (n.nonempty()) n.position(p); }
+}
+
+/** "Type: Name" with the type's icon, inline, for the head of a lightbox (12.2). */
+function CfgTitle({ kind, type, name }: { kind: Kind; type?: string; name: React.ReactNode }) {
+  return <h3 className="lb-name cfg-title" data-testid="cfg-title"><NodeIcon type={KIND_ICON[kind]} size={16} />{type && <span className="lb-type">{type}: </span>}{name}</h3>;
+}
+
+/** The ephemeral containers that are not test types: built into Kodehub (12.6). */
+const BUILTIN_CONTAINERS: Json[] = [
+  { name: "build", purpose: "build", layers: ["core", "rust", "python"], image: "kodehub/core-worker-build", source: "built in",
+    description: "Compiles a release's containers from the graph, once per closure hash.", requires: ["rust", "python>=3.12"] },
+  { name: "agent", purpose: "agent", layers: ["core"], image: "kodehub/hosted-agent", source: "built in",
+    description: "Runs one agent task (Claude Code or the API) with a short-lived token, then exits.", requires: ["claude"] },
+];
+const PURPOSE: Record<string, string> = { test: "testing", build: "building", agent: "agent use", deploy: "deploying", dev: "development" };
+/** Where an image comes from: this installation's registry, Docker Hub, or another registry. */
+export function registryOf(image?: string): string {
+  if (!image) return "—";
+  const first = image.split("/")[0];
+  if (image.startsWith("kodehub/") || !image.includes("/")) return "Kodehub's images (this installation's registry)";
+  if (first.includes(".") || first.includes(":")) return first === "docker.io" ? "Docker Hub" : `registry ${first}`;
+  return "Docker Hub";
+}
 
 /** What can run where (build spec O-7): said in the documents and here. */
 export const PLATFORM_LIMITS = "This cluster (Kind) runs Linux containers only. Windows tests need a Windows node in the cluster. macOS results are reported from outside, by a worker or CI job on a Mac.";
@@ -39,7 +187,6 @@ const PLATFORM_HELP = [
   "A worker or CI job outside the cluster reports its results with its own token (External agents node, Worker). Each result records who reported it, the platform and the hash of what was built.",
 ];
 
-const hours = (secs: number) => { const h = secs / 3600; return h >= 24 && h % 24 === 0 ? `${h / 24} d` : h < 1 ? `${Math.round(h * 60)} min` : `${Math.round(h * 10) / 10} h`; };
 
 function style(): StylesheetJson {
   return [
@@ -50,10 +197,13 @@ function style(): StylesheetJson {
         "border-color": "data(color)", label: "data(text)", color: "#e7eaf3", "font-size": 11.5, "text-wrap": "wrap",
         "text-valign": "center", "text-halign": "center", "text-max-width": "170px", "line-height": 1.35,
         width: "data(w)", height: "data(h)", "font-family": "-apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, sans-serif",
-      },
+        // the type's icon at the left of every node (12.1, 1.5)
+        "background-image": "data(icon)", "background-width": "15px", "background-height": "15px", "background-position-x": "11px",
+        "background-position-y": "50%", "background-clip": "none", "text-margin-x": 9,
+      } as never,
     },
     { selector: "node.k-project", style: { "font-size": 14, "font-weight": 700, "border-width": 2.4, "background-color": "#161d33" } },
-    { selector: "node.k-releases, node.k-schedules, node.k-containers", style: { "font-weight": 650 } },
+    { selector: "node.k-releases, node.k-agents, node.k-ephemeral", style: { "font-weight": 650 } },
     { selector: "node.k-release.frozen", style: { "border-style": "double", "border-width": 3 } },
     { selector: "node.k-release.current", style: { "underlay-color": "#34d399", "underlay-opacity": 0.18, "underlay-padding": 6, "underlay-shape": "round-rectangle" } as never },
     { selector: "node.k-env.live", style: { "border-color": "#2fbf8a" } },
@@ -117,8 +267,8 @@ function DocButtons({ cy, targets, status, onOpen }: {
   );
 }
 
-export function ConfigurationScreen({ project, me, versions, environments, onReleasesChanged, onOpenDocPage, focus, onFocused }: {
-  project: string; me: Json; versions: Release[]; environments: Json[]; onReleasesChanged?: () => void; onOpenDocPage?: OpenPage;
+export function ConfigurationScreen({ project, projectName, me, versions, environments, onReleasesChanged, onOpenDocPage, focus, onFocused }: {
+  project: string; projectName?: string; me: Json; versions: Release[]; environments: Json[]; onReleasesChanged?: () => void; onOpenDocPage?: OpenPage;
   /** A node to open once the graph is drawn (from the project's lightbox). */
   focus?: string | null; onFocused?: () => void;
 }) {
@@ -127,7 +277,6 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
   // settings and agent types, shared with the agent lightbox of the Work queue
   const st = useAgentSettings(project, me);
   const { s, setS, agents, loadSettings, loadAgents } = st;
-  const [schedules, setSchedules] = useState<Json[]>([]);
   const [containers, setContainers] = useState<Json[]>([]);
   const [creds, setCreds] = useState<number>(0);
   const [objects, setObjects] = useState<{ chosen: Json; live: Json } | null>(null);
@@ -148,7 +297,6 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     ...versions.map((v) => ({ id: v._id, node: v._id, name: v.label })),
   ], [project, versions]);
 
-  const loadSchedules = useCallback(() => api.schedules().then(setSchedules).catch(() => {}), []);
   const loadCounts = useCallback(() => {
     const user = me?.user?.key;
     Promise.all([api.credentials(scope).catch(() => []), user ? api.credentials(`user:${user}`).catch(() => []) : Promise.resolve([])])
@@ -156,9 +304,9 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     api.agentUsers().then((a) => setMcp(a.length)).catch(() => {});
   }, [scope, me]);
   useEffect(() => {
-    loadSettings(); loadAgents(); loadSchedules(); loadCounts(); loadObjects();
+    loadSettings(); loadAgents(); loadCounts(); loadObjects();
     api.testContainerTypes().then(setContainers).catch(() => {});
-  }, [loadSettings, loadAgents, loadSchedules, loadCounts, loadObjects]);
+  }, [loadSettings, loadAgents, loadCounts, loadObjects]);
 
   const caps: Record<string, number> = s?.resolved?.agent_caps?.value ?? {};
   const backupH = s?.resolved?.db_backup_hours?.value;
@@ -169,7 +317,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
     const nodes: CNode[] = [];
     const edges: CEdge[] = [];
     const add = (n: CNode, from?: string, label?: string, kind?: string) => { nodes.push(n); if (from) edges.push({ source: from, target: n.id, label, kind }); };
-    add({ id: "project", kind: "project", label: "Project", sub: s ? `${PROJECT_SETTINGS.filter((d) => d.key !== "test_budget_pct").length} settings` : "" });
+    add({ id: "project", kind: "project", label: "Project", sub: projectName ?? project });
     // every agent type hangs off one Agents node (All agents: the caps of all of them together)
     const hard = s?.resolved?.agent_caps_hard_limit?.value;
     add({ id: "agents", kind: "agents", label: "Agents", sub: `${agents.length} types${hard != null ? ` · ≤ ${hard} at once` : ""}` }, "project");
@@ -177,26 +325,12 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       const cap = caps[a.name] ?? (a.name.startsWith("custom:") ? 1 : undefined);
       add({ id: `agent:${a.name}`, kind: "agent", label: a.name.replace(/^custom:/, ""), sub: `${a.builtin ? "" : "custom · "}${cap ?? 1} at once`, ref: a }, "agents");
     }
-    add({ id: "schedules", kind: "schedules", label: "Test schedule", sub: `${schedules.filter((x) => x.enabled).length} active` }, "project", "tests on");
-    if (schedules.length <= MANY_SCHEDULES) {
-      for (const x of schedules) {
-        add({ id: `sched:${x._key}`, kind: "schedule", label: x.action && x.action !== "test_run" ? x.action : String(x.target).split("/").pop()!.replace(/^[^.]*\./, ""),
-          sub: `${x.enabled ? "every" : "paused ·"} ${hours(x.interval_secs)}`, ref: x }, "schedules");
-      }
-    } else {
-      // a project of many components has a schedule for each: one node per level, which
-      // opens the list of its schedules, keeps the graph readable
-      for (const [level, group] of scheduleGroups(schedules)) {
-        add({ id: `schedgroup:${level}`, kind: "schedule_group", label: `${level} runs`,
-          sub: `${group.length} schedule${group.length === 1 ? "" : "s"} · ${group.filter((x) => x.enabled).length} active`, ref: { level } }, "schedules");
-      }
-    }
-    if (containers.length > 0 && containers.length <= 4) {
-      for (const c of containers) add({ id: `ctr:${c.name}`, kind: "container", label: c.name, sub: "test container", ref: c }, "schedules", "runs in");
-    } else if (containers.length > 4) {
-      add({ id: "containers", kind: "containers", label: "Test containers", sub: `${containers.length} types` }, "schedules", "runs in");
-    }
-    add({ id: "backup", kind: "backup", label: "Backups", sub: backupH ? `every ${backupH} h` : "on demand" }, "project");
+    // ephemeral containers (12.6): one parent, a child per definition (test types and the
+    // built-in build and agent containers); test schedules live in each node's own lightbox
+    const defs = [...containers, ...BUILTIN_CONTAINERS];
+    add({ id: "ephemeral", kind: "ephemeral", label: "Ephemeral containers", sub: `${defs.length} definitions` }, "project");
+    for (const c of defs) add({ id: `ctr:${c.name}`, kind: "container", label: c.name, sub: PURPOSE[c.purpose] ?? c.purpose, ref: c }, "ephemeral");
+    add({ id: "backup", kind: "backup", label: "Backups", sub: backupH ? `every ${backupH} h` : "by hand" }, "project");
     add({ id: "storage", kind: "storage", label: "Object store", sub: objectStoreName(objects?.live?.store ?? objects?.chosen?.store) }, "project");
     add({ id: "git", kind: "git", label: "Git sync", sub: "push · pull" }, "project");
     add({ id: "credentials", kind: "credentials", label: "Credentials", sub: `${creds} stored` }, "project");
@@ -209,12 +343,15 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
         parent ?? "releases", parent ? (v.hotfix_of ? "hotfix" : "next") : undefined);
     }
     envs.forEach((e, i) => {
-      add({ id: `env:${e.name}`, kind: "env", label: e.name.toUpperCase(), sub: e.requires_human_approval ? "needs sign-off" : "environment", ref: e },
+      // the fields an environment shows, even before anything is deployed (12.8)
+      const run = (e.running ?? [])[0];
+      const rel = run ? versions.find((x) => x._id === run.release)?.label ?? "a release" : "—";
+      add({ id: `env:${e.name}`, kind: "env", label: e.name.toUpperCase(), sub: `running ${rel}${e.requires_human_approval ? " · sign-off" : ""}`, ref: e },
         i === 0 ? "releases" : `env:${envs[i - 1].name}`, i === 0 ? "deploys to" : undefined, "next");
     });
     for (const v of versions) for (const env of v.running_in ?? []) edges.push({ source: v._id, target: `env:${env}`, label: "runs in", kind: "runs_in" });
     return { nodes, edges };
-  }, [s, agents, caps, schedules, containers, backupH, creds, mcp, versions, envs, objects]);
+  }, [s, agents, caps, containers, backupH, creds, mcp, versions, envs, objects, project, projectName]);
 
   // create once; rebuild elements when the graph changes
   useEffect(() => {
@@ -239,7 +376,7 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
         const v = n.ref as Release | undefined;
         const classes = [`k-${n.kind}`, n.kind === "release" && v?.state === "frozen" ? "frozen" : "", n.kind === "release" && v?.current ? "current" : "",
           n.kind === "env" && versions.some((x) => x.running_in?.includes(n.ref?.name)) ? "live" : "", open?.id === n.id ? "sel" : ""].filter(Boolean).join(" ");
-        return { group: "nodes" as const, data: { id: n.id, text, color: COLOR[n.kind], w, h: n.kind === "project" ? 54 : 46, kind: n.kind }, classes };
+        return { group: "nodes" as const, data: { id: n.id, text, color: COLOR[n.kind], w: w + 22, h: n.kind === "project" ? 54 : 46, kind: n.kind, icon: nodeIconUrl(KIND_ICON[n.kind], COLOR[n.kind]) }, classes };
       }),
       ...edges.map((e, i) => ({ group: "edges" as const, data: { id: `e${i}:${e.source}>${e.target}`, source: e.source, target: e.target, label: e.label ?? "" }, classes: e.kind ? `e-${e.kind}` : "" })),
     ];
@@ -247,14 +384,74 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       c.batch(() => { for (const e of els) { const el = c.getElementById(e.data.id); if (el.nonempty()) { el.data(e.data); el.classes(e.classes); } } });
       return;
     }
+    const first = lastShape.current === "";
     lastShape.current = shape;
+    // where every node is now: an action (a deployment, a new release) adds or moves a few
+    // nodes, and must not throw away the arrangement (12.7)
+    const before: Record<string, { x: number; y: number }> = {};
+    c.nodes().forEach((n) => { before[n.id()] = { ...n.position() }; });
     c.elements().remove();
     c.add(els as never);
-    c.layout({ name: "breadthfirst", roots: ["project"], directed: true, spacingFactor: 1.05, padding: 30, animate: false,
-      // runs-in and next-environment edges do not shape the tree
-      edges: undefined } as never).run();
-    c.fit(undefined, 30);
+    const added = c.nodes().filter((n) => !before[n.id()]).length;
+    // the first drawing, or several nodes at once (data still arriving): lay it all out, then
+    // put back every node a person placed. One or two new nodes (a release, an environment)
+    // go beside what they belong to and nothing else moves.
+    if (first || added > 2) {
+      arrange(c, arrRef.current.mode, false);
+      placeSaved(c, { ...(arrRef.current.save ? arrRef.current.pos : {}), ...movedRef.current });
+      c.fit(undefined, 30);
+    } else {
+      const taken = () => c.nodes().filter((x) => !!before[x.id()]).map((x) => x.boundingBox({}));
+      c.nodes().forEach((n) => {
+        const p = before[n.id()];
+        if (p) { n.position(p); return; }
+        const saved = arrRef.current.save ? arrRef.current.pos[n.id()] : undefined;
+        if (saved) { n.position(saved); return; }
+        // a new node goes below the last of its siblings, or below its parent, in free room
+        const parent = n.incomers("node").first() as unknown as cytoscape.NodeSingular;
+        if (parent.nonempty()) {
+          const sibs = parent.outgoers("node").filter((x) => x.id() !== n.id() && !!before[x.id()]) as unknown as cytoscape.NodeCollection;
+          const base = sibs.nonempty() ? (sibs.last() as unknown as cytoscape.NodeSingular).position() : parent.position();
+          const w = n.width(), h = n.height();
+          let at = { x: base.x, y: base.y + 64 };
+          const boxes = taken();
+          for (let k = 0; k < 30 && boxes.some((b) => at.x + w / 2 > b.x1 - 8 && at.x - w / 2 < b.x2 + 8 && at.y + h / 2 > b.y1 - 8 && at.y - h / 2 < b.y2 + 8); k++) at = { x: at.x, y: at.y + 58 };
+          n.position(at);
+        }
+      });
+    }
   }, [nodes, edges, shape, open, versions]);
+
+  // the arrangement of this graph, per project (12.7): how it is laid out, and where a person
+  // placed nodes when "save positions" is on
+  const arrKey = `kodehub.layout.config.${project}`;
+  const [arr, setArr] = useState<CfgArrangement>(() => loadCfgArrangement(arrKey));
+  const arrRef = useRef(arr);
+  arrRef.current = arr;
+  // nodes a person moved in this visit, kept through any re-layout of the data
+  const movedRef = useRef<Record<string, { x: number; y: number }>>({});
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const changeArr = (next: CfgArrangement) => { setArr(next); saveCfgArrangement(arrKey, next); };
+  useEffect(() => {
+    const c = cy.current;
+    if (!c) return;
+    const moved = (e: cytoscape.EventObject) => {
+      const a = arrRef.current;
+      const n = e.target as cytoscape.NodeSingular;
+      movedRef.current = { ...movedRef.current, [n.id()]: { ...n.position() } };
+      if (!a.save) return;
+      changeArr({ ...a, pos: { ...a.pos, [n.id()]: { ...n.position() } } });
+    };
+    c.on("dragfree", "node", moved);
+    return () => { c.off("dragfree", "node", moved); };
+  }, [arrKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const relayout = (mode: CfgLayout, animate = true) => {
+    const c = cy.current;
+    if (!c) return;
+    changeArr({ ...arrRef.current, mode, pos: {} });
+    movedRef.current = {};
+    arrange(c, mode, animate);
+  };
 
   useEffect(() => {
     const c = cy.current;
@@ -305,13 +502,51 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
       <div className="config-graph glass" data-testid="config-graph">
         <div className="config-canvas" ref={ref} />
         <DocButtons cy={graph} targets={docTargets} status={docStatus} onOpen={(t) => { setOpen(null); setDocOpen(t); }} />
-        {editable && <AddAgentType onAdded={loadAgents} existing={agents.map((a) => String(a.name))} />}
-        <div className="config-legend">
-          {(["agent", "schedules", "release", "env", "credentials"] as Kind[]).map((k) => (
-            <span key={k}><i className="dot" style={{ background: COLOR[k] }} />{{ agent: "agent type", schedules: "tests", release: "release", env: "environment", credentials: "access" }[k as string]}</span>
-          ))}
+        <div className="config-tools">
+          <div className="layout-menu-wrap">
+            <div className="glass seg">
+              <button className={layoutOpen ? "on" : ""} onClick={() => setLayoutOpen((o) => !o)} data-testid="cfg-layout-menu" aria-haspopup="menu" aria-expanded={layoutOpen}>Layout</button>
+            </div>
+            {layoutOpen && (
+              <div className="menu glass layout-menu" role="menu" data-testid="cfg-layout-list" onMouseLeave={() => setLayoutOpen(false)}>
+                <div className="menu-label">Arrange</div>
+                {([
+                  ["td", "Top to bottom", "The project at the top, each level of nodes in a row below the one it belongs to."],
+                  ["lr", "Left to right", "The project at the left, each level of nodes in a column to the right of the one it belongs to."],
+                  ["untangle", "Minimize overlap", "Lets the nodes push each other apart and pulls connected ones together, so lines cross and overlap less."],
+                ] as [CfgLayout, string, string][]).map(([m, label, tip]) => (
+                  <Hint key={m} tip={tip} as="div">
+                    <button className={`menu-item ${arr.mode === m ? "on" : ""}`} role="menuitemradio" aria-checked={arr.mode === m} onClick={() => relayout(m)} data-testid={`cfg-layout-${m}`}>
+                      <span className="menu-check">{arr.mode === m ? "●" : ""}</span>{label}
+                    </button>
+                  </Hint>
+                ))}
+                <div className="menu-sep" />
+                <button className="menu-item" role="menuitem" onClick={() => relayout(arr.mode)} disabled={!Object.keys(arr.pos).length} data-testid="cfg-layout-reset">
+                  <span className="menu-check" />Forget where I placed nodes
+                </button>
+                <label className="menu-item menu-toggle" data-testid="cfg-layout-save">
+                  <input type="checkbox" checked={arr.save} onChange={(e) => {
+                    const pos: Record<string, { x: number; y: number }> = {};
+                    if (e.target.checked) cy.current?.nodes().forEach((n) => { pos[n.id()] = { ...n.position() }; });
+                    changeArr({ ...arr, save: e.target.checked, pos });
+                  }} />
+                  Save positions I place nodes in
+                </label>
+                <div className="menu-note">Drag a node to move it. Positions are kept after deployments and other changes either way; saved ones are also kept when you come back.</div>
+              </div>
+            )}
+          </div>
+          {editable && <AddAgentType onAdded={loadAgents} existing={agents.map((a) => String(a.name))} />}
         </div>
       </div>
+      <div className="config-legend glass" data-testid="config-legend">
+          {LEGEND.map((l) => (
+            <Hint key={l.kind} tip={l.tip}>
+              <span className="legend-item" style={{ color: COLOR[l.kind] }}><NodeIcon type={KIND_ICON[l.kind]} size={14} /><span>{l.label}</span></span>
+            </Hint>
+          ))}
+        </div>
       {/* testids for the node list (graph nodes are canvas-drawn) */}
       <div className="config-index" aria-label={`${CONFIGURATION_LABEL} nodes`}>
         {nodes.map((n) => (
@@ -329,10 +564,10 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
         </Popover>
       )}
       {open && node && (
-        <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" || node.kind === "agents" || node.kind === "project" || node.kind === "schedules" ? 480 : 400} onClose={close} testid={`cfg-overlay-${node.kind}`}>
+        <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" || node.kind === "agents" || node.kind === "project" ? 520 : 440} onClose={close} testid={`cfg-overlay-${node.kind}`}>
           {node.kind === "project" && (
             <>
-              <div className="pop-head"><b>Project settings</b><span className="faint">{project}</span></div>
+              <div className="pop-head"><CfgTitle kind="project" type="Project" name={projectName ?? project} /><span className="faint">settings</span></div>
               <div className="pop-body">
                 {s && PROJECT_SETTINGS.filter((d) => d.key !== "test_budget_pct" && !d.advanced).map((d) => (
                   <SettingRow key={d.key} d={d} v={s.resolved?.[d.key]} editable={editable} onSave={(v) => set(d.key, v)} onClear={() => clear(d.key)} />
@@ -346,29 +581,8 @@ export function ConfigurationScreen({ project, me, versions, environments, onRel
           )}
           {node.kind === "agent" && <AgentBody a={agents.find((x) => x.name === node.ref.name) ?? node.ref} st={st} />}
           {node.kind === "agents" && <AllAgentsBody st={st} />}
-          {node.kind === "schedules" && s && (
-            <SchedulesBody s={s} editable={editable} onSave={set} onClear={clear} onReplan={() => api.replanSchedules().then(loadSchedules)} />
-          )}
-          {node.kind === "schedule" && <ScheduleBody x={node.ref} onChange={loadSchedules} />}
-          {node.kind === "schedule_group" && (
-            <div className="sched-group" data-testid={`sched-group-${node.ref.level}`} style={{ maxHeight: "60vh", overflowY: "auto" }}>
-              {schedules.filter((x) => scheduleLevel(x) === node.ref.level).map((x) => <ScheduleBody key={x._key} x={x} onChange={loadSchedules} />)}
-            </div>
-          )}
-          {(node.kind === "container" || node.kind === "containers") && (
-            <>
-              <div className="pop-head"><b>{node.kind === "container" ? node.label : "Test containers"}</b>
-                <Help testid="help-test-container"><span className="help-p">A test container type is the fixed image a scheduled or formal test runs in, built from the layers listed here. It is shown for reference: test author agents add a type when a test needs one, and nothing here is set by hand.</span></Help>
-                <Help testid="help-platforms">{PLATFORM_HELP.map((t, i) => <span key={i} className="help-p">{t}</span>)}</Help></div>
-              <div className="pop-body">
-                <p className="faint" style={{ marginTop: 0 }}>Tests run in these deterministic containers: no model is called while a test runs. The test author agent adds a type when a test needs one.</p>
-                <p className="faint" data-testid="platform-limits">{PLATFORM_LIMITS}</p>
-                {(node.kind === "container" ? [node.ref] : containers).map((c: Json) => (
-                  <div key={c.name} className="pop-row-main static"><b className="mono">{c.name}</b><span className="faint">{(c.layers ?? []).join(" + ")}</span></div>
-                ))}
-              </div>
-            </>
-          )}
+          {node.kind === "ephemeral" && <EphemeralBody defs={[...containers, ...BUILTIN_CONTAINERS]} limits={s?.resolved?.ephemeral_containers?.value} />}
+          {node.kind === "container" && <ContainerBody c={node.ref} />}
           {node.kind === "backup" && s && <BackupBody v={s.resolved?.db_backup_hours} editable={editable} admin={!!me?.principal?.is_admin} onSave={(v) => set("db_backup_hours", v)} />}
           {node.kind === "storage" && <ObjectStoreBody state={objects} admin={!!me?.principal?.is_admin} onChanged={setObjects} />}
           {node.kind === "git" && <GitBody s={s} editable={editable} onSave={set} onClear={clear} />}
@@ -441,93 +655,6 @@ function SettingRow({ d, v, editable, onSave, onClear }: { d: SettingMeta; v: Js
   );
 }
 
-/** The test cadence as rows (level + interval + unit) instead of a JSON string (UI review 1.6). */
-function SchedulesBody({ s, editable, onSave, onClear, onReplan }: {
-  s: Json; editable: boolean; onSave: (k: string, v: Json) => Promise<void>; onClear: (k: string) => void; onReplan: () => void;
-}) {
-  const stored = s.resolved?.test_cadence;
-  const [rows, setRows] = useState<CadenceRow[]>(() => cadenceRows(stored?.value));
-  // reset the rows only when the stored cadence really changes (any settings reload hands over
-  // a new object, and must not throw away an edit in progress)
-  const storedJson = JSON.stringify(stored?.value ?? null);
-  useEffect(() => { setRows(cadenceRows(JSON.parse(storedJson))); }, [storedJson]);
-  const { error } = cadenceValue(rows);
-  const unused = CADENCE_LEVELS.filter((l) => !rows.some((r) => r.level === l));
-  const upd = (i: number, p: Partial<CadenceRow>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...p } : r)));
-  const budget = PROJECT_SETTINGS.find((d) => d.key === "test_budget_pct")!;
-  return (
-    <>
-      <div className="pop-head"><b>Test schedule</b><span className="faint">from {stored?.source ?? "default"}</span></div>
-      <div className="pop-body">
-        <div className="setting-label" style={{ marginBottom: 6 }}>Test cadence <Help testid="help-test_cadence">
-          <span className="help-p">How often the formal tests of each level run again on their own. Only nodes that are ready for test or live are scheduled. Code can run "when it lands" (as each change is accepted).</span>
-          <span className="help-p">Defaults: code when it lands, components every 2 h, containers every 4 h, contexts every 12 h, the full project every 24 h. Removing a row returns that level to its default. A component, container or context row can be set to off: that level then has no timer of its own (the full-project run still tests everything beneath it). The daily full-project run is always kept.</span>
-          <span className="help-p">Shorter intervals catch regressions sooner but use more of the cluster (see the share below).</span>
-        </Help></div>
-        <div className="rows-editor" data-testid="cadence-rows">
-          {rows.map((r, i) => (
-            <div key={r.level} className="row" data-testid={`cadence-${r.level}`}>
-              <select className="input" value={r.level} disabled={!editable} onChange={(e) => upd(i, { level: e.target.value as CadenceRow["level"], onLanding: false, off: false })} name={`kh-cad-level-${i}`}>
-                {[r.level, ...unused].map((l) => <option key={l} value={l}>{l}</option>)}
-              </select>
-              {r.level === "code" && (
-                <label className="row" style={{ gap: 4, fontSize: 12 }}><input type="checkbox" checked={!!r.onLanding} disabled={!editable} onChange={(e) => upd(i, { onLanding: e.target.checked })} /> when it lands</label>
-              )}
-              {canBeOff(r.level) && (
-                <label className="row" style={{ gap: 4, fontSize: 12 }}><input type="checkbox" checked={!!r.off} disabled={!editable} onChange={(e) => upd(i, { off: e.target.checked })} data-testid={`cadence-${r.level}-off`} /> off</label>
-              )}
-              {!(r.level === "code" && r.onLanding) && !(r.off && canBeOff(r.level)) && (
-                <>
-                  <span className="faint">every</span>
-                  <input className="input" inputMode="decimal" style={{ width: 70 }} value={r.every} disabled={!editable} onChange={(e) => upd(i, { every: e.target.value })} data-testid={`cadence-${r.level}-every`} name={`kh-cad-every-${i}`} autoComplete="off" />
-                  <select className="input" value={r.unit} disabled={!editable} onChange={(e) => upd(i, { unit: e.target.value })} data-testid={`cadence-${r.level}-unit`} name={`kh-cad-unit-${i}`}>
-                    {UNITS.map((u) => <option key={u.value} value={u.value}>{u.value}</option>)}
-                  </select>
-                </>
-              )}
-              <span className="spacer" />
-              <button className="btn sm ghost-btn" disabled={!editable} onClick={() => setRows(rows.filter((_, j) => j !== i))} aria-label={`Remove ${r.level}`} data-testid={`cadence-${r.level}-remove`}>Remove</button>
-            </div>
-          ))}
-          {error && <div className="field-error" data-testid="cadence-error">{error}</div>}
-          <div className="row">
-            {unused.length > 0 && <button className="btn sm" disabled={!editable} data-testid="cadence-add"
-              onClick={() => setRows([...rows, { level: unused[0], every: "1", unit: "hours", onLanding: unused[0] === "code" }])}>+ Add a level</button>}
-            <span className="spacer" />
-            {String(stored?.source ?? "").startsWith("project:") && <button className="btn sm ghost-btn" onClick={() => onClear("test_cadence")}>Reset</button>}
-            <button className="btn sm primary" disabled={!editable || !!error} data-testid="cadence-save" onClick={() => onSave("test_cadence", cadenceValue(rows).value).then(onReplan)}>Save cadence</button>
-          </div>
-        </div>
-        <SettingRow d={budget} v={s.resolved?.test_budget_pct} editable={editable} onSave={(v) => onSave("test_budget_pct", v)} onClear={() => onClear("test_budget_pct")} />
-      </div>
-      <div className="pop-foot"><span className="faint">Saving re-plans the schedules.</span><span className="spacer" /><button className="btn sm" onClick={onReplan} data-testid="replan-schedules">Re-plan now</button></div>
-    </>
-  );
-}
-
-function ScheduleBody({ x, onChange }: { x: Json; onChange: () => void }) {
-  const toast = useToast();
-  return (
-    <>
-      <div className="pop-head"><b className="mono">{x.target}</b><span className={`badge ${x.enabled ? "pass" : ""}`}>{x.enabled ? "on" : "off"}</span>
-        <Help testid="help-schedule"><span className="help-p">One planned, repeating run. The interval comes from the test cadence on the Test schedule node; change it there. Default: on. Pause stops this one schedule until you resume it; the daily full-project run cannot be paused. Test now queues one run at once without changing the schedule.</span></Help></div>
-      <div className="pop-body" data-testid={`sched-${x.target}`}>
-        <div className="faint">every {hours(x.interval_secs)} · next {x.next_due ? relTime(x.next_due) : "—"}{x.always ? " · always kept" : ""}</div>
-        {!x.enabled && x.disabled_reason && <div className="faint" data-testid="sched-off-reason">Off: {x.disabled_reason === "paused" ? "paused by a person" : x.disabled_reason}</div>}
-        {x.waiting_since && <div className="field-error" data-testid="sched-waiting">Its last run was queued {relTime(x.waiting_since)} and still waits: nothing has taken it. Where this installation does not run the project's tests, a worker of the project takes the run, or reports a full set of results from outside. No further run is queued while it waits ({x.skipped ?? 0} not queued so far).</div>}
-      </div>
-      <div className="pop-foot">
-        {!x.always && <button className="btn sm ghost-btn" onClick={() => api.setScheduleEnabled(x._key, !x.enabled).then(onChange)}>{x.enabled ? "Pause" : "Resume"}</button>}
-        <span className="spacer" />
-        {(x.action === "test_run" || !x.action) && <button className="btn sm" onClick={() => api.testNow(x.target).then(() => toast("success", "Test run queued"))}>Test now</button>}
-      </div>
-    </>
-  );
-}
-
-/** Backups (H-30): how often, and where a backup of the whole hub (database and object store)
- *  goes. The schedule of kind `backup` drives both; the destination is one choice for the whole
- *  installation, made by the system admin. */
 function BackupBody({ v, editable, admin, onSave }: { v: Json; editable: boolean; admin: boolean; onSave: (v: Json) => void }) {
   const toast = useToast();
   const [draft, setDraft] = useState(String(v?.value ?? 24));
@@ -564,7 +691,7 @@ function BackupBody({ v, editable, admin, onSave }: { v: Json; editable: boolean
   const whole = status?.destination?.kind === "folder" || status?.destination?.kind === "s3";
   return (
     <>
-      <div className="pop-head"><b>Backups</b><span className="faint">from {v?.source ?? "default"}</span></div>
+      <div className="pop-head"><CfgTitle kind="backup" type="Process" name="Backups" /></div>
       <div className="pop-body">
         <div className="setting-row">
           <div className="setting-label">Back up every (hours) <Help testid="help-db_backup_hours"><span className="help-p">How often this project's graph is copied into storage, so it survives the loss of the database. Default: every 24 hours. 0 turns scheduled backups off (you can still back up by hand).</span></Help></div>
@@ -663,7 +790,7 @@ function ObjectStoreBody({ state, admin, onChanged }: { state: { chosen: Json; l
   };
   return (
     <>
-      <div className="pop-head"><b>Object store</b>
+      <div className="pop-head"><CfgTitle kind="storage" type="Process" name="Object store" />
         <Help testid="help-object_store">
           <span className="help-p">Built artifacts, large source files and backups are kept in an object store; the graph holds only their hash and where they are. Default: this hub's own disk.</span>
           <span className="help-p">Choose the object store that runs in this cluster (SeaweedFS), or your own S3 bucket: any S3-compatible store, with its endpoint, bucket and keys. The secret key is stored encrypted and never shown again.</span>
@@ -740,7 +867,7 @@ function GitBody({ s, editable, onSave, onClear }: { s: Json; editable: boolean;
   const lastPull = (plan?.state?.pulled ?? []).slice(-1)[0];
   return (
     <>
-      <div className="pop-head"><b>Git sync</b><Help testid="help-git">
+      <div className="pop-head"><CfgTitle kind="git" type="Process" name="Git sync" /><Help testid="help-git">
         <span className="help-p">Kodehub is the source of truth, and the Kodehub CLI keeps a Git repository in step with it, in both directions. The CLI runs on your machine: Kodehub's servers never reach into Git.</span>
         <span className="help-p">Push: one sync is one Git commit, and nothing is synced before it is complete. A release is synced once it is frozen, built, and every test and use case passes, and its commit is tagged with the release label. Default: every release, patches included.</span>
         <span className="help-p">Pull: a commit made in Git becomes a work item, labelled with the release it was made against. Kodehub does not overwrite its own code: an agent applies, adapts or rejects the change, and its tests must pass.</span>
@@ -816,7 +943,7 @@ function Credentials({ project, me, onChange }: { project: string; me: Json; onC
   };
   return (
     <>
-      <div className="pop-head"><b>Credentials</b><Help testid="help-credentials"><span className="help-p">Model and Git credentials. Stored encrypted; never shown again, never logged. Agents receive them only for the duration of a task. A credential on this project wins over one on your account.</span></Help></div>
+      <div className="pop-head"><CfgTitle kind="credentials" type="Access" name="Credentials" /><Help testid="help-credentials"><span className="help-p">Model and Git credentials. Stored encrypted; never shown again, never logged. Agents receive them only for the duration of a task. A credential on this project wins over one on your account.</span></Help></div>
       <div className="pop-body" data-testid="credentials">
         {[...proj, ...mine].map((c) => (
           <div key={c.id} className="row" data-testid={`credential-${c.label || c.kind}`}>{c.label && <b>{c.label}</b>}<span className="chip">{c.kind.replace("_", " ")}</span><span className="faint">{c.scope} · …{c.fingerprint}</span><span className="spacer" />
@@ -884,7 +1011,7 @@ function AgentUsers({ project, onChange, required, editable, onRequired }: { pro
   const workers = agents.filter((a) => a.worker);
   return (
     <>
-      <div className="pop-head"><b>External agents (MCP)</b><Help testid="help-mcp"><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements and start tests; they never change code or deploy.</span></Help></div>
+      <div className="pop-head"><CfgTitle kind="mcp" type="Access" name="External agents (MCP)" /><Help testid="help-mcp"><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements and start tests; they never change code or deploy.</span></Help></div>
       <div className="pop-body" data-testid="agent-users">
         {agents.map((a) => {
           const stop = suspended.find((x) => x.agent === idOf(a));
@@ -1000,7 +1127,7 @@ function ReleasesBody({ versions, onChanged }: { versions: Release[]; onChanged?
   const badSuffix = !suffixOk(pre) || !suffixOk(build);
   return (
     <>
-      <div className="pop-head"><b>Releases</b><Help testid="help-releases"><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. It is open while work goes into it, and frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. An open release whose tests have not all passed is the candidate release. A fix to a frozen release is a hotfix: a new release based on it. Numbers you leave empty are filled from the previous release: the same major and minor, patch plus one.</span></Help></div>
+      <div className="pop-head"><CfgTitle kind="releases" name="Releases" /><Help testid="help-releases"><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. It is open while work goes into it, and frozen (never changed again) once it is deployed beyond the lowest environment, or by hand. An open release whose tests have not all passed is the candidate release. A fix to a frozen release is a hotfix: a new release based on it. Numbers you leave empty are filled from the previous release: the same major and minor, patch plus one.</span></Help></div>
       <div className="pop-body" data-testid="releases-drawer">
         {versions.map((v) => (
           <div key={v._key} className="pop-row-main static" data-testid={`release-${v.label}`}>
@@ -1055,7 +1182,8 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: R
   useEffect(() => { setRelabel(null); }, [live._key]);
   return (
     <>
-      <div className="pop-head"><b>Release {live.label}</b>{live.name && <span className="faint">{live.name}</span>}
+      <div className="pop-head"><CfgTitle kind="release" type="Release" name={live.label} />{live.name && <span className="faint">{live.name}</span>}
+        <span className="spacer" />
         {detail?.candidate && <span className="badge ghost" data-testid={`release-candidate-${live.label}`} title="An open release whose tests have not all passed">candidate</span>}
         <span className={`badge ${live.state === "open" ? "risk" : "pass"}`} data-testid={`release-state-${live.label}`}>{live.state}</span>
         <Help testid="help-release"><span className="help-p">One release: the full snapshot of the project under this label. Deploy puts it into the lowest environment; deploying it any further freezes it for good. Freeze does the same by hand. A frozen release is fixed only by a hotfix, which is a new release based on it. Verify recomputes the root hash from everything in the release and compares it with the stored one.</span></Help></div>
@@ -1149,11 +1277,19 @@ function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; 
   };
   return (
     <>
-      <div className="pop-head"><b>{String(env.name).toUpperCase()}</b>{live.requires_human_approval && <span className="chip">needs your sign-off</span>}
+      <div className="pop-head"><CfgTitle kind="env" type="Environment" name={String(env.name).toUpperCase()} /><span className="spacer" />{live.requires_human_approval && <span className="pill risk">needs your sign-off</span>}
         <Help testid="help-env"><span className="help-p">An environment a release runs in. Releases move up one environment at a time: each deployment must pass that environment's gate (the checks are listed here after a deployment), and an environment marked "needs your sign-off" also waits for a person to approve. Rollback puts back the release that ran here before. Default order: dev, test, qa, preprod, prod, with sign-off on prod only.</span></Help></div>
       <div className="pop-body" data-testid={`env-${env.name}`}>
-        <div>Running: <b data-testid={`env-${env.name}-release`}>{running.length ? running.map((d) => nameOf(d.release)).join(", ") : "—"}</b>
-          {running[0]?.finished_at && <span className="faint"> · {relTime(running[0].finished_at)}</span>}</div>
+        {/* every field shows, even before anything is deployed (12.8) */}
+        <dl className="env-fields" data-testid="env-fields">
+          <dt>Running</dt><dd><b data-testid={`env-${env.name}-release`}>{running.length ? running.map((d) => nameOf(d.release)).join(", ") : "—"}</b></dd>
+          <dt>Status</dt><dd>{waiting.length ? "waiting for sign-off" : failed.length && !running.length ? "last deployment failed" : running.length ? "running" : "nothing deployed yet"}</dd>
+          <dt>Last deployed</dt><dd>{running[0]?.finished_at ? relTime(running[0].finished_at) : "never"}</dd>
+          <dt>Comes from</dt><dd>{i > 0 ? String(envs[i - 1].name).toUpperCase() : "a release (the lowest environment)"}</dd>
+          <dt>Promotes to</dt><dd>{i < envs.length - 1 ? String(envs[i + 1].name).toUpperCase() : "— (the top of the chain)"}</dd>
+          <dt>Holds</dt><dd>{live.max_releases ? `at most ${live.max_releases} release${live.max_releases === 1 ? "" : "s"}` : "any number of releases"}</dd>
+          <dt>Sign-off</dt><dd>{live.requires_human_approval ? "a person approves each deployment" : "not needed"}</dd>
+        </dl>
         {waiting.map((d) => (
           <div className="row" key={d._key} data-testid="awaiting-approval">
             <span style={{ flex: 1 }}>{nameOf(d.release)} waits for your approval <span className="faint">{d.reason}</span></span>
@@ -1170,6 +1306,7 @@ function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; 
           </div>
         ))}
         <GateReport gate={gate} />
+        <EnvChain envs={envs} current={env.name} onChanged={onChanged} />
       </div>
       <div className="pop-foot wrap">
         {below && (
@@ -1188,5 +1325,98 @@ function EnvBody({ env, envs, versions, onChanged }: { env: Json; envs: Json[]; 
         )}
       </div>
     </>
+  );
+}
+
+/** Every ephemeral container definition (12.6): what each is for, and how many may run. */
+function EphemeralBody({ defs, limits }: { defs: Json[]; limits?: Json }) {
+  return (
+    <>
+      <div className="pop-head"><CfgTitle kind="ephemeral" name="Ephemeral containers" />
+        <Help testid="help-ephemeral"><span className="help-p">Containers started for one job and removed when it ends: a test run, a build, an agent's task. Each definition says what it is for, which languages it has, what it needs and which image it starts from.</span>
+          <span className="help-p">Test containers are deterministic: no model is called while a test runs. The test author agent adds a test definition when a test needs one.</span></Help></div>
+      <div className="pop-body" data-testid="ephemeral">
+        {defs.map((c) => (
+          <div key={c.name} className="pop-row-main static" data-testid={`ephemeral-${c.name}`}>
+            <b className="mono">{c.name}</b><span className="faint">{PURPOSE[c.purpose] ?? c.purpose} · {(c.layers ?? []).filter((l: string) => l !== "core").join(", ") || "no language"}</span>
+          </div>
+        ))}
+        <div className="cfg-section-title">At most at one time</div>
+        <dl className="env-fields">
+          {["test", "build", "agent"].map((k) => <><dt key={`t${k}`}>{PURPOSE[k]}</dt><dd key={`d${k}`}>{limits?.[k] ?? "no limit"}</dd></>)}
+        </dl>
+        <p className="faint small">Set for the whole installation by its admin (the ephemeral_containers setting).</p>
+        <p className="faint small" data-testid="platform-limits">{PLATFORM_LIMITS}</p>
+      </div>
+    </>
+  );
+}
+
+/** One ephemeral container definition: its purpose, languages, requirements and image. */
+function ContainerBody({ c }: { c: Json }) {
+  const langs = (c.layers ?? []).filter((l: string) => l !== "core");
+  return (
+    <>
+      <div className="pop-head"><CfgTitle kind="container" type="Ephemeral container" name={c.name} /><span className="spacer" />
+        <span className="pill accent">{PURPOSE[c.purpose] ?? c.purpose}</span>{langs.map((l: string) => <span key={l} className="pill">{l}</span>)}
+        <Help testid="help-test-container">{PLATFORM_HELP.map((t, i) => <span key={i} className="help-p">{t}</span>)}</Help></div>
+      <div className="pop-body" data-testid={`container-${c.name}`}>
+        {c.description && <p className="faint" style={{ marginTop: 0 }}>{c.description}</p>}
+        <dl className="env-fields">
+          <dt>Purpose</dt><dd>{PURPOSE[c.purpose] ?? c.purpose}</dd>
+          <dt>Languages</dt><dd>{langs.join(", ") || "—"}</dd>
+          <dt>Requires</dt><dd className="mono">{(c.requires ?? []).join(", ") || "—"}</dd>
+          <dt>Layers</dt><dd className="mono">{(c.layers ?? []).join(" + ")}</dd>
+          <dt>Image</dt><dd className="mono">{c.image}</dd>
+          <dt>From</dt><dd>{registryOf(c.image)}</dd>
+          <dt>Defined</dt><dd>{c.source === "built in" ? "built into Kodehub" : c.source === "default" ? "a default of Kodehub" : `by ${c.updated_by ?? "an agent"}`}</dd>
+        </dl>
+        <p className="faint small">{c.purpose === "test" ? "Test author agents add and change test definitions when a test needs one; the image prefix and tag of Kodehub's own images are installation settings." : "Built into Kodehub; its image follows the installation's image settings."}</p>
+      </div>
+    </>
+  );
+}
+
+/** The chain of environments, lowest first (12.8): what promotes to what. A person can take an
+ *  environment out (a customer without pre-prod), add one after this one, and say which need a
+ *  sign-off. It is the project's `environments` setting. */
+function EnvChain({ envs, current, onChanged }: { envs: Json[]; current: string; onChanged?: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const list = envs.map((e) => ({ name: e.name, max_releases: e.max_releases ?? null, ...(e.requires_human_approval ? { requires_human_approval: true } : {}) }));
+  const i = list.findIndex((e) => e.name === current);
+  const save = async (next: Json[], what: string) => {
+    setBusy(true);
+    try { await api.setSetting(`project:${session.project()}`, "environments", next); toast("success", what); onChanged?.(); }
+    catch (e) { toast("error", (e as Error).message); } finally { setBusy(false); }
+  };
+  const bad = name.trim() && (!/^[a-z][a-z0-9-]{0,19}$/.test(name.trim()) ? "lower-case letters, digits and -, starting with a letter" : list.some((e) => e.name === name.trim()) ? "that environment exists" : null);
+  return (
+    <div className="env-chain" data-testid="env-chain">
+      <div className="cfg-section-title">Promotion chain <Help testid="help-env-chain"><span className="help-p">A release moves up this chain one environment at a time, left to right: each deployment passes that environment's gate, and one marked for sign-off also waits for a person. Any environment can be taken out (for example pre-prod, when there is none) except the lowest, and one can be added after any other.</span></Help></div>
+      <div className="chain-row">
+        {list.map((e, j) => (
+          <span key={e.name} className={`chain-step ${e.name === current ? "on" : ""}`}>{j > 0 && <span className="faint">→</span>}<span className="pill">{e.name.toUpperCase()}</span></span>
+        ))}
+      </div>
+      <div className="row wrap" style={{ gap: 6 }}>
+        <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+          <input type="checkbox" checked={!!list[i]?.requires_human_approval} disabled={busy} data-testid="env-signoff" name="kh-env-signoff"
+            onChange={(e) => save(list.map((x, j) => j === i ? { ...x, requires_human_approval: e.target.checked } : x), e.target.checked ? "Sign-off needed" : "No sign-off")} />
+          Needs a person's sign-off
+        </label>
+        <span className="spacer" />
+        {i > 0 && list.length > 2 && (
+          <button type="button" className="btn sm ghost-btn" disabled={busy} data-testid="env-remove"
+            onClick={() => window.confirm(`Take ${current.toUpperCase()} out of the chain? Releases then go from ${list[i - 1].name.toUpperCase()} straight to ${list[i + 1]?.name.toUpperCase() ?? "nowhere"}.`) && save(list.filter((_, j) => j !== i), `${current} taken out`)}>Take {current.toUpperCase()} out</button>
+        )}
+      </div>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim() && !bad) save([...list.slice(0, i + 1), { name: name.trim(), max_releases: null }, ...list.slice(i + 1)], `${name.trim()} added`).then(() => setName("")); }} autoComplete="off">
+        <input className="input" placeholder={`a new environment after ${current}`} value={name} onChange={(e) => setName(e.target.value)} name="kh-env-new" data-testid="env-new" autoComplete="off" />
+        <button className="btn sm" disabled={busy || !name.trim() || !!bad} data-testid="env-add">Add after {current.toUpperCase()}</button>
+      </form>
+      {bad && <div className="field-error">{bad}</div>}
+    </div>
   );
 }

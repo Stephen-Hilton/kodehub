@@ -466,3 +466,15 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
 - Does the add-component flow in the container lightbox work correctly? (9.11)
 - Release workflow and environment promotion workflow need a deeper design pass. (12.8, 15.2)
 - The owner has no orphan fixtures to test the orphan view; create test data. (10.2)
+
+---
+
+## 17. Bug reporter and test validity
+
+### 17.1 Bug reporter: every real bug becomes a permanent test
+- **Desired:** A "bug reporter" that accepts a new bug report or an error message and turns it into a test attached to the correct C4 object (context, container, component or code).
+- Every time there is a real bug, a test is built for it. That test becomes **required for all future releases**, so the bug never comes back.
+
+### 17.2 Obsolete bug tests
+- The one thing to watch for: a bug's test can become obsolete because of a change elsewhere. Example: a web element bug where a line is the wrong color gets a test for that color; later, "skins" make line color dynamic, and the old test is no longer valid.
+- **Desired:** An agent that periodically combs through the tests (for example, before each release) to keep them 100% valid: it flags or retires tests that a later change has made obsolete.

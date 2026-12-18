@@ -1550,13 +1550,47 @@ impl Store {
                     .project_id()
                     .filter(|_| p["import"] != true && !tested_outside)
                 {
+                    // "test every time it is updated" (UI review 14.4, D-175): code unless
+                    // turned off, and any node above it a person turned on
+                    let on_update = self
+                        .setting(&project, "test_on_update")
+                        .await
+                        .unwrap_or(Value::Null);
+                    let mut above = std::collections::BTreeSet::new();
                     for sym in accepted.keys() {
                         let id = match g.symbols.get(sym).map(|s| s.kind) {
                             Some(Kind::Test) => format!("tests/{sym}"),
                             _ => format!("code/{sym}"),
                         };
+                        if on_update.as_object().is_some_and(|m| !m.is_empty()) {
+                            for a in self
+                                .ancestors(&id)
+                                .await
+                                .unwrap_or_default()
+                                .into_iter()
+                                .skip(1)
+                            {
+                                // the project node is the scope `project`
+                                let key = if a.starts_with("projects/") {
+                                    "project".to_string()
+                                } else {
+                                    a
+                                };
+                                if on_update[&key] == true {
+                                    above.insert(key);
+                                }
+                            }
+                        }
+                        if on_update[&id] == false {
+                            continue;
+                        }
                         if let Err(e) = self.trigger(&project, "version_landed", &id, by).await {
                             tracing::warn!("work item {wi}: no test trigger for {sym}: {e}");
+                        }
+                    }
+                    for node in above {
+                        if let Err(e) = self.trigger(&project, "updated", &node, by).await {
+                            tracing::warn!("work item {wi}: no test trigger for {node}: {e}");
                         }
                     }
                 }

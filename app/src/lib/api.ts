@@ -448,9 +448,13 @@ export const api = {
   /** One release with whether it is the candidate release and whether everything passed. */
   release: (id: string) => call<Release>("GET", `/api/releases/${releaseKey(id)}`),
   /** Numbers left out are filled by the server from the previous release (patch plus one). */
-  newRelease: (r: { name?: string; major?: number; minor?: number; patch?: number; prerelease?: string; build_metadata?: string; based_on?: string }) =>
+  newRelease: (r: { name?: string; major?: number; minor?: number; patch?: number; prerelease?: string; build_metadata?: string; based_on?: string; addresses?: string[]; promotion?: { passing_runs: number; approver?: string } }) =>
     call<Release>("POST", "/api/releases", r),
   /** Change an open release's whole label (`1.2.3-beta.1+win64`, or the short `1.2.3a`). */
+  /** Change what an open release addresses or its promotion rule (15.2). */
+  patchRelease: (id: string, patch: Json) => call<Release>("PATCH", `/api/releases/${releaseKey(id)}`, patch),
+  /** Approve a release candidate as released (it is frozen). */
+  approveRelease: (id: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/approve`, {}),
   relabelRelease: (id: string, version: string) => call<Release>("PATCH", `/api/releases/${releaseKey(id)}`, { version }),
   verifyRelease: (id: string) => call<Json>("GET", `/api/releases/${releaseKey(id)}/verify`),
   freezeRelease: (id: string, reason: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/freeze`, { reason }),
