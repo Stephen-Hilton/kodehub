@@ -302,11 +302,12 @@ function Shell({ me }: { me: Json }) {
   }, [cy]);
   // Show in graph: the map unfolds the boxes around the node, moves it into view and makes it
   // pulse; its lightbox opens once it is on screen (9.6)
-  const [focus, setFocus] = useState<{ id: string; n: number } | null>(null);
-  const goToNode = (id: string) => {
+  const [focus, setFocus] = useState<{ id: string; n: number; from?: string } | null>(null);
+  /** `from`: the node it was asked from (a dependency), which is highlighted too, with the line. */
+  const goToNode = (id: string, from?: string) => {
     setScreen("map");
     setSelected(null);
-    setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 }));
+    setFocus((f) => ({ id, from, n: (f?.n ?? 0) + 1 }));
   };
 
   return (
@@ -391,7 +392,7 @@ function Shell({ me }: { me: Json }) {
             {symbolKey && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={460} onClose={() => setSelected(null)} testid="node-overlay">
                 <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
-                  onNavigate={(id) => goToNode(id)} onOpenTest={(key, name) => setTestBox({ key, name })} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
+                  onNavigate={(id) => goToNode(id, selected.id)} onOpenTest={(key, name) => setTestBox({ key, name })} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
               </Popover>
             )}
             {testBox && screen === "map" && (

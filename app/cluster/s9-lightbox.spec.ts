@@ -108,6 +108,20 @@ test("a dependency opens beside its node, never on top of it", async ({ page }) 
   expect(overlap).toBe(false);
 });
 
+test("a dependency followed: the node it came from, the line between them and the dependency all light up", async ({ page }) => {
+  await tap(page, "verify_credentials");
+  await page.getByTestId("node-overlay").locator(".link-item", { hasText: "UserStore::find_user" }).first().click();
+  const lit = () => page.evaluate(() => {
+    const c = (window as unknown as { __kodehubCy: Cy }).__kodehubCy;
+    return { to: c.nodes(".focus").map((n) => n.data("label")), from: c.nodes(".focus-from").map((n) => n.data("label")),
+      line: c.edges(".focus").map((e) => `${e.source().data("label")}>${e.target().data("label")}`) };
+  });
+  await expect.poll(lit, { timeout: 7000, intervals: [100] }).toEqual({ to: ["UserStore::find_user"], from: ["verify_credentials"], line: ["verify_credentials>UserStore::find_user"] });
+  await shot(page, "s9-dependency-lit.png");
+  // and it all goes quiet after a few seconds
+  await expect.poll(lit, { timeout: 12000, intervals: [500] }).toEqual({ to: [], from: [], line: [] });
+});
+
 test("Requirements: merge candidates open, list every piece, and offer which to keep; the panel is titled", async ({ page }) => {
   await page.getByTestId("tab-requirements").click();
   const merge = page.getByTestId("insight-merge");

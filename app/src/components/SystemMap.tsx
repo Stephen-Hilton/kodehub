@@ -195,6 +195,12 @@ function style(): StylesheetJson {
     { selector: "edge.e-project_context", style: { "line-color": "rgba(139,155,255,0.28)", width: 1.4, "target-arrow-shape": "none", "curve-style": "straight", "target-distance-from-node": 34 } },
     { selector: "edge.e-exercises", style: { "line-style": "dotted", "line-color": "rgba(251,191,36,0.55)", "target-arrow-color": "rgba(251,191,36,0.8)" } },
     { selector: "edge.hl", style: { width: 2.2, opacity: 1 } },
+    // Show in graph from a dependency: the line between the two pulses with them
+    { selector: "edge.focus", style: { width: 4, opacity: 1, "line-color": "#fbbf24", "target-arrow-color": "#fbbf24", "line-style": "solid", "z-index": 99, "underlay-color": "#fbbf24", "underlay-opacity": 0.35, "underlay-padding": 5 } as never },
+    { selector: "edge.focus.focus-dim", style: { "underlay-opacity": 0.05, width: 2.5 } as never },
+    // ... and so does the node it was asked from, a little quieter
+    { selector: "node.focus-from", style: { "border-color": "#fbbf24", "border-width": 3, "underlay-color": "#fbbf24", "underlay-opacity": 0.35, "underlay-padding": 10, "underlay-shape": "round-rectangle" } as never },
+    { selector: "node.focus-from.focus-dim", style: { "underlay-opacity": 0.08 } as never },
   );
   return s;
 }
@@ -204,7 +210,7 @@ const DEPTH_LABELS = ["Contexts", "Containers", "Components", "Code"];
 export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey, focus, onFocused }: {
   /** A node to show a person (Show in graph): its boxes unfold, the view moves to it, and it
    *  pulses until they look at it. `n` changes on every request. */
-  focus?: { id: string; n: number } | null;
+  focus?: { id: string; n: number; from?: string } | null;
   /** The focused node is on screen: where to put its lightbox can now be measured. */
   onFocused?: (id: string) => void;
   data: MapData | null; selected: string | null; highlight: Set<string> | null; onSelect: (id: string | null, node?: MapNode) => void;
@@ -514,7 +520,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
           const hidden = el.hasClass("hidden");
           const collapsed = el.hasClass("collapsed");
           // a node being shown (Show in graph) keeps pulsing through a change of selection
-          const focused = (el.hasClass("focus") ? " focus" : "") + (el.hasClass("focus-dim") ? " focus-dim" : "");
+          const focused = (el.hasClass("focus") ? " focus" : "") + (el.hasClass("focus-from") ? " focus-from" : "") + (el.hasClass("focus-dim") ? " focus-dim" : "");
           el.data({ ...e.data, __node: byId.get(e.data.id as string) });
           // a colour that was cleared is taken off the drawn node too (data() only adds)
           if (e.data.color === undefined && el.data("color") !== undefined) el.removeData("color");
@@ -577,12 +583,14 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
   useEffect(() => {
     if (!focus || !data) return;
     const target = byId.get(focus.id);
+    const from = focus.from && focus.from !== focus.id ? byId.get(focus.from) : undefined;
     const around: string[] = [];
     for (let p = target?.parent; p; p = byId.get(p)?.parent) around.push(p);
+    for (let p = from?.parent; p; p = byId.get(p)?.parent) around.push(p);
     const folded = around.some((a) => !expanded.has(a));
     if (folded) setExpanded((s) => { const n = new Set(s); around.forEach((a) => n.add(a)); return n; });
     // tests and planted fixtures are drawn only with tests shown
-    const needTests = !!target && !shownOnMap(target, showTests);
+    const needTests = (!!target && !shownOnMap(target, showTests)) || (!!from && !shownOnMap(from, showTests));
     if (needTests) setShowTests(true);
     let stop = false, tries = 0;
     const timers: number[] = [];
@@ -596,8 +604,19 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         return;
       }
       // the node goes to the left third of the view, so its lightbox has room beside it
-      const z = Math.max(c.zoom(), 1);
-      const p = n.position();
+      const src = from ? c.getElementById(from.id) : undefined;
+      const both = src && src.nonempty() && src.visible() ? src : undefined;
+      // the line between them, either way round
+      const line = both ? n.edgesWith(both) : undefined;
+      let z = Math.max(c.zoom(), 1);
+      let p = n.position();
+      if (both) {
+        // both ends in view when they fit, the target still left of the middle
+        const a = both.position();
+        const span = Math.max(Math.abs(a.x - p.x) / (c.width() * 0.55), Math.abs(a.y - p.y) / (c.height() * 0.7), 1e-6);
+        z = Math.max(0.35, Math.min(z, 1 / span));
+        p = { x: (a.x + p.x) / 2, y: (a.y + p.y) / 2 };
+      }
       auto.current = true;
       let done = false;
       const arrived = () => {
@@ -606,10 +625,13 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
           auto.current = false;
           if (stop) return;
           onFocusedRef.current?.(focus.id);
-          c.nodes(".focus").removeClass("focus focus-dim");
+          c.elements(".focus, .focus-from").removeClass("focus focus-from focus-dim");
           n.addClass("focus");
-          for (let i = 1; i <= 8; i++) later(() => n.toggleClass("focus-dim", i % 2 === 1), i * 380);
-          later(() => n.removeClass("focus focus-dim"), 8000);
+          both?.addClass("focus-from");
+          line?.addClass("focus");
+          const all = n.union(both ?? c.collection()).union(line ?? c.collection());
+          for (let i = 1; i <= 8; i++) later(() => all.toggleClass("focus-dim", i % 2 === 1), i * 380);
+          later(() => all.removeClass("focus focus-from focus-dim"), 8000);
       };
       // another animation of the view may cut this one short: the pulse starts regardless
       c.animate({ zoom: z, pan: { x: c.width() * 0.3 - p.x * z, y: c.height() * 0.45 - p.y * z } } as never, { duration: 300, complete: arrived } as never);
