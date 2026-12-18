@@ -4,6 +4,40 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-180 Claude Code in the terminal uses an API key through a model proxy; the key never enters the pod
+- **Context:** D-177 gave a terminal pod the owner's subscription token, or nothing: with only
+  an API key, a person had to sign in to Claude Code by hand in every session. The owner asked
+  for a short-lived credential instead, and chose that Kodehub forward Claude Code's requests
+  and put the key in on the way out. The hub itself never reaches a model (A2, O-3,
+  `scripts/check-no-llm.sh`), and API keys are never given to the pod.
+- **Decision:**
+  - The short-lived credential is the pod's own terminal session (8 hours at most, ended when
+    the terminal closes). Without a subscription token but with an API key for the person, the
+    project or its owner, the pod gets `ANTHROPIC_BASE_URL=http://hosted-model-proxy.<ns>.svc:8790/p/<project>`
+    and `ANTHROPIC_AUTH_TOKEN=<its session>`; Claude Code signs its requests with the session.
+    `ANTHROPIC_API_KEY` is never set.
+  - `hosted-model-proxy` is the hosted-agent image run as `hosted-agent model-proxy` (hosted
+    layer, `llm = true`). For each request it asks the hub (`GET /api/terminal/model-key`) for
+    the key, showing the session and its own secret, then sends the request to the provider
+    with the key in place of the session and streams the answer back. Nothing of a request, an
+    answer, a session or a key is logged.
+  - The hub answers only when both are right: the proxy's secret (derived from the
+    installation's secret key, so nothing new is stored, and held in a Secret only the proxy
+    mounts) and a live session issued for a terminal (not an app sign-in, not a personal access
+    token). A pod asking itself gets 403.
+  - Like the agents' containers, the core starts the proxy: the first terminal that needs it
+    creates or updates its Deployment, Service and Secret (the orchestrator's Role may create
+    Deployments and Services, and change only `hosted-model-proxy`). A Local install needs no
+    new manifest or installer secret.
+- **Consequence:** Closing the terminal ends the use of the key at once. The proxy is made sure
+  of once per orchestrator process: if someone deletes it by hand, the next orchestrator start
+  puts it back. Claude Code reports a refused key as "Not logged in"; the greeting says which
+  credential the terminal uses. Tested on the cluster with a dummy key (the provider's own
+  `invalid x-api-key` came back through the proxy) and with a fake provider in a probe pod
+  (Claude Code signed with the session and printed the answer); not yet with a real key.
+
+---
+
 ## D-179 Design graph: a dragged node stays where it is let go; Show in graph points at the node
 - **Context:** Two problems the owner reported. (1) Every node dragged on the Design graph
   glided back when released. Review 8.2 made nodes snap into cells: a drop moved a node only

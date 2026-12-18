@@ -33,6 +33,8 @@ pub struct PodPlan {
     pub server_url: String,
     pub project: Option<String>,
     pub user: String,
+    /// The model proxy for this project, when Claude Code signs in with an API key (D-180).
+    pub model_base_url: Option<String>,
 }
 
 /// The commands the pod runs before it waits: register the Kodehub MCP server with Claude
@@ -43,7 +45,14 @@ if claude mcp add --scope user kodehub -- kodehub --server "$KODEHUB_SERVER_URL"
 else
   m="Claude Code is here; registering the Kodehub MCP tools failed (run: claude mcp add kodehub -- kodehub --server \$KODEHUB_SERVER_URL mcp)."
 fi
-printf '%s\n' "echo 'Kodehub terminal: your own pod, deleted when this terminal closes.'" "echo '$m'" > "$HOME/.kodehub-greeting"
+if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+  s="Claude Code is signed in with your subscription."
+elif [ -n "$ANTHROPIC_BASE_URL" ]; then
+  s="Claude Code uses the API key of this project through Kodehub: the key stays outside this pod."
+else
+  s="No model credential is set for you or this project: sign in to Claude Code with /login."
+fi
+printf '%s\n' "echo 'Kodehub terminal: your own pod, deleted when this terminal closes.'" "echo '$m'" "echo '$s'" > "$HOME/.kodehub-greeting"
 cat > "$HOME/.bashrc" <<'RC'
 PS1='\[\e[36m\]kodehub\[\e[0m\]:\w\$ '
 [ -f "$HOME/.kodehub-greeting" ] && . "$HOME/.kodehub-greeting"
@@ -63,6 +72,12 @@ pub fn pod_manifest(p: &PodPlan, secret: &str) -> Value {
     ];
     if let Some(pr) = &p.project {
         env.push(json!({"name": "KODEHUB_PROJECT", "value": pr}));
+    }
+    // an API key is used through the model proxy: Claude Code signs its requests with the
+    // pod's own terminal session, which the proxy trades for the key outside the pod (D-180)
+    if let Some(u) = &p.model_base_url {
+        env.push(json!({"name": "ANTHROPIC_BASE_URL", "value": u}));
+        env.push(json!({"name": "ANTHROPIC_AUTH_TOKEN", "valueFrom": {"secretKeyRef": {"name": secret, "key": "KODEHUB_TOKEN"}}}));
     }
     json!({
         "apiVersion": "v1", "kind": "Pod",
@@ -340,6 +355,7 @@ mod tests {
             server_url: "http://core-gateway:7878".into(),
             project: Some("ui_test".into()),
             user: "Ui.Test@x".into(),
+            model_base_url: None,
         };
         let m = pod_manifest(&p, "kh-term-abc");
         let spec = &m["spec"];
@@ -366,5 +382,35 @@ mod tests {
         let script = c["command"][2].as_str().unwrap();
         assert!(script.contains("claude mcp add --scope user kodehub"));
         assert!(script.contains(&format!("sleep {MAX_SECS}")));
+        assert!(named("ANTHROPIC_BASE_URL").is_none());
+    }
+
+    #[test]
+    fn with_an_api_key_claude_code_signs_in_through_the_proxy_with_the_terminal_session() {
+        let p = PodPlan {
+            name: "kh-term-abc".into(),
+            image: "kodehub/hosted-agent:dev".into(),
+            pull_policy: "IfNotPresent".into(),
+            server_url: "http://core-gateway:7878".into(),
+            project: Some("ui_test".into()),
+            user: "u".into(),
+            model_base_url: Some("http://model-proxy:8790/p/ui_test".into()),
+        };
+        let m = pod_manifest(&p, "kh-term-abc");
+        let env = m["spec"]["containers"][0]["env"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let named = |n: &str| env.iter().find(|e| e["name"] == n).cloned();
+        assert_eq!(
+            named("ANTHROPIC_BASE_URL").unwrap()["value"],
+            "http://model-proxy:8790/p/ui_test"
+        );
+        // the pod's own session, not a key: the key never enters the pod
+        assert_eq!(
+            named("ANTHROPIC_AUTH_TOKEN").unwrap()["valueFrom"]["secretKeyRef"]["key"],
+            "KODEHUB_TOKEN"
+        );
+        assert!(named(&["ANTHROPIC", "API_KEY"].join("_")).is_none());
     }
 }

@@ -12,6 +12,7 @@
 
 pub mod api;
 pub mod claude_code;
+pub mod model_proxy;
 
 use std::time::Duration;
 
@@ -54,6 +55,7 @@ pub const PRIVATE_ENV: &[&str] = &[
     "KODEHUB_GATEWAY_SECRET",
     "KODEHUB_WORKER_TOKEN",
     "KODEHUB_ORCHESTRATION_TOKEN",
+    "KODEHUB_MODEL_PROXY_SECRET",
 ];
 
 /// The private variables found in `names`.

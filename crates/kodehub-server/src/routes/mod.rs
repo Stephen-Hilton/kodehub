@@ -10,6 +10,7 @@ pub mod docs;
 pub mod graph;
 pub mod hub;
 pub mod identity;
+pub mod model_proxy;
 pub mod oauth;
 pub mod ontology;
 pub mod ops;
@@ -488,6 +489,7 @@ pub fn api() -> Router<AppState> {
         // embedded terminal
         .route("/api/terminal", get(terminal::ws))
         .route("/api/terminal/mcp-command", get(terminal::mcp_command))
+        .route("/api/terminal/model-key", get(terminal::model_key))
         // settings
         .route("/api/settings", get(settings::get).put(settings::put))
         .route("/api/settings/agents", patch(settings::patch_agents))

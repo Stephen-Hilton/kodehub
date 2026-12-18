@@ -42,6 +42,27 @@ async fn main() -> anyhow::Result<()> {
         print!("{}", String::from_utf8_lossy(&out.stdout));
         return Ok(());
     }
+    // `hosted-agent model-proxy`: the model proxy for terminal pods (D-180)
+    if argv.get(1).map(String::as_str) == Some("model-proxy") {
+        let need = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("{k} is required"))
+        };
+        let cfg = kodehub_hosted_agent::model_proxy::ProxyConfig::new(
+            &need("KODEHUB_HUB_URL")?,
+            &need("KODEHUB_MODEL_PROXY_SECRET")?,
+            &std::env::var("KODEHUB_MODEL_UPSTREAM").unwrap_or_else(|_| {
+                kodehub_hosted_agent::model_proxy::DEFAULT_UPSTREAM.to_string()
+            }),
+        )?;
+        let port = std::env::var("KODEHUB_MODEL_PROXY_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(8790);
+        return kodehub_hosted_agent::model_proxy::serve(cfg, port).await;
+    }
     let a = Args::parse();
     anyhow::ensure!(known_role(&a.role), "unknown role `{}`", a.role);
     // an agent is a client of the API: with the hub's own data within reach it does not start

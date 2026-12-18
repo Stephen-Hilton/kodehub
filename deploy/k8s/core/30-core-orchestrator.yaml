@@ -38,6 +38,21 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "delete", "get"]
+  # the model proxy terminal pods reach the model through (hosted-model-proxy, D-180)
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["hosted-model-proxy"]
+    verbs: ["get", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["hosted-model-proxy"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

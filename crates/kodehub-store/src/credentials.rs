@@ -86,6 +86,16 @@ fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
+/// The secret the model proxy proves itself to the hub with (D-180): derived from the
+/// installation's secret key, so the hub needs nothing stored, and it changes when that key does.
+pub fn model_proxy_secret() -> Result<String> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(secret_key()?);
+    h.update(b"kodehub model proxy v1");
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Load (or create) the encryption key.
 pub fn secret_key() -> Result<[u8; 32]> {
     let bad = |m: String| StoreError::Invalid(format!("secret key: {m}"));

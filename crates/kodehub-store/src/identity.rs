@@ -538,6 +538,23 @@ impl Store {
         Ok(token)
     }
 
+    /// The person whose terminal pod holds `token`: only a live session issued for a terminal
+    /// (D-177) answers, so a sign-in from the app or a personal access token never does.
+    pub async fn terminal_session_user(&self, token: &str) -> Result<String> {
+        let refuse = || StoreError::Invalid("not a terminal session".into());
+        if !token.starts_with(SESSION_PREFIX) {
+            return Err(refuse());
+        }
+        let s = self
+            .g_get(SESSIONS, &token_key(token))
+            .await?
+            .ok_or_else(refuse)?;
+        if s["purpose"] != "terminal" || expired(&s["expires_at"]) {
+            return Err(refuse());
+        }
+        Ok(s["user"].as_str().unwrap_or_default().to_string())
+    }
+
     pub async fn logout(&self, token: &str) -> Result<()> {
         let key = token_key(token);
         match self

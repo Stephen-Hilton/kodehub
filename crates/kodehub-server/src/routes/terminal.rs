@@ -36,6 +36,60 @@ pub async fn mcp_command(State(s): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({"command": cmd})))
 }
 
+/// Header the model proxy proves itself with (D-180).
+pub const MODEL_PROXY_HEADER: &str = "x-kodehub-model-proxy";
+
+/// The project's API key, for the model proxy only (D-180). Claude Code in a terminal pod
+/// signs its model requests with the pod's terminal session; the proxy, which runs apart from
+/// the hub and from the pod, asks here for the key and sends the request on with it. Both must
+/// be shown: the proxy's own secret (which no pod has) and a live terminal session, so the key
+/// never reaches the pod, and closing the terminal ends its use.
+pub async fn model_key(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::Extension(p): axum::Extension<crate::auth::ProjectCtx>,
+    axum::Extension(who): axum::Extension<kodehub_store::Principal>,
+) -> ApiResult<Value> {
+    use crate::error::ApiError;
+    let want = kodehub_store::credentials::model_proxy_secret()
+        .map_err(|_| ApiError::not_found("no model proxy is configured"))?;
+    let given = headers
+        .get(MODEL_PROXY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !same(given.as_bytes(), want.as_bytes()) {
+        return Err(ApiError::forbidden(
+            "only the model proxy reads a model key",
+        ));
+    }
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let user = s
+        .store
+        .terminal_session_user(token)
+        .await
+        .map_err(|_| ApiError::forbidden("only a terminal session uses the model proxy"))?;
+    if user != who.user {
+        return Err(ApiError::forbidden(
+            "only a terminal session uses the model proxy",
+        ));
+    }
+    match s.store.resolve_model_credential(&p.id, Some(&who), "api").await? {
+        Some(k) => Ok(Json(json!({"key": k.expose()}))),
+        None => Err(ApiError::not_found(
+            "no Anthropic API key is set for you, this project or its owner (Configuration → Credentials)",
+        )),
+    }
+}
+
+/// Equal in constant time.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
 pub async fn ws(
     ws: WebSocketUpgrade,
     State(s): State<AppState>,
@@ -72,13 +126,19 @@ pub async fn ws(
         };
         let mut secrets = vec![("KODEHUB_TOKEN".to_string(), token.clone())];
         // the person's own subscription token, for a project they own, goes only to the
-        // official `claude` CLI in their pod
+        // official `claude` CLI in their pod; otherwise an API key is used through the model
+        // proxy, which the pod reaches with its terminal session and never sees the key (D-180)
+        let mut model_base_url = None;
         if let Some(p) = &project {
             if let Ok(Some(c)) = store
                 .resolve_model_credential(p, Some(&who), "claude_code")
                 .await
             {
                 secrets.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), c.expose().to_string()));
+            } else if let Ok(Some(_)) = store.resolve_model_credential(p, Some(&who), "api").await {
+                if let Some(proxy) = super::model_proxy::ensured(&k, &url).await {
+                    model_base_url = Some(format!("{proxy}/p/{p}"));
+                }
             }
         }
         let plan = super::terminal_pod::PodPlan {
@@ -91,6 +151,7 @@ pub async fn ws(
             server_url: url,
             project,
             user,
+            model_base_url,
         };
         return ws.on_upgrade(move |socket| {
             super::terminal_pod::session(socket, k, plan, secrets, async move {
