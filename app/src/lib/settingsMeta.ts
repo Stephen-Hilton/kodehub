@@ -277,6 +277,7 @@ export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
   git_sync_granularity: "the Git sync node (Sync to Git)",
   git_sync_timer_minutes: "the Git sync node (Every (minutes), shown with the timer)",
   git_sync_remote: "the Git sync node (Repository)",
+  embedding: "the project lightbox's Embedding section (the model template search uses to compare ideas)",
 };
 
 /** Settings in the server's registry that the Configuration graph does not show, with the

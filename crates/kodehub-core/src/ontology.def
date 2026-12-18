@@ -47,6 +47,28 @@ node projects project global hub:projects | A project. The project node is the h
   default_release ref(releases) fill late | The newest open release.
   color color inh | Its hub chain, then the owner, then the cluster.
   last_opened_at time sys +
+  template ref(templates) opt + | Set on a template's own project (D-184): it holds the template's subtree and its versions, and is never listed among projects.
+  created_at time sys +
+  created_by ref sys +
+
+node templates template global | A reusable C4 subtree a person saved (D-184): the catalog entry. The subtree lives in the template's own hidden project, whose frozen releases are its versions.
+  title text req
+  description text opt
+  owner ref(orgs,users) req | My template (a user) or my organization's template (an org).
+  level enum(context,container,component,code) req | The level of its root.
+  project ref(projects) req | The template's own project.
+  root ref req | The root node in that project.
+  allow_link boolean req | Other projects may link to it: they use it as it is, and pick up its new versions when they follow the current one.
+  allow_clone boolean req | Other projects may copy it: its code and configuration become theirs.
+  source_project ref(projects) opt | Where it was saved from.
+  source_node ref opt
+  items list opt | What it holds, for the preview and the duplicate checks: [{id, level, label, kind, parent, hash}].
+  edges list opt | The lines between its items, for the preview: [{source, target, kind}].
+  search_text text opt | Names, descriptions, signatures and code, for text search.
+  embeddings document opt | Its vector for each embedding model it was embedded with, keyed by model id.
+  versions list opt | Its versions, newest first: [{label, release, at}].
+  uses document opt | How often projects linked and cloned it: {links, clones}.
+  updated_at time sys +
   created_at time sys +
   created_by ref sys +
 
@@ -287,6 +309,7 @@ node contexts context project | A C4 context. Presentation and lifecycle only; c
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
+  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
 
 node containers container project | A C4 container.
   title text req spec:name
@@ -316,6 +339,7 @@ node containers container project | A C4 container.
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
+  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
 
 node components component project | A C4 component.
   title text req spec:name
@@ -345,6 +369,7 @@ node components component project | A C4 component.
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
+  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
 
 node code code project | A function, class, trait or enum, or a whole file kept as one node (kind module: a language Kodehub does not decompose).
   display_name text req spec:name
@@ -363,6 +388,7 @@ node code code project | A function, class, trait or enum, or a whole file kept 
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
+  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
 
 node tests test project | An unversioned test.
   display_name text req spec:name
@@ -378,6 +404,7 @@ node tests test project | An unversioned test.
   bug document opt + | The report a bug test reproduces: title, report, the node it was seen on, who reported it, when, and the work item that wrote the test.
   validity document sys + | The test review agent's latest verdict (review 17.2): valid, obsolete or unsure, why, by whom, when; an obsolete verdict waits for a human (approval pending, approved or rejected).
   retired_at time sys + | When a human retired it: it left the open release and runs no more.
+  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
 
 # ------------------------------------------------------------------ documentation
 
@@ -644,6 +671,12 @@ edge has_member global 1:M | The singular node belongs to this hub. A singular n
 edge works_with global M:M | The user belongs to the org.
   pair users -> orgs
   role enum(member,admin) req
+
+edge linked_with global M:M + | A project uses a template by link (D-184): from the project (or the box it was placed in) to the template's root in the template's own project. The one edge allowed to cross projects (a change to hard rule 9 for template links only). What it links to is read-only in the linking project.
+  pair projects,contexts,containers,components -> contexts,containers,components,code
+  consumer ref(projects) req | The project that links.
+  template ref(templates) req
+  pin text req | current (follows the template's newest version) or a release id of the template's project.
 
 edge acts_for global M:M | The remote agent works on behalf of the user or org.
   pair remote_agents -> users,orgs

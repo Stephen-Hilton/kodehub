@@ -4,6 +4,49 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-184 Templates: saved subtrees, linked or cloned, found by words or by idea
+- **Context:** The owner wants any C4 node (and code) saved as a template, owned by the person
+  or their organization, that other projects may link to and/or clone; a picker that searches
+  title, description, code and parameters with a text index and with embeddings from a small
+  local model (≈100 MB, 768 dimensions), each project able to choose another embedding model;
+  several templates brought in at once, duplication flagged but allowed, a preview graph, and
+  brought-in boxes free-floating (misplaced, D-183) until given a parent. A link is read-only,
+  follows the current version or one release, and can become a clone at any time.
+- **Decision:**
+  - **One hidden project per template.** Saving copies the subtree (nodes, their versions, the
+    lines between them) into the template's own project (`projects.template`) and freezes a
+    release there: the template's versions are that project's frozen releases. Saving again from
+    the same node for the same owner makes a new version (same keys, what left the subtree is
+    removed). Template projects are not listed, not scheduled, and their subtree sitting at the
+    top is not "misplaced".
+  - **Catalog** `templates` (global): title, description, owner (`users/<u>` or `orgs/<o>`; an org
+    template is seen by every member), level, root, allow_link/allow_clone, items and lines for
+    the preview, `search_text` (names, descriptions, signatures, bodies), versions, use counts,
+    and `embeddings` keyed by `provider:model`. ArangoSearch view `templates_view` (text_en) for
+    words, BM25-ranked; `COSINE_SIMILARITY` in AQL for ideas, with a floor of 0.45 so unrelated
+    templates are not shown. Words and ideas combine (`words*0.5 + idea`). A template missing a
+    vector for the project's model is embedded on the next search with that model.
+  - **Embedding model:** `core-embedder`, llama.cpp server with nomic-embed-text-v1.5 Q6_K
+    (113 MB, 768 dims, pinned by digest and checksum), in the core layer. Project setting
+    `embedding` chooses `local` (default) or an OpenAI-compatible endpoint (base_url, model,
+    dimensions) whose key is the `embedding` credential. The rule "the hub never calls a
+    generative LLM" stands: an embedding model is not generative, and the hub may call one.
+  - **Clone** copies the chosen version into the project (`from_template` on each copy). Keys
+    and code names that are taken get a suffix (`hash_password` → `hash_password_2`), reported.
+  - **Link** is a `linked_with` edge, the one edge between projects, and only for templates:
+    from the linking project (or the box it was put in) to the template's root, with `pin`
+    (`current` or a release of the template's project). The Design graph draws the linked
+    subtree read-only (teal, dashed). Its root can be given a parent (Change parent moves the
+    edge's `_from`); "Turn into a copy" clones the version shown and removes the edge. A linked
+    root still at the project (below context level) blocks freezing, like a misplaced node.
+  - **Duplicates** are found in the picker from the items' content hashes: a chosen template
+    inside another chosen one, two sharing code, or a clone bringing a name the project has.
+    Warned, never refused.
+- **Consequence:** Linked code is not built or tested by the linking project yet (it is the
+  template's, tested where it was made); building a release that links a template, and what a
+  deployment does with linked code, are for the releases-and-sync work. A test may now be
+  deleted like a node made by mistake (copies brought in and not wanted).
+
 ## D-183 Change a node's parent; outside its C4 parent a node is misplaced
 - **Context:** The owner wants to move code to another component, or a container to another
   context, and sometimes out of every box for a while (emptying an old container before

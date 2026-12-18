@@ -156,6 +156,8 @@ impl Store {
                 "last_opened_at": p["last_opened_at"],
                 "active": active.as_deref() == Some(id.as_str()),
                 "counts": counts,
+                // a template's own project (D-184): never listed, never scheduled
+                "template": p["template"],
             }));
         }
         Ok(out)

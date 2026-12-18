@@ -845,3 +845,25 @@ button.onto-cluster { background: transparent; color: inherit; font: inherit; fo
 .lc-blocked { font-size: 12.5px; color: #fecaca; }
 .lc-note { font-size: 12.5px; color: #fde68a; display: flex; align-items: center; gap: 8px; }
 .btn.danger-ghost { color: #fca5a5; border-color: rgba(248, 113, 113, 0.35); }
+
+/* templates (D-184) */
+.tpl-save { margin-bottom: 6px; }
+.tpl-box .form-field { margin: 0; }
+.tpl-picker { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; min-height: 480px; }
+.tpl-left, .tpl-right { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tpl-levels { gap: 6px; flex-wrap: wrap; }
+.chip { border: 1px solid rgba(148,163,184,0.3); background: transparent; color: #cbd5e1; border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.chip.on { background: rgba(139,155,255,0.18); border-color: rgba(139,155,255,0.6); color: #e0e7ff; }
+.tpl-results { overflow: auto; max-height: 460px; display: flex; flex-direction: column; gap: 6px; }
+.tpl-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.14); cursor: pointer; }
+.tpl-row:hover { background: rgba(139,155,255,0.06); }
+.tpl-row.focus { border-color: rgba(139,155,255,0.55); background: rgba(139,155,255,0.08); }
+.tpl-title { font-weight: 600; }
+.tpl-desc { font-size: 12.5px; }
+.tpl-meta { font-size: 11.5px; margin-top: 2px; }
+.tpl-preview { height: 300px; border-radius: 10px; border: 1px solid rgba(148,163,184,0.18); background: #0b0f19; }
+.tpl-picks { display: flex; flex-direction: column; gap: 6px; }
+.tpl-pick { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 8px; border-radius: 8px; background: rgba(148,163,184,0.06); }
+.tpl-dup { font-size: 12.5px; color: #fdba74; background: rgba(251,146,60,0.08); border: 1px solid rgba(251,146,60,0.35); border-radius: 8px; padding: 6px 8px; }
+.tpl-warn { padding: 6px 8px; border-radius: 8px; background: rgba(45,212,191,0.07); border: 1px solid rgba(45,212,191,0.35); }
+.tpl-sec { gap: 10px; }

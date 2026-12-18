@@ -21,6 +21,7 @@ pub mod requirements;
 pub mod runs;
 pub mod settings;
 pub mod sync;
+pub mod templates;
 pub mod terminal;
 pub mod terminal_pod;
 pub mod worker;
@@ -276,6 +277,26 @@ pub fn api() -> Router<AppState> {
         .route("/api/design/nodes/delete-check", get(graph::delete_check))
         .route("/api/design/nodes/delete", post(graph::delete_design_node))
         .route("/api/design/nodes/move", post(graph::move_design_node))
+        .route(
+            "/api/templates",
+            get(templates::search).post(templates::save),
+        )
+        .route("/api/templates/owners", get(templates::owners))
+        .route("/api/templates/import", post(templates::import))
+        .route("/api/templates/links", get(templates::links))
+        .route(
+            "/api/templates/links/{key}/move",
+            post(templates::move_link),
+        )
+        .route(
+            "/api/templates/links/{key}/clone",
+            post(templates::link_to_clone),
+        )
+        .route(
+            "/api/templates/links/{key}",
+            axum::routing::delete(templates::unlink),
+        )
+        .route("/api/templates/{key}", get(templates::get_one))
         .route("/api/query", post(graph::query_nodes))
         .route("/api/traverse", post(graph::traverse))
         .route(

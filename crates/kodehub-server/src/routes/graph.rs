@@ -646,6 +646,7 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
             "description": n["description"], "version": version,
             "candidates": n["candidates"], "lifecycle_raw": n["lifecycle"],
             "expires_at": n["expires_at"], "expired_at": n["expired_at"],
+            "from_template": n["from_template"]["template"],
         });
         if planned {
             r["planned"] = json!(true);
@@ -821,6 +822,18 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         }
     }
     nodes.extend(ghosts);
+    // what the project links from templates, read-only (D-184)
+    if live {
+        if let Some(p) = store.project_id() {
+            match store.linked_view(&p).await {
+                Ok((ln, le)) => {
+                    nodes.extend(ln);
+                    out_edges.extend(le);
+                }
+                Err(e) => tracing::warn!("linked templates of {p}: {e}"),
+            }
+        }
+    }
     let mission = store.get_philosophy().await?.map(|p| {
         json!({"_key": "philosophy", "title": p["title"], "statement": p["text"],
                "revision": p["revision"], "kind": "philosophy"})

@@ -166,6 +166,9 @@ function style(): StylesheetJson {
     { selector: "node.h-history", style: { "border-color": "rgba(148,163,184,0.3)" } },
     // outside its C4 parent (D-183): orange until placed
     { selector: "node.misplaced", style: { "border-color": "#fb923c", "border-width": 3, "border-style": "solid", "underlay-color": "#fb923c", "underlay-opacity": 0.28, "underlay-padding": 8, "underlay-shape": "round-rectangle" } as never },
+    // linked from a template (D-184): read-only, teal and dashed
+    { selector: "node.linked", style: { "border-style": "dashed", "border-color": "#2dd4bf", "border-width": 2 } as never },
+    { selector: "node.linked.misplaced", style: { "border-color": "#fb923c", "border-width": 3 } as never },
     // the node being given a new parent
     { selector: "node.reparenting", style: { "border-color": "#fbbf24", "border-width": 3, "border-style": "dashed" } as never },
     { selector: "node.drop-target", style: { "border-color": "#fbbf24", "border-width": 4, "background-opacity": 0.5 } as never },
@@ -214,7 +217,9 @@ function style(): StylesheetJson {
 
 const DEPTH_LABELS = ["Contexts", "Containers", "Components", "Code"];
 
-export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey, focus, onFocused, reparent, onReparent }: {
+export function SystemMap({ data, selected, highlight, onSelect, showTests, setShowTests, historyMode, children, onCy, layoutKey, focus, onFocused, reparent, onReparent, onTemplates }: {
+  /** Open the template picker (D-184). */
+  onTemplates?: () => void;
   /** A node being given a new parent (D-183): its next drag moves it between boxes. */
   reparent?: string | null;
   /** Where it was let go: a box of its natural parent level, or none (out of every box); `undefined` cancels. */
@@ -787,6 +792,13 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         <div className="glass seg">
           <button className={showTests ? "on" : ""} onClick={() => setShowTests(!showTests)} data-testid="toggle-tests" title="Show test symbols and planted fixtures">Tests</button>
         </div>
+        {onTemplates && !historyMode && (
+          <div className="glass seg">
+            <Hint tip="Bring in contexts, containers, components or code saved as templates, by link or by copy.">
+              <button onClick={onTemplates} data-testid="map-templates">Templates</button>
+            </Hint>
+          </div>
+        )}
         <div className="layout-menu-wrap">
           <div className="glass seg">
             <button className={layoutOpen ? "on" : ""} onClick={() => setLayoutOpen((o) => !o)} data-testid="layout-menu" aria-haspopup="menu" aria-expanded={layoutOpen}>Layout</button>
@@ -846,6 +858,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
         <span><i className="dot" style={{ background: "var(--fail)" }} />failing</span>
         <span><i className="dot" style={{ background: "var(--orphan)" }} />orphan</span>
         <span><i className="dot" style={{ background: "#fb923c" }} />misplaced</span>
+        <span><i className="dot" style={{ background: "#2dd4bf" }} />linked</span>
         <span><i className="ghost-dot" />new · Δ changed</span>
         {historyMode && <span><i className="dot" style={{ background: "var(--teal)" }} />changed since then</span>}
         </div>

@@ -12,7 +12,7 @@ import { Popover } from "./NodeOverlays";
 import { TestScheduleSection } from "./TestSchedule";
 import { useToast } from "./Toasts";
 
-export type DesignAction = "add_child" | "add_context" | "add_test" | "add_code" | "add_requirement" | "add_use_case" | "connect" | "open_use_case" | "change_parent";
+export type DesignAction = "add_child" | "add_context" | "add_test" | "add_code" | "add_requirement" | "add_use_case" | "connect" | "open_use_case" | "change_parent" | "add_from_template";
 
 /** The level's name as a title says it (9.1). */
 const LEVEL_NAME: Record<string, string> = { context: "Context", container: "Container", component: "Component", symbol: "Code", use_case: "Use case" };
@@ -112,9 +112,13 @@ export function DesignMenu({ cy, nodes, disabled, onForm, onChanged, onConnectCh
   const n = menu?.node;
   const items: { action: DesignAction; label: string; hint?: string }[] = [];
   if (menu && !n && !menu.edge) items.push({ action: "add_context", label: "Add a context", hint: "a broad business area" });
+  if (menu && !n && !menu.edge) items.push({ action: "add_from_template", label: "Add from template…", hint: "link or copy saved ones" });
   if (n && n.level === "use_case") {
     items.push({ action: "open_use_case", label: "Open the use case" });
     items.push({ action: "connect", label: "Connect to a node it exercises…" });
+  } else if (n?.linked) {
+    // linked from a template (D-184): read-only; only its root can be given a parent
+    if (n.linked.root) items.push({ action: "change_parent", label: "Change parent…", hint: "then drag it into its new box" });
   } else if (n) {
     const child = CHILD[n.level];
     if (child) items.push({ action: "add_child", label: child.label });
@@ -184,7 +188,7 @@ export function DesignForm({ f, onClose, onDone, onOpenRequirement }: {
   if (f.action === "add_requirement" && n) return <AddRequirement node={n} x={f.x} y={f.y} nodeLeft={f.nodeLeft} onClose={onClose} onDone={onDone} onOpenRequirement={onOpenRequirement} />;
   const title = {
     add_context: "New context", add_child: child?.label ?? "Add", add_test: `A test for ${n?.label}`, add_code: `Code in ${n?.label}`,
-    add_use_case: `A use case for ${n?.label}`, add_requirement: "", connect: "", open_use_case: "", change_parent: "",
+    add_use_case: `A use case for ${n?.label}`, add_requirement: "", connect: "", open_use_case: "", change_parent: "", add_from_template: "",
   }[f.action];
   const submit = (e: React.FormEvent) => {
     e.preventDefault();

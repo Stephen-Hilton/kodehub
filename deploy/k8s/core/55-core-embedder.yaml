@@ -1,0 +1,38 @@
+# core-embedder (D-184): the hub's own embedding model (nomic-embed-text v1.5, 768 dimensions),
+# used to find templates by idea. Not a generative model: the hub never calls an LLM. A project
+# may use another embedding service instead (its `embedding` setting).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core-embedder
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: core-embedder } }
+  template:
+    metadata: { labels: { app: core-embedder, kodehub/layer: core } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: core-embedder
+          image: kodehub/core-embedder:dev
+          imagePullPolicy: Never
+          ports: [{ containerPort: 8080 }]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: 8080 }, periodSeconds: 20, initialDelaySeconds: 30 }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 768Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-embedder
+  namespace: kodehub
+  labels: { kodehub/layer: core }
+spec:
+  selector: { app: core-embedder }
+  ports: [{ port: 8080, targetPort: 8080 }]

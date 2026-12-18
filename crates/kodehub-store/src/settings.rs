@@ -96,6 +96,12 @@ pub fn registry() -> Vec<SettingDef> {
             description: "Concurrency cap per agent type (the orchestration agent lowers these when a budget is nearly spent).",
         },
         SettingDef {
+            key: "embedding",
+            default: || json!({"provider": "local"}),
+            per_actor: false,
+            description: "The embedding model used to find templates by idea (D-184): local (Kodehub's own nomic-embed-text v1.5, the default) or openai_compatible {base_url, model, dimensions}, whose API key is a credential of provider `embedding`.",
+        },
+        SettingDef {
             key: "agent_caps_hard_limit",
             default: || json!(null),
             per_actor: false,
@@ -688,6 +694,7 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             Some(m) if m.values().all(Value::is_boolean) => Ok(()),
             _ => bad("must map node ids to true or false"),
         },
+        "embedding" => crate::embeddings::validate_setting(v).or_else(|e| bad(&e)),
         "agent_caps" => match v.as_object() {
             Some(m) if m.values().all(|x| x.as_u64().is_some()) => Ok(()),
             _ => bad("must map agent types to non-negative integers"),

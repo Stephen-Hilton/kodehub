@@ -8,6 +8,7 @@ export const HEALTH: Record<string, { label: string; color: string; tint: string
   ghost: { label: "Proposed", color: "#a78bfa", tint: "rgba(167, 139, 250, 0.10)" },
   not_run: { label: "Not run", color: "#fbbf24", tint: "rgba(251, 191, 36, 0.10)" },
   misplaced: { label: "Misplaced", color: "#fb923c", tint: "rgba(251, 146, 60, 0.16)" },
+  linked: { label: "Linked", color: "#2dd4bf", tint: "rgba(45, 212, 191, 0.14)" },
 };
 
 /** What each health word means, the one explanation shown wherever it appears (UI improvements 9.5). */
@@ -19,6 +20,7 @@ export const HEALTH_TIP: Record<string, string> = {
   orphan: "Orphan: no requirement reaches this code. Link it to a requirement, or expire it if nothing needs it.",
   ghost: "Proposed: an agent's proposal adds this; it becomes real when the proposal is accepted.",
   not_run: "Not run: the test exists but has not run at the current version of the code it checks.",
+  linked: "Linked: it comes from a template and is used as it is; it cannot be changed here. Its root's lightbox turns the link into a copy.",
   misplaced: "Misplaced: it sits outside its C4 parent (code outside a component, a component outside a container, a container outside a context). It is left out of scheduled test runs, and no release goes out until it is placed: right-click it and choose Change parent.",
 };
 

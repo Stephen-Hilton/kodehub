@@ -165,6 +165,7 @@ pub async fn bootstrap_registry(db: &Arango) -> Result<()> {
     bootstrap_project_collections(db).await?;
     sync_ontology(db).await?;
     crate::hubs::bootstrap_hubs(db).await?;
+    crate::templates::bootstrap_templates(db).await?;
     // what deleted projects left in the shared collections before D-115
     let orphans = crate::migrate::remove_orphaned_project_rows(db).await?;
     if orphans > 0 {

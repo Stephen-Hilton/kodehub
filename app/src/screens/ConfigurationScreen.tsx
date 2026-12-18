@@ -20,6 +20,7 @@ import { api, releaseKey, session, type DocStatus, type Json, type Release } fro
 import { agentTypeNameError, CONFIGURATION_LABEL } from "../lib/labels";
 import { nextLabel } from "../lib/releases";
 import { relTime } from "../lib/health";
+import { EmbeddingSection } from "../components/EmbeddingSection";
 import { gitRemoteProblem, numberError, PROJECT_SETTINGS, type SettingMeta } from "../lib/settingsMeta";
 
 
@@ -576,6 +577,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
                 {s && PROJECT_SETTINGS.filter((d) => d.advanced).map((d) => (
                   <SettingRow key={d.key} d={d} v={s.resolved?.[d.key]} editable={editable} onSave={(v) => set(d.key, v)} onClear={() => clear(d.key)} />
                 ))}
+                {s && <EmbeddingSection v={s.resolved?.embedding?.value} editable={editable} onSave={(v) => set("embedding", v)} onClear={() => clear("embedding")} />}
               </div>
             </>
           )}

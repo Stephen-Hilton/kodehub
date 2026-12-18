@@ -1,4 +1,4 @@
-// Expire and delete a Design graph node (UI review 19.3, D-182). Expiring takes the node and
+// Expire and delete a Design graph node (UI review 18.3, D-182). Expiring takes the node and
 // everything inside it out of the design from a moment on; earlier releases keep it, and going
 // back in time to one of them offers to undo it. Deleting is for a node made by mistake: it
 // cannot be undone, only owners and admins may, and never for a node that still holds others.

@@ -76,6 +76,7 @@ export const NODE_ICON_SVG: Record<string, string> = {
   credentials: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M13.8 9.2l2 2"/>',
   access: '<path d="M12 3l8 3v6c0 4.5-3.5 8-8 9-4.5-1-8-4.5-8-9V6z"/>',
   document: '<path d="M7 3.5h7l4 4V20.5H7z"/><path d="M14 3.5v4h4M10 12h5M10 16h5"/>',
+  template: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" stroke-dasharray="2 2"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" stroke-dasharray="2 2"/><path d="M17 14v6M14 17h6"/>',
   bug: '<rect x="7.5" y="7.5" width="9" height="12" rx="4.5"/><path d="M9.5 7.5a2.5 2.5 0 015 0M12 11v8.5M3.5 10.5l4 1.5M20.5 10.5l-4 1.5M3.5 16h4M20.5 16h-4"/>',
 };
 

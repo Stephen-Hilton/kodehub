@@ -1,4 +1,4 @@
-// UI review 19.3 (D-182): expire a node (undone from a past release), delete one made by mistake.
+// UI review 18.3 (D-182): expire a node (undone from a past release), delete one made by mistake.
 import { expect, test, type Page } from "@playwright/test";
 import { project, shot, signIn, token } from "./session";
 

@@ -49,6 +49,7 @@ named after its image family and its role, and carries `kodehub/layer` and `kode
 | `kodehub/core-worker-python:dev` | `test`, for the `python` test type. | `core-worker-python.Dockerfile` |
 | `kodehub/core-worker-browser:dev` | `test`, for the `browser` test type (Playwright). Built on request: `scripts/k8s.sh images-browser`. | `core-worker-browser.Dockerfile` |
 | `kodehub/core-worker-transcribe:dev` | `transcribe`: speech to text. | `core-worker-transcribe.Dockerfile` |
+| `kodehub/core-embedder:dev` | The hub's own embedding model (nomic-embed-text v1.5, 768 dimensions, 113 MB) behind llama.cpp's server, to find templates by idea (D-184). Not a generative model. | `core-embedder.Dockerfile` |
 | `kodehub/hosted-agent:dev` | One agent in its own container, when Kodehub runs the agents: the `hosted-agent` program, started with its role (`hosted-agent --role <role> --task <id>`; label `kodehub/agent-role`). It is a client of the hub's API and is given no database or storage address. The only image that calls a model. | `hosted-agent.Dockerfile` (binaries from `core.Dockerfile`, target `hosted-bins`) |
 | `kodehub/hosted-ops:dev` | Not a job: the hosted layer's own service. It switches the modules a customer chose, sets the budget cap, and reports usage per module, through the hub's API. | `hosted-ops.Dockerfile` (binaries from `core.Dockerfile`, target `hosted-bins`) |
 

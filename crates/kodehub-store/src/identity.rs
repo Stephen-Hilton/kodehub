@@ -1358,6 +1358,10 @@ impl Store {
     pub async fn visible_projects(&self, by: &Principal) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         for p in self.list_projects().await? {
+            // a template's own project is reached through its template, not listed (D-184)
+            if p["template"].is_string() {
+                continue;
+            }
             let id = p["id"].as_str().unwrap_or_default().to_string();
             if let Some(perm) = self.project_permission(by, &id).await? {
                 let mut p = p;

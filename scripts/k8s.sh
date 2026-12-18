@@ -30,7 +30,7 @@ CORE="$ROOT/deploy/k8s/core"
 HOSTED="$ROOT/deploy/k8s/hosted"
 # every image this repository builds (build spec P-1: core-* or hosted-*)
 CORE_TARGETS="core-gateway core-orchestrator core-storage core-web core-scheduler core-worker core-worker-build"
-WORKER_TYPES="core-worker-rust core-worker-python core-worker-transcribe"
+WORKER_TYPES="core-worker-rust core-worker-python core-worker-transcribe core-embedder"
 if [ "$CLUSTER" = kodehub ]; then
   SECRETS="${KODEHUB_HOME:-$ROOT/.kode}/k8s-secrets.env"
 else

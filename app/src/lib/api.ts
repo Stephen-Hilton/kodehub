@@ -3,7 +3,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Json = any;
 
-export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "ghost" | "misplaced";
+export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "ghost" | "misplaced" | "linked";
 
 /** A test made from a reported bug (review 17.1), and what the test review agent said of it. */
 export interface BugTest {
@@ -34,6 +34,8 @@ export interface MapNode {
   version?: string | null;
   version_at?: string | null;
   changed_since?: boolean;
+  /** Linked from a template (D-184): read-only here. */
+  linked?: { link: string; template: string; title: string; pin: string; version: string | null; root: boolean };
   /** Outside its C4 parent (D-183): shown orange, left out of test runs, blocks a release. */
   misplaced?: boolean;
   /** Set to expire then (D-182). */
@@ -338,6 +340,16 @@ export const api = {
   deleteCheck: (id: string) => call<{ name: string; blocker: string | null }>("GET", `/api/design/nodes/delete-check?id=${encodeURIComponent(id)}`),
   deleteNode: (id: string, confirm: string) => call<Json>("POST", "/api/design/nodes/delete", { id, confirm }),
   moveNode: (id: string, parent: string | null) => call<Json>("POST", "/api/design/nodes/move", { id, parent }),
+  // templates (D-184)
+  templateOwners: () => call<{ id: string; label: string }[]>("GET", "/api/templates/owners"),
+  saveTemplate: (b: { node: string; title: string; description: string; owner: string; allow_link: boolean; allow_clone: boolean }) =>
+    call<import("../components/Templates").Template>("POST", "/api/templates", b),
+  searchTemplates: (q: string, level: string, mode: string) =>
+    call<import("../components/Templates").Template[]>("GET", `/api/templates?q=${encodeURIComponent(q)}&level=${encodeURIComponent(level)}&mode=${mode}`),
+  importTemplates: (picks: { template: string; mode: string; pin: string }[]) => call<Json>("POST", "/api/templates/import", { picks }),
+  moveLink: (link: string, parent: string | null) => call<Json>("POST", `/api/templates/links/${encodeURIComponent(link)}/move`, { parent }),
+  linkToClone: (link: string) => call<Json>("POST", `/api/templates/links/${encodeURIComponent(link)}/clone`, {}),
+  unlink: (link: string) => call<Json>("DELETE", `/api/templates/links/${encodeURIComponent(link)}`),
   bugTests: () => call<BugTest[]>("GET", "/api/bugs"),
   reviewTests: () => call<{ queued: string | null; already_queued: boolean }>("POST", "/api/tests/review"),
   approvals: (state = "pending") => call<Json[]>("GET", `/api/approvals?state=${state}`),

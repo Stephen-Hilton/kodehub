@@ -1,4 +1,4 @@
-//! Expiring and deleting Design graph nodes (UI review 19.3, D-182).
+//! Expiring and deleting Design graph nodes (UI review 18.3, D-182).
 //!
 //! **Expire** ends a node's life without losing its history: the node and everything beneath
 //! it leave the open release, and earlier releases keep them. The node records when (and, for
@@ -252,9 +252,19 @@ impl Store {
         Ok(json!({"id": id, "restored": restored}))
     }
 
+    /// A node that may be deleted: what may be expired, and tests (made by mistake, or copied
+    /// from a template and not wanted).
+    fn deletable_node(&self, id: &str) -> Result<String> {
+        let q = self.db.qid(id)?;
+        if coll_of(&q) == "tests" {
+            return Ok(q);
+        }
+        self.lifecycle_node(id)
+    }
+
     /// Why a node cannot be deleted, or `None` when it can.
     pub async fn delete_blocker(&self, id: &str) -> Result<Option<String>> {
-        let id = self.lifecycle_node(id)?;
+        let id = self.deletable_node(id)?;
         let cur = self.tree(None).await?;
         let kids = cur.child_nodes(&id).len();
         let planned = self
@@ -291,7 +301,7 @@ impl Store {
 
     /// Delete a node for good (see the module docs). The caller checks who may.
     pub async fn delete_node(&self, id: &str, by: &str) -> Result<Value> {
-        let id = self.lifecycle_node(id)?;
+        let id = self.deletable_node(id)?;
         let doc = self.get_node(&id).await?;
         if let Some(why) = self.delete_blocker(&id).await? {
             return Err(StoreError::Invalid(format!(

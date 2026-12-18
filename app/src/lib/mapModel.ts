@@ -109,6 +109,7 @@ export function buildElements(data: MapData, opts: ElementsOptions) {
       n.proposed_in?.length ? "proposed" : "",
       n.changed_since ? "changed" : "",
       n.misplaced ? "misplaced" : "",
+      n.linked ? "linked" : "",
       n.level === "use_case" ? `uc-${n.use_case_state ?? "draft"}` : "",
       opts.highlight ? (opts.highlight.has(n.id) ? "hl" : "dim") : "",
       opts.selected === n.id ? "sel" : "",

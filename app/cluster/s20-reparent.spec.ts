@@ -1,4 +1,4 @@
-// UI review 19.4 (D-183): change a node's parent by dragging it; outside every box it is misplaced.
+// UI review 18.4 (D-183): change a node's parent by dragging it; outside every box it is misplaced.
 import { expect, test, type Page } from "@playwright/test";
 import { project, shot, signIn, token } from "./session";
 

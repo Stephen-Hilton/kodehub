@@ -513,9 +513,22 @@ impl Store {
         if doc["state"] == "frozen" {
             return Ok(doc);
         }
-        // nothing goes out while part of it sits outside its C4 parent (D-183)
+        // nothing goes out while part of it sits outside its C4 parent (D-183); a template's own
+        // project holds its subtree at the top, which is where it belongs there
+        let project = self.db.require_project()?;
+        let is_template = self
+            .g_get(crate::schema::PROJECTS, &project)
+            .await?
+            .is_some_and(|p| p["template"].is_string());
         let tree = self.tree(Some(&pv)).await?;
-        let stray = crate::lifecycle::misplaced(&tree, &self.project_node()?);
+        let mut stray = if is_template {
+            vec![]
+        } else {
+            crate::lifecycle::misplaced(&tree, &self.project_node()?)
+        };
+        if !is_template {
+            stray.extend(self.misplaced_links(&project).await?);
+        }
         if !stray.is_empty() {
             return Err(StoreError::Invalid(format!(
                 "{} sit outside their C4 parent: place them before this release goes out ({})",

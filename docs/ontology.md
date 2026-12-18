@@ -150,6 +150,7 @@ This reverses decision D-056 ("the collection is the hub"): see D-086.
 | `users` | a human user ("bobby") | |
 | `remote_agents` | an external AI client that signs in like a user | Can add work items, edit requirements, start tests. Never changes code, builds or deploys. |
 | `secrets` | a credential (an LLM API key, a cloud key) | Holds ciphertext only. What it unlocks is a `secures` edge. Project-scoped secrets (deployer keys) carry `project`. |
+| `templates` | a `template`: a reusable C4 subtree a person saved (D-184) | The catalog entry: title, description, owner (user or org), what may be done with it (link, clone), its items, search text and embeddings. The subtree itself lives in the template's own project (marked `template`, never listed), whose frozen releases are the template's versions. |
 | `work_items` | one unit of queued work | Global so every orchestrator replica can claim across projects; carries `project`. Holds the work's proposal (plan, candidate versions, change log, review findings, test results) — see [Work items carry the proposal](#work-items-carry-the-proposal). |
 | `audit_log` | one audited action | Append-only. `actor`, `on_behalf_of`, `project`, `action`, `target`, `at`. |
 
@@ -202,6 +203,7 @@ Cardinality is written from → to. "M:M" means many on both sides.
 | `acts_for` | `remote_agents` → `users` \| `orgs` | M:M | the remote agent works on behalf of the user (or of an org, for agents an org admin creates — spec §13A.1) |
 | `has_access` | `users` \| `orgs` → `projects` | M:M | `permission`: read, write or admin |
 | `secures` | `secrets` → `orgs` \| `users` \| `projects` \| `remote_agents` \| `deployers` | 1:M | the secret is the credential of that holder (model and Git credentials are layered: user, org, project) |
+| `linked_with` | `projects` \| `contexts` \| `containers` \| `components` → `contexts` \| `containers` \| `components` \| `code` | M:M | a project uses a template by link (D-184): from the project, or the box it was placed in, to the template's root in the template's own project. The one edge that crosses projects; what it reaches is read-only for the linking project. |
 
 ### Project structure
 
@@ -541,6 +543,7 @@ the spec's tables do not list (D-083).
 | `cluster` | `meta` | global | — | The singleton root of the graph (meta/cluster). One per Kodehub installation. |
 | `hub` | `hubs` | global | — | A plural node. It groups many singular nodes of one kind and holds their shared defaults (A10.4). |
 | `project` | `projects` | global | hub `projects` --1:M--> `project` | A project. The project node is the hub of its own contents (N-20). |
+| `template` | `templates` | global | — | A reusable C4 subtree a person saved (D-184): the catalog entry. The subtree lives in the template's own hidden project, whose frozen releases are its versions. |
 | `org` | `orgs` | global | hub `orgs` --1:M--> `org` | An organization. |
 | `user` | `users` | global | hub `users` --1:M--> `user` | A human user. |
 | `remote_agent` | `remote_agents` | global | hub `remote_agents` --1:M--> `remote_agent` | An external AI client that signs in like a user. Never changes code, builds or deploys. |
@@ -630,6 +633,31 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `default_release` | ref releases | `fill` | computed just after creation | The newest open release. |
 | `color` | color | `inh` |  | Its hub chain, then the owner, then the cluster. |
 | `last_opened_at` | time | `sys` |  | added |
+| `template` | ref templates | `opt` |  | added. Set on a template's own project (D-184): it holds the template's subtree and its versions, and is never listed among projects. |
+| `created_at` | time | `sys` |  | added |
+| `created_by` | ref | `sys` |  | added |
+
+#### `template` (collection `templates`)
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `title` | text | `req` |  |  |
+| `description` | text | `opt` |  |  |
+| `owner` | ref orgs\|users | `req` |  | My template (a user) or my organization's template (an org). |
+| `level` | enum context\|container\|component\|code | `req` |  | The level of its root. |
+| `project` | ref projects | `req` |  | The template's own project. |
+| `root` | ref | `req` |  | The root node in that project. |
+| `allow_link` | boolean | `req` |  | Other projects may link to it: they use it as it is, and pick up its new versions when they follow the current one. |
+| `allow_clone` | boolean | `req` |  | Other projects may copy it: its code and configuration become theirs. |
+| `source_project` | ref projects | `opt` |  | Where it was saved from. |
+| `source_node` | ref | `opt` |  |  |
+| `items` | list | `opt` |  | What it holds, for the preview and the duplicate checks: [{id, level, label, kind, parent, hash}]. |
+| `edges` | list | `opt` |  | The lines between its items, for the preview: [{source, target, kind}]. |
+| `search_text` | text | `opt` |  | Names, descriptions, signatures and code, for text search. |
+| `embeddings` | document | `opt` |  | Its vector for each embedding model it was embedded with, keyed by model id. |
+| `versions` | list | `opt` |  | Its versions, newest first: [{label, release, at}]. |
+| `uses` | document | `opt` |  | How often projects linked and cloned it: {links, clones}. |
+| `updated_at` | time | `sys` |  | added |
 | `created_at` | time | `sys` |  | added |
 | `created_by` | ref | `sys` |  | added |
 
@@ -931,6 +959,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
+| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
 
 #### `container` (collection `containers`)
 
@@ -966,6 +995,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
+| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
 
 #### `component` (collection `components`)
 
@@ -1001,6 +1031,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
+| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
 
 #### `code` (collection `code`)
 
@@ -1025,6 +1056,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
+| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
 
 #### `test` (collection `tests`)
 
@@ -1046,6 +1078,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `bug` | document | `opt` |  | added. The report a bug test reproduces: title, report, the node it was seen on, who reported it, when, and the work item that wrote the test. |
 | `validity` | document | `sys` |  | added. The test review agent's latest verdict (review 17.2): valid, obsolete or unsure, why, by whom, when; an obsolete verdict waits for a human (approval pending, approved or rejected). |
 | `retired_at` | time | `sys` |  | added. When a human retired it: it left the open release and runs no more. |
+| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
 
 #### `doc` (collection `docs`)
 
@@ -1380,6 +1413,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `has_hub` | `hubs` → `hubs`; `meta` → `hubs` | 1:M | global | The top hub of each kind hangs from the cluster. A hub may have child hubs of the same kind, for organization. |
 | `has_member` | `hubs` → `orgs` \| `users` \| `remote_agents` \| `projects` \| `work_items` \| `audit_log` | 1:M | global | The singular node belongs to this hub. A singular node belongs to exactly one hub of its kind. |
 | `works_with` | `users` → `orgs` | M:M | global | The user belongs to the org. |
+| `linked_with` | `components` → `contexts` \| `containers` \| `components` \| `code`; `containers` → `contexts` \| `containers` \| `components` \| `code`; `contexts` → `contexts` \| `containers` \| `components` \| `code`; `projects` → `contexts` \| `containers` \| `components` \| `code` | M:M | global | A project uses a template by link (D-184): from the project (or the box it was placed in) to the template's root in the template's own project. The one edge allowed to cross projects (a change to hard rule 9 for template links only). What it links to is read-only in the linking project. (added) |
 | `acts_for` | `remote_agents` → `users` \| `orgs` | M:M | global | The remote agent works on behalf of the user or org. |
 | `has_access` | `orgs` → `projects`; `users` → `projects` | M:M | global | Access, separate from ownership. |
 | `secures` | `secrets` → `orgs` \| `users` \| `projects` \| `remote_agents` \| `deployers` | 1:M | global | The secret is that holder's credential. |
@@ -1422,6 +1456,14 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | Property | Type | Rule | Default or source | Notes |
 |---|---|---|---|---|
 | `role` | enum member\|admin | `req` |  |  |
+
+#### `linked_with`
+
+| Property | Type | Rule | Default or source | Notes |
+|---|---|---|---|---|
+| `consumer` | ref projects | `req` |  | The project that links. |
+| `template` | ref templates | `req` |  |  |
+| `pin` | text | `req` |  | current (follows the template's newest version) or a release id of the template's project. |
 
 #### `has_access`
 

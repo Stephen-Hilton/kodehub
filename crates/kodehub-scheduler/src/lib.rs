@@ -34,6 +34,10 @@ impl Scheduler {
             .is_none_or(|t| t.elapsed() >= self.replan_every)
         {
             for p in self.store.list_projects().await? {
+                // a template's project only holds versions: nothing is scheduled there (D-184)
+                if p["template"].is_string() {
+                    continue;
+                }
                 if let Some(id) = p["id"].as_str() {
                     if let Err(e) = self.store.ensure_default_schedules(id).await {
                         tracing::warn!("schedules for {id}: {e}");

@@ -366,6 +366,20 @@ impl Store {
         Self::secret_of(&c, scope, provider, kind)
     }
 
+    /// The secret of one credential at a scope (unnamed), for the hub's own use of a service
+    /// (an embedding service, D-184). Never logged.
+    pub(crate) async fn credential_secret_at(
+        &self,
+        scope: &str,
+        provider: &str,
+        kind: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .credential_at(scope, provider, kind)
+            .await?
+            .map(|s| s.value))
+    }
+
     fn secret_of(c: &Value, scope: &str, provider: &str, kind: &str) -> Result<Option<Secret>> {
         // an expired credential is as good as absent: the next layer is asked instead
         if is_expired(c) {

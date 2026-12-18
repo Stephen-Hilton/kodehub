@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./theme.css";
 import { BugIcon, Eye, Logo, X } from "./components/icons";
 import { ExpiredBody, LifecycleSection } from "./components/NodeLifecycle";
+import { LinkedBody, SaveTemplate, TemplatePicker } from "./components/Templates";
 import { BugReport } from "./components/BugReport";
 import { MissionBanner } from "./components/MissionBanner";
 import { AppHeader } from "./components/AppHeader";
@@ -258,10 +259,12 @@ function Shell({ me }: { me: Json }) {
 
   const reqTitle = useCallback((k: string) => data.requirements.find((r) => r._key === k)?.title?.split("—")[0].trim() ?? k, [data.requirements]);
   const selectedNode = selected && data.map?.nodes.find((n) => n.id === selected.id);
-  const symbolKey = selectedNode && selectedNode.level === "symbol" && !at ? selectedNode.key : null;
+  const symbolKey = selectedNode && selectedNode.level === "symbol" && !at && !selectedNode.linked ? selectedNode.key : null;
+  // linked from a template (D-184): read-only
+  const linkedNode = selectedNode && !at && selectedNode.linked ? selectedNode : null;
   const useCaseKey = selectedNode && selectedNode.level === "use_case" ? selectedNode.key : null;
   // a context, container or component a person can edit in place (not while viewing a past release)
-  const designNode = selectedNode && !at && ["context", "container", "component"].includes(selectedNode.level) ? selectedNode : null;
+  const designNode = selectedNode && !at && !selectedNode.linked && ["context", "container", "component"].includes(selectedNode.level) ? selectedNode : null;
   const contexts = (data.map?.nodes ?? []).filter((n) => n.level === "context" && !n.ghost).length;
   const testsTotal = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).length, [data.map]);
   const tests = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).map((n) => ({ id: n.id, label: n.label })), [data.map]);
@@ -306,12 +309,14 @@ function Shell({ me }: { me: Json }) {
   const [focus, setFocus] = useState<{ id: string; n: number; from?: string } | null>(null);
   // Change parent (D-183): the node whose next drag moves it between boxes
   const [reparent, setReparent] = useState<string | null>(null);
+  const [picker, setPicker] = useState(false);
   const moveTo = async (id: string, parent: string | null | undefined) => {
     setReparent(null);
     if (parent === undefined) return;
     const name = data.map?.nodes.find((n) => n.id === id)?.label ?? id;
     try {
-      const r = await api.moveNode(id, parent);
+      const linked = data.map?.nodes.find((n) => n.id === id)?.linked;
+      const r = linked ? { ...(await api.moveLink(linked.link, parent)), misplaced: !parent } : await api.moveNode(id, parent);
       const into = parent ? data.map?.nodes.find((n) => n.id === parent)?.label ?? parent : null;
       toast(r.misplaced ? "info" : "success", into ? `${name} moved into ${into}` : `${name} is outside every box: misplaced until you place it`);
     } catch (e) { toast("error", (e as Error).message); }
@@ -343,11 +348,11 @@ function Shell({ me }: { me: Json }) {
           <div className="col" style={{ position: "relative", minWidth: 0, display: screen === "map" ? "flex" : "none" }}>
             <SystemMap data={mapData} selected={selected?.id ?? null} highlight={highlight} onSelect={selectNode}
               focus={focus} onFocused={(id) => setSelected({ id, ...anchorRef.current(id) })}
-              reparent={at ? null : reparent} onReparent={moveTo} layoutKey={project ? `design.${project}` : undefined}
+              reparent={at ? null : reparent} onReparent={moveTo} onTemplates={() => { setSelected(null); setPicker(true); }} layoutKey={project ? `design.${project}` : undefined}
               showTests={showTests} setShowTests={setShowTests} historyMode={!!at} onCy={setCy}>
               <NodeBadges cy={cy} docs={at ? undefined : docStatus} locks={at ? undefined : nodeLocks} onOpen={(b) => { setSelected(null); setBadge({ ...b, ...anchorOf(b.node.id) }); }} />
               {!at && <DesignMenu cy={cy} nodes={data.map?.nodes ?? []} disabled={!!at} onChanged={refreshDesign}
-                onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "change_parent" && f.node) { setReparent(f.node.id); return; } if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f.node ? { ...f, ...anchorOf(f.node.id) } : f); }}
+                onForm={(f) => { setSelected(null); setBadge(null); if (f.action === "change_parent" && f.node) { setReparent(f.node.id); return; } if (f.action === "add_from_template") { setPicker(true); return; } if (f.action === "open_use_case" && f.node) setSelected({ id: f.node.id, ...anchorOf(f.node.id) }); else setForm(f.node ? { ...f, ...anchorOf(f.node.id) } : f); }}
                 onConnectChange={setConnecting} />}
               {!at && started === false && contexts > 0 && (
                 <div className="start-build glass" data-testid="start-build-bar">
@@ -402,9 +407,15 @@ function Shell({ me }: { me: Json }) {
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={400} onClose={() => setSelected(null)} testid="design-node-overlay">
                 <DesignNodeBody node={designNode} onChanged={refreshDesign}
                   onAction={(action) => { const { x, y, nodeLeft } = selected; setSelected(null); setForm({ action, node: designNode, x, y, nodeLeft }); }} />
-                <div className="pop-body"><LifecycleSection node={designNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></div>
+                <div className="pop-body"><SaveTemplate node={designNode} /><LifecycleSection node={designNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></div>
               </Popover>
             )}
+            {linkedNode && selected && screen === "map" && (
+              <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={420} onClose={() => setSelected(null)} testid="linked-node-overlay">
+                <LinkedBody node={linkedNode} onChanged={() => { setSelected(null); refreshDesign(); }} />
+              </Popover>
+            )}
+            {picker && <TemplatePicker onClose={() => setPicker(false)} onDone={refreshDesign} projectNodes={data.map?.nodes ?? []} />}
             {at && selectedNode?.expired_at && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={400} onClose={() => setSelected(null)} testid="expired-node-overlay">
                 <ExpiredBody node={selectedNode} release={at} onChanged={() => { setSelected(null); refreshDesign(); }} />
@@ -414,7 +425,7 @@ function Shell({ me }: { me: Json }) {
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={460} onClose={() => setSelected(null)} testid="node-overlay">
                 <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
                   onNavigate={(id) => goToNode(id, selected.id)} onOpenTest={(key, name) => setTestBox({ key, name })} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
-                {selectedNode && <div className="pop-body"><LifecycleSection node={selectedNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></div>}
+                {selectedNode && <div className="pop-body"><SaveTemplate node={selectedNode} /><LifecycleSection node={selectedNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></div>}
               </Popover>
             )}
             {testBox && screen === "map" && (
