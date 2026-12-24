@@ -498,6 +498,8 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
   (ArangoSearch over title, description, code, signatures) and by idea (embeddings from the local
   nomic-embed-text model, or the project's own model under Configuration → project → Embedding),
   filter by type, grouped by type and ordered by use, a small graph of what each holds. Choose
-  several; each comes in by copy or by a read-only link (current version or one release, with a
-  warning); overlaps are flagged, not refused. What comes in waits misplaced until placed; a link
-  turns into a copy from its lightbox. *Done (D-184).*
+  several; each comes in by a read-only link to one exact version, or by copy; overlaps are
+  flagged. What comes in waits misplaced until placed. Linked code is part of the project's
+  releases, builds and deployments; its badge reads "Linked v0.1.3", and its lightbox moves it to
+  another version, turns it into a copy or removes it. Test results come along. A template is
+  deleted from the picker, unless a project links to it. *Done (D-184, D-185).*

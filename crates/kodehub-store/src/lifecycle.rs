@@ -75,6 +75,7 @@ impl Store {
     pub async fn expire_node(&self, id: &str, at: Option<&str>, by: &str) -> Result<Value> {
         let id = self.lifecycle_node(id)?;
         let doc = self.get_node(&id).await?;
+        self.refuse_linked(&id).await?;
         if doc["expired_at"].is_string() {
             return Err(StoreError::Invalid(format!(
                 "{} is already expired",
@@ -303,6 +304,7 @@ impl Store {
     pub async fn delete_node(&self, id: &str, by: &str) -> Result<Value> {
         let id = self.deletable_node(id)?;
         let doc = self.get_node(&id).await?;
+        self.refuse_linked(&id).await?;
         if let Some(why) = self.delete_blocker(&id).await? {
             return Err(StoreError::Invalid(format!(
                 "{} cannot be deleted: {why}",
@@ -325,6 +327,13 @@ impl Store {
                 self.apply_tree_changes(Some(&rid), &ch, by, None).await?;
             }
         }
+        self.purge_node(&id).await
+    }
+
+    /// Remove a node that no release holds any more: its versions, every edge touching them,
+    /// and the node.
+    pub(crate) async fn purge_node(&self, id: &str) -> Result<Value> {
+        let id = id.to_string();
         let versions: Vec<String> = self
             .aql(
                 "FOR e IN @@has_version FILTER e._from == @n RETURN e._to",
@@ -434,6 +443,8 @@ impl Store {
         .await?;
         self.insert_edge("contains", &target, &id, json!({}))
             .await?;
+        // a link says where its template sits (D-185)
+        self.link_moved(&id, &target).await?;
         Ok(json!({"id": id, "parent": target, "moved": true, "misplaced": target == project_node}))
     }
 }

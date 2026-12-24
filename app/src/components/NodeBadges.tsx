@@ -187,10 +187,15 @@ export function NodeBadges({ cy, onOpen, docs, locks }: {
           <div className={`node-badges ${p.compact ? "compact" : ""} ${p.tiny ? "tiny" : ""}`}
             style={{ left: p.left, top: p.top, maxWidth: p.tiny ? undefined : p.width / p.scale, transform: p.scale < 1 ? `scale(${p.scale})` : undefined }}
             data-badge-scale={p.scale.toFixed(3)} data-on-edge={p.onEdge ? "true" : undefined} data-testid={`badges-${localId(n.id)}`}>
-            <button className={`nb life ${life}`} title={`Lifecycle: ${LIFECYCLE_LABEL[life] ?? life}`}
+            {n.linked ? (
+              <button className="nb life linked" title={`Linked from the template ${n.linked.title}, v${n.linked.version}${n.linked.newer ? ` (v${n.linked.newer} is available)` : ""}`}
+                onClick={(e) => click(e, n, "lifecycle")} data-testid={`badge-linked-${localId(n.id)}`}>
+                <i /> {!p.compact && <span>{n.linked.version ? `Linked v${n.linked.version}` : "Linked"}</span>}
+              </button>
+            ) : <button className={`nb life ${life}`} title={`Lifecycle: ${LIFECYCLE_LABEL[life] ?? life}`}
               onClick={(e) => click(e, n, "lifecycle")} data-testid={`badge-life-${localId(n.id)}`}>
               <i /> {!p.compact && <span>{LIFECYCLE_LABEL[life]}</span>}
-            </button>
+            </button>}
             {t && t.total > 0 && (
               <button className={`nb tests ${testTone(t)}`} onClick={(e) => click(e, n, "tests")}
                 title={`Tests: ${t.passed}/${t.total} pass (own ${own?.passed ?? 0}/${own?.total ?? 0})`} data-testid={`badge-tests-${localId(n.id)}`}>

@@ -15,7 +15,11 @@ export interface Template {
   allow_link: boolean; allow_clone: boolean; items: TemplateItem[]; edges: { source: string; target: string; kind: string }[];
   versions: { label: string; release: string; at: string }[]; uses?: { links: number; clones: number };
   score?: { words: number; idea: number };
+  /** After saving: code outside the template that it uses. */
+  uses_outside?: string[];
 }
+/** What a version is called where one is chosen; the newest is the current stable one. */
+export const versionLabel = (label: string, newest: boolean) => `v${label}${newest ? " (current stable)" : ""}`;
 export interface Pick { template: Template; mode: "link" | "clone"; pin: string }
 
 const LEVELS: [string, string][] = [["all", "All"], ["context", "Contexts"], ["container", "Containers"], ["component", "Components"], ["code", "Code"]];
@@ -40,6 +44,7 @@ export function SaveTemplate({ node }: { node: MapNode }) {
     try {
       const t = await api.saveTemplate({ node: node.id, title: title.trim(), description: description.trim(), owner, allow_link: link, allow_clone: clone });
       toast("success", `Saved as template "${t.title}", version ${t.versions?.[0]?.label ?? ""}`);
+      if (t.uses_outside?.length) toast("info", `It uses ${t.uses_outside.join(", ")}, which ${t.uses_outside.length === 1 ? "is" : "are"} not in the template: a project that brings it in has to provide ${t.uses_outside.length === 1 ? "it" : "them"}.`);
       setOpen(false);
     } catch (e) { toast("error", (e as Error).message); } finally { setBusy(false); }
   };
@@ -62,7 +67,7 @@ export function SaveTemplate({ node }: { node: MapNode }) {
               {owners.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
             </select></label>
           <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={link} onChange={(e) => setLink(e.target.checked)} data-testid="template-allow-link" />
-            <span><b>Can be linked</b> <span className="faint">: other projects point at it and use it as it is, picking up its new versions</span></span></label>
+            <span><b>Can be linked</b> <span className="faint">: other projects use one version of it as it is, in their own releases, and choose when to move to a newer one</span></span></label>
           <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={clone} onChange={(e) => setClone(e.target.checked)} data-testid="template-allow-clone" />
             <span><b>Can be cloned</b> <span className="faint">: other projects copy its code and configuration and make it their own</span></span></label>
           <div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
@@ -141,6 +146,21 @@ export function duplicates(picks: Pick[], existing: Set<string>): string[] {
   return [...new Set(out)];
 }
 
+/** Why a link cannot be made: linked code keeps its names, so each must be free here (D-185). */
+export function linkProblems(picks: Pick[], existing: Set<string>): string[] {
+  const names = new Map<string, string>();
+  return picks.filter((p) => p.mode === "link").flatMap((p) => {
+    const code = p.template.items.filter((i) => i.level === "code" || i.level === "test").map((i) => i.label);
+    const here = code.filter((n) => existing.has(n));
+    const other = code.filter((n) => !existing.has(n) && names.has(n));
+    code.forEach((n) => names.set(n, names.get(n) ?? p.template.title));
+    return [
+      ...(here.length ? [`"${p.template.title}" cannot be linked: this project already has ${here.join(", ")}, and linked code keeps its names. Clone it instead.`] : []),
+      ...(other.length ? [`"${p.template.title}" cannot be linked beside "${names.get(other[0])}": both have ${other.join(", ")}.`] : []),
+    ];
+  });
+}
+
 /** The "Select template" lightbox. */
 export function TemplatePicker({ onClose, onDone, projectNodes }: { onClose: () => void; onDone: () => void; projectNodes: MapNode[] }) {
   const toast = useToast();
@@ -159,10 +179,21 @@ export function TemplatePicker({ onClose, onDone, projectNodes }: { onClose: () 
     }, 300);
     return () => window.clearTimeout(t);
   }, [q, mode, level]); // eslint-disable-line react-hooks/exhaustive-deps
-  const existing = useMemo(() => new Set(projectNodes.filter((n) => n.level === "symbol" && !n.linked).map((n) => n.label)), [projectNodes]);
+  const existing = useMemo(() => new Set(projectNodes.filter((n) => n.level === "symbol").map((n) => n.label)), [projectNodes]);
   const flags = useMemo(() => duplicates(picks, existing), [picks, existing]);
+  const problems = useMemo(() => linkProblems(picks, existing), [picks, existing]);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const remove = async (t: Template) => {
+    try {
+      await api.deleteTemplate(t._key);
+      toast("success", `Template "${t.title}" deleted`);
+      setPicks((ps) => ps.filter((p) => p.template._key !== t._key));
+      setFound((f) => f?.filter((x) => x._key !== t._key) ?? null);
+      setFocus(null);
+    } catch (e) { toast("error", (e as Error).message); } finally { setRemoving(null); }
+  };
   const toggle = (t: Template) => setPicks((ps) => ps.some((p) => p.template._key === t._key) ? ps.filter((p) => p.template._key !== t._key)
-    : [...ps, { template: t, mode: t.allow_clone ? "clone" : "link", pin: "current" }]);
+    : [...ps, { template: t, mode: t.allow_link ? "link" : "clone", pin: t.versions[0]?.release ?? "current" }]);
   const setPick = (k: string, ch: Partial<Pick>) => setPicks((ps) => ps.map((p) => (p.template._key === k ? { ...p, ...ch } : p)));
   const groups = useMemo(() => {
     const g = new Map<string, Template[]>();
@@ -184,7 +215,7 @@ export function TemplatePicker({ onClose, onDone, projectNodes }: { onClose: () 
       foot={<>
         <span className="faint">{picks.length ? `${picks.length} chosen` : "Choose one or more"}</span><span className="spacer" />
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || !picks.length} onClick={bring} data-testid="template-import">{busy ? "Bringing in…" : `Bring in ${picks.length || ""}`}</button>
+        <button className="btn primary" disabled={busy || !picks.length || problems.length > 0} onClick={bring} data-testid="template-import">{busy ? "Adding…" : "Add selected templates"}</button>
       </>}>
       <div className="tpl-picker">
         <div className="tpl-left">
@@ -229,6 +260,19 @@ export function TemplatePicker({ onClose, onDone, projectNodes }: { onClose: () 
             <>
               <div className="section-title tpl-sec"><span>{focus.title}</span><span className="faint">&nbsp;· {focus.level} · {focus.allow_link ? "link" : ""}{focus.allow_link && focus.allow_clone ? " or " : ""}{focus.allow_clone ? "clone" : ""}</span></div>
               <Preview t={focus} />
+              <div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                {removing === focus._key ? (
+                  <>
+                    <span className="faint">Delete it and its {focus.versions.length} version{focus.versions.length === 1 ? "" : "s"} for good?</span>
+                    <button className="btn sm" onClick={() => setRemoving(null)}>Keep</button>
+                    <button className="btn sm danger-ghost" onClick={() => remove(focus)} data-testid="template-delete-go">Delete</button>
+                  </>
+                ) : (
+                  <Hint tip="Removes the template from the list for everyone who sees it. Refused while a project links to it; copies, and releases that already hold it, are not affected.">
+                    <button className="btn sm danger-ghost" onClick={() => setRemoving(focus._key)} data-testid="template-delete">Delete template…</button>
+                  </Hint>
+                )}
+              </div>
             </>
           ) : <div className="faint">Choose a template to see what it holds.</div>}
           {picks.length > 0 && (
@@ -242,18 +286,19 @@ export function TemplatePicker({ onClose, onDone, projectNodes }: { onClose: () 
                   <label className="row" style={{ gap: 4 }}><input type="radio" checked={p.mode === "link"} disabled={!p.template.allow_link}
                     onChange={() => setPick(p.template._key, { mode: "link" })} data-testid={`template-link-${p.template._key}`} /> Link</label>
                   {p.mode === "link" && (
-                    <select className="select sm" value={p.pin} onChange={(e) => setPick(p.template._key, { pin: e.target.value })} data-testid={`template-pin-${p.template._key}`}>
-                      <option value="current">Link to current version</option>
-                      {p.template.versions.map((v) => <option key={v.release} value={v.release}>Link to release v{v.label}</option>)}
+                    <select className="select sm" value={p.pin} aria-label="Version" onChange={(e) => setPick(p.template._key, { pin: e.target.value })} data-testid={`template-pin-${p.template._key}`}>
+                      {p.template.versions.map((v, i) => <option key={v.release} value={v.release}>{versionLabel(v.label, i === 0)}</option>)}
                     </select>
                   )}
                 </div>
               ))}
               {picks.some((p) => p.mode === "link") && (
                 <div className="lc-warn tpl-warn" data-testid="template-link-warning">
-                  A linked template is used as it is: this project cannot change it. You can turn a link into a copy at any time (that breaks the link).
+                  A linked template is used as it is: this project cannot change it. It stays at the version chosen and goes out in this project's releases like its own code.
+                  You can move the link to a newer version, or turn it into a copy (that breaks the link), at any time.
                 </div>
               )}
+              {problems.map((f) => <div key={f} className="tpl-dup" data-testid="template-problem">⛔ {f}</div>)}
               {flags.map((f) => <div key={f} className="tpl-dup" data-testid="template-duplicate">⚠ {f}</div>)}
             </div>
           )}
@@ -263,29 +308,53 @@ export function TemplatePicker({ onClose, onDone, projectNodes }: { onClose: () 
   );
 }
 
-/** A node linked from a template: read-only, with what can be done to the link. */
-export function LinkedBody({ node, onChanged }: { node: MapNode; onChanged: () => void }) {
+/** What a linked node is, and what can be done to its link (D-185). */
+export function LinkedSection({ node, onChanged }: { node: MapNode; onChanged: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const l = node.linked!;
+  const [to, setTo] = useState(l.pin);
+  useEffect(() => setTo(l.pin), [l.link, l.pin]);
   const run = async (f: () => Promise<unknown>, ok: string) => {
     setBusy(true);
     try { await f(); toast("success", ok); onChanged(); } catch (e) { toast("error", (e as Error).message); } finally { setBusy(false); }
   };
+  const versions = l.versions ?? [];
   return (
-    <div data-testid="linked-node">
-      <div className="pop-head"><LbTitle icon={node.level} type={`Linked ${node.level === "symbol" ? "code" : node.level}`} name={node.label} testid="linked-title" /></div>
-      <div className="pop-body">
-        <div className="lc-warn">From the template <b>{l.title}</b>, {l.pin === "current" ? <>following its newest version (now v{l.version})</> : <>at release v{l.version}</>}. A linked template is used as it is: it cannot be changed here.</div>
-        {node.description && <div className="faint">{node.description}</div>}
-        {l.root ? (
+    <div data-testid="linked-section" className="col" style={{ gap: 8 }}>
+      <div className="lc-warn tpl-warn">Linked from the template <b>{l.title}</b>, v{l.version}. It is used as it is and cannot be changed here; it goes out in this project's releases like its own code.</div>
+      {l.root ? (
+        <>
+          <div className="row" style={{ gap: 6 }}>
+            <select className="select sm" value={to} aria-label="Linked version" onChange={(e) => setTo(e.target.value)} data-testid="linked-version">
+              {versions.map((v, i) => <option key={v.release} value={v.release}>{versionLabel(v.label, i === 0)}</option>)}
+            </select>
+            <Hint tip="A change to this project's open release, like any other: releases already frozen keep the version they had.">
+              <button className="btn sm" disabled={busy || to === l.pin} data-testid="linked-relink"
+                onClick={() => run(() => api.relink(l.link, to), `${l.title} is now at v${versions.find((v) => v.release === to)?.label}`)}>Use this version</button>
+            </Hint>
+            {l.newer && <span className="faint">v{l.newer} is available</span>}
+          </div>
           <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-            <Hint tip="Copy this version into the project: the copy is yours to change, and the link ends.">
+            <Hint tip="Its code becomes this project's own, to change as you like, and the link ends. What already uses it stays connected.">
               <button className="btn sm" disabled={busy} onClick={() => run(() => api.linkToClone(l.link), `${l.title} is now a copy in this project`)} data-testid="linked-clone">Turn into a copy</button>
             </Hint>
             <button className="btn sm danger-ghost" disabled={busy} onClick={() => run(() => api.unlink(l.link), `Link to ${l.title} removed`)} data-testid="linked-unlink">Remove the link</button>
           </div>
-        ) : <div className="faint">Part of the linked {l.title}: its root's lightbox turns the link into a copy.</div>}
+        </>
+      ) : <div className="faint">Part of the linked {l.title}: open its outermost box to change the version or turn it into a copy.</div>}
+    </div>
+  );
+}
+
+/** The lightbox of a linked context, container or component. */
+export function LinkedBody({ node, onChanged }: { node: MapNode; onChanged: () => void }) {
+  return (
+    <div data-testid="linked-node">
+      <div className="pop-head"><LbTitle icon={node.level} type={`Linked ${node.level}`} name={node.label} testid="linked-title" /></div>
+      <div className="pop-body">
+        {node.description && <div className="faint">{node.description}</div>}
+        <LinkedSection node={node} onChanged={onChanged} />
       </div>
     </div>
   );

@@ -285,8 +285,8 @@ pub fn api() -> Router<AppState> {
         .route("/api/templates/import", post(templates::import))
         .route("/api/templates/links", get(templates::links))
         .route(
-            "/api/templates/links/{key}/move",
-            post(templates::move_link),
+            "/api/templates/links/{key}/version",
+            post(templates::relink),
         )
         .route(
             "/api/templates/links/{key}/clone",
@@ -296,7 +296,10 @@ pub fn api() -> Router<AppState> {
             "/api/templates/links/{key}",
             axum::routing::delete(templates::unlink),
         )
-        .route("/api/templates/{key}", get(templates::get_one))
+        .route(
+            "/api/templates/{key}",
+            get(templates::get_one).delete(templates::remove),
+        )
         .route("/api/query", post(graph::query_nodes))
         .route("/api/traverse", post(graph::traverse))
         .route(

@@ -1204,6 +1204,9 @@ function ReleaseBody({ v, versions, envs, onChanged }: { v: Release; versions: R
             {" · "}<b>{detail.complete ? "complete" : "not complete"}</b>
           </div>
         )}
+        {!!live.templates?.length && (
+          <div className="faint" style={{ marginTop: 4 }} data-testid="release-templates">Includes the linked templates {live.templates.map((t) => `${t.title} v${t.version}`).join(", ")}</div>
+        )}
         <div className="faint" style={{ marginTop: 4 }}>Root hash <span className="mono" data-testid="release-root-hash" title={live.root_hash}>{(live.root_hash ?? "").slice(0, 16)}…</span></div>
         {live.state === "open" && relabel !== null && (
           <form className="row" style={{ marginTop: 8 }} data-testid="relabel-form" onSubmit={(e) => {

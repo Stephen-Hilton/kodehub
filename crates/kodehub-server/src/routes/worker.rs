@@ -105,7 +105,7 @@ pub async fn claim(
         let orch = Orchestrator::for_api(&s);
         let plan = kodehub_store::with_project(
             project.clone(),
-            orch.plan_test_run(&project, &target, &platform),
+            orch.plan_test_run(&project, &target, &platform, Some(&w)),
         )
         .await;
         let plan = match plan {
@@ -123,7 +123,8 @@ pub async fn claim(
             .patch_work_item(
                 &key,
                 json!({"worker_plan": {"worker": who.id(), "platform": platform, "target": target,
-                                       "tests": plan.tests, "bundles": plan.bundles, "at": now_iso()}}),
+                                       "tests": plan.tests, "skipped": plan.skipped,
+                                       "bundles": plan.bundles, "at": now_iso()}}),
             )
             .await?;
         return Ok(Json(json!({"work": {
@@ -325,6 +326,7 @@ pub async fn complete(
         let plan = TestPlan {
             target: target.clone(),
             tests: bundles.iter().map(|b| b.tests.len()).sum(),
+            skipped: w["worker_plan"]["skipped"].as_u64().unwrap_or(0) as usize,
             bundles: bundles.clone(),
             graph: g,
         };

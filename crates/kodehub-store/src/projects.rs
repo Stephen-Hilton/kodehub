@@ -323,6 +323,12 @@ impl Store {
             // with them (N-14, N-19)
             crate::hubs::remove_where(&self.db, c, "d.project == @p", json!({"p": id})).await?;
         }
+        // its links to templates go with it, so those templates can be deleted (D-185)
+        self.g_aql(
+            "FOR e IN @@l FILTER e.consumer == @p REMOVE e IN @@l",
+            json!({"@l": crate::templates::LINKED_WITH, "p": id}),
+        )
+        .await?;
         self.leave_hub(&format!("{PROJECTS}/{id}")).await?;
         self.db
             .db_raw(

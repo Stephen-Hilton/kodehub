@@ -54,6 +54,8 @@ pub struct BundlePlan {
 pub struct TestPlan {
     pub target: String,
     pub tests: usize,
+    /// Tests left out of a scheduled run: unchanged and passed within its interval (D-185).
+    pub skipped: usize,
     pub bundles: Vec<BundlePlan>,
     pub graph: CodeGraph,
 }
@@ -340,14 +342,25 @@ impl Orchestrator {
     /// `platform`: the operating system the bundles are built and run on. An artifact built
     /// on one platform is not the artifact of another, so only the hub's own platform uses
     /// the plain artifact key.
+    ///
+    /// A scheduled run leaves out the tests whose code has not changed since they last passed
+    /// and that passed within the schedule's own interval (D-185). What a person asks for, and
+    /// what a landed change triggers, runs in full.
     pub async fn plan_test_run(
         &self,
         project: &str,
         target: &str,
         platform: &str,
+        work_item: Option<&Value>,
     ) -> anyhow::Result<TestPlan> {
         let g = self.store.load_code_graph().await?;
-        let tests = self.tests_for_target(&g, target).await?;
+        let mut tests = self.tests_for_target(&g, target).await?;
+        let covered = tests.len();
+        if let Some(secs) = self.schedule_interval(work_item).await? {
+            let fresh = self.passed_lately(&g, &tests, platform, secs).await?;
+            tests.retain(|t| !fresh.contains(t));
+        }
+        let skipped = covered - tests.len();
         let mut by_lang: BTreeMap<Language, Vec<String>> = BTreeMap::new();
         for t in &tests {
             if let Some(s) = g.symbols.get(t) {
@@ -381,9 +394,53 @@ impl Orchestrator {
         Ok(TestPlan {
             target: target.to_string(),
             tests: tests.len(),
+            skipped,
             bundles,
             graph: g,
         })
+    }
+
+    /// The interval of the schedule that queued this run, when a schedule did.
+    async fn schedule_interval(&self, work_item: Option<&Value>) -> anyhow::Result<Option<i64>> {
+        let Some(key) = work_item.and_then(|w| w["task"]["schedule"].as_str()) else {
+            return Ok(None);
+        };
+        Ok(self.store.schedule_interval(key).await?)
+    }
+
+    /// The tests that need no run now: the latest result at this very code, on this platform,
+    /// is a pass within `secs`. A tenth of the interval is held back, so a test that only this
+    /// schedule runs is not skipped by its own previous run.
+    async fn passed_lately(
+        &self,
+        g: &CodeGraph,
+        tests: &[String],
+        platform: &str,
+        secs: i64,
+    ) -> anyhow::Result<BTreeSet<String>> {
+        let since = (chrono::Utc::now() - chrono::Duration::seconds(secs * 9 / 10))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let pairs: Vec<Value> = tests
+            .iter()
+            .filter_map(|t| {
+                Some(json!({"t": t, "v": g.symbols.get(t)?.version, "c": g.closure_hash(t).ok()?}))
+            })
+            .collect();
+        Ok(self
+            .store
+            .aql(
+                "FOR p IN @pairs
+                   LET r = FIRST(FOR r IN @@test_logs FILTER r.test_version == p.v
+                       AND r.closure_hash == p.c AND r.platform == @platform
+                       AND r.formal != false AND r.kind != 'run'
+                       SORT r.ran_at DESC LIMIT 1 RETURN r)
+                   FILTER r.status == 'pass' AND r.ran_at >= @since RETURN p.t",
+                json!({"pairs": pairs, "platform": platform, "since": since}),
+            )
+            .await?
+            .iter()
+            .filter_map(|t| t.as_str().map(str::to_string))
+            .collect())
     }
 
     /// Record what happened to one bundle of a test run: the build (when one was made) and
@@ -502,7 +559,9 @@ impl Orchestrator {
             .map(|b| json!({"language": b.language, "bundle": b.bundle, "artifact": b.artifact_key, "tests": b.tests.len()}))
             .collect();
         Ok(
-            json!({"target": plan.target, "tests": plan.tests, "passed": tally.passed, "failed": tally.failed,
+            json!({"target": plan.target, "tests": plan.tests + plan.skipped,
+                  "passed": tally.passed + plan.skipped, "failed": tally.failed,
+                  "skipped": plan.skipped,
                   "bundles_built": built, "bundles_reused": reused, "bundles": bundles,
                   "regressions": tally.regressions, "rework": rework, "runtime": runtime}),
         )
@@ -553,7 +612,13 @@ impl Orchestrator {
         target: &str,
         work_item: Option<&str>,
     ) -> anyhow::Result<Value> {
-        let plan = self.plan_test_run(project, target, &hub_platform()).await?;
+        let item = match work_item {
+            Some(k) => self.store.work_item(k).await.ok(),
+            None => None,
+        };
+        let plan = self
+            .plan_test_run(project, target, &hub_platform(), item.as_ref())
+            .await?;
         let g = &plan.graph;
         let (mut built, mut reused) = (0usize, 0usize);
         let mut tally = BundleTally::default();
@@ -685,6 +750,11 @@ impl Orchestrator {
                     .map(|e| kodehub_store::queries::node_id(g, &e.from))
             })
             .unwrap_or_else(|| format!("tests/{test}"));
+        // code linked from a template is used as it is: no agent here can fix it. The failure
+        // shows on the node; the template is fixed where it is made (D-185).
+        if self.store.refuse_linked(&target).await.is_err() {
+            return Ok(None);
+        }
         let w = self
             .store
             .enqueue(&NewWorkItem {

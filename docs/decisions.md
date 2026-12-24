@@ -4,6 +4,41 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-185 A linked template is part of the project's release, at one exact version
+- **Context:** D-184 drew a linked template's nodes from the template's project but kept them out
+  of the linking project's release tree, so they were neither built nor deployed with it. That
+  defeats the purpose. The owner's rule: choosing a template picks one version ("v1.2.3 (current
+  stable)" stores just the version); the project's release includes it like all its other code;
+  moving to a newer version is a change the project makes; test results carry over from the
+  template; tests of code that has not changed and passed recently are left out.
+- **Decision** (replaces the *Link* bullet and the *Consequence* of D-184):
+  - **Linked nodes stand in the project's tree**, read-only, as the exact version linked
+    (`from_template: {template, version, node, linked, link, root}`). Project isolation is checked
+    on every key, edge and query; a tree that reached into another project would need an
+    exception in each of releases, root hashes, builds, deployments and Git sync. As nodes of the
+    tree they need none. `linked_with` still records the link (and is the one edge between
+    projects); its `pin` is always a release of the template's project, never "current". A
+    frozen release lists its linked templates (`releases.templates`).
+  - **Read-only** is enforced where the tree changes (`refuse_linked_changes`) and at proposals,
+    node patches, expire and delete. Only the root can move, between boxes. A failing test of
+    linked code opens no rework item here: the template is fixed where it is made.
+  - **Versions:** `relink` moves a link; its nodes keep their identity, so calls stay connected.
+    Nodes a version dropped are deleted, or expired when a release holds them. A link becomes a
+    copy by unlocking its nodes.
+  - **Names:** linked code keeps its names, so a link is refused when one is taken; a clone gets
+    new names, now also inside the copied code that uses them (a class with its methods).
+  - **Test results** come along (save, link and clone) when everything the test reaches came
+    along unchanged: the latest one is recorded here with its own `ran_at` (`carried_from`).
+  - **Scheduled runs** leave out tests whose latest result at the same code and platform is a pass
+    within 90% of the schedule's own interval (so a run is not skipped because of its own previous
+    one). They count as passed (`skipped` says how many). "Test now" and landed changes run in full.
+  - **Delete template:** by its owner (for an organization's: who saved it, or an org admin);
+    refused while a project links to it. Copies and releases that hold it are not affected.
+  - One hidden project per template stays (independent versions, no name clashes between
+    templates, ownership per template).
+- **Consequence:** No special case for templates in builds, deployments, verification or Git sync.
+  A template that uses code outside itself says so when it is saved; whoever adds it provides that.
+
 ## D-184 Templates: saved subtrees, linked or cloned, found by words or by idea
 - **Context:** The owner wants any C4 node (and code) saved as a template, owned by the person
   or their organization, that other projects may link to and/or clone; a picker that searches

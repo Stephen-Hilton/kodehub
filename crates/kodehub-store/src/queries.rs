@@ -128,6 +128,8 @@ pub struct View {
     pub verified_by: BTreeMap<String, Vec<String>>,
     /// Test key → latest formal state.
     pub states: BTreeMap<String, TestState>,
+    /// Nodes linked from templates (D-185): wanted because someone linked them, so never orphans.
+    pub linked: Vec<String>,
 }
 
 impl View {
@@ -232,6 +234,7 @@ impl View {
     pub fn reached(&self) -> BTreeSet<String> {
         let mut starts: Vec<String> = self.applies.values().flatten().cloned().collect();
         starts.extend(self.verified_by.values().flatten().cloned());
+        starts.extend(self.linked.iter().cloned());
         self.reach(&starts, true)
     }
 }
@@ -341,7 +344,25 @@ impl Store {
         applies.retain(|r, _| ids.contains(r.as_str()));
         verified_by.retain(|r, _| ids.contains(r.as_str()) || r.starts_with("use_cases/"));
         let project = self.db.require_project()?;
+        let linked = self
+            .db
+            .aql(
+                "FOR n IN UNION(
+                    (FOR x IN @@contexts FILTER x.from_template.root == true RETURN x),
+                    (FOR x IN @@containers FILTER x.from_template.root == true RETURN x),
+                    (FOR x IN @@components FILTER x.from_template.root == true RETURN x),
+                    (FOR x IN @@code FILTER x.from_template.root == true RETURN x))
+                   FILTER n.from_template.linked == true RETURN n._id",
+                json!({}),
+                trx,
+            )
+            .await?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .filter(|n| tree.version(n).is_some())
+            .collect();
         Ok(View {
+            linked,
             pv,
             project_node: format!("{}/{project}", crate::schema::PROJECTS),
             tree,

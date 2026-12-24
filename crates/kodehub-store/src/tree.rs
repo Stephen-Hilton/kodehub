@@ -164,6 +164,9 @@ pub struct TreeChanges {
     /// Where a changed node sits, when the caller has just placed it and knows (a new
     /// node and the component it was put into): saves one lookup per node.
     pub parents: BTreeMap<String, String>,
+    /// The change is a template link being made, moved to another version or removed: the one
+    /// way what is linked from a template changes (D-185).
+    pub linked: bool,
 }
 
 impl TreeChanges {
@@ -521,14 +524,11 @@ impl Store {
             .await?
             .is_some_and(|p| p["template"].is_string());
         let tree = self.tree(Some(&pv)).await?;
-        let mut stray = if is_template {
+        let stray = if is_template {
             vec![]
         } else {
             crate::lifecycle::misplaced(&tree, &self.project_node()?)
         };
-        if !is_template {
-            stray.extend(self.misplaced_links(&project).await?);
-        }
         if !stray.is_empty() {
             return Err(StoreError::Invalid(format!(
                 "{} sit outside their C4 parent: place them before this release goes out ({})",
@@ -540,6 +540,26 @@ impl Store {
                     .collect::<Vec<_>>()
                     .join(", ")
             )));
+        }
+        // which version of each linked template went out in it (D-185)
+        let templates: Vec<Value> = self
+            .project_links(&project)
+            .await?
+            .into_iter()
+            .map(|l| {
+                json!({"template": l["template"], "title": l["title"],
+                            "version": l["version"], "release": l["pin"]})
+            })
+            .collect();
+        if !templates.is_empty() {
+            self.db
+                .patch(
+                    "releases",
+                    crate::key_of(&pv),
+                    &json!({"templates": templates}),
+                    None,
+                )
+                .await?;
         }
         let was_current = self.current_release().await? == pv;
         let frozen = self.freeze_only(&pv, by, reason).await?;
@@ -732,6 +752,75 @@ impl Store {
         }
     }
 
+    /// What is linked from a template is used as it is (D-185): its content, what it holds and
+    /// what is inside it stay as the linked version has them. Its root may move to another box.
+    async fn refuse_linked_changes(
+        &self,
+        tree: &TreeIndex,
+        changes: &TreeChanges,
+        parent_of: &BTreeMap<String, Option<String>>,
+        trx: &str,
+    ) -> Result<()> {
+        let mut ids: BTreeSet<String> = parent_of.keys().cloned().collect();
+        ids.extend(parent_of.values().flatten().cloned());
+        let mut removed: BTreeSet<String> = changes.removed.clone();
+        for r in &changes.removed {
+            removed.extend(tree.descendants(r));
+        }
+        ids.extend(removed.iter().cloned());
+        ids.retain(|i| C4_LEVELS.contains(&coll_of(i)) || LEAF_LEVELS.contains(&coll_of(i)));
+        let linked: BTreeMap<String, bool> = self
+            .db
+            .aql(
+                "FOR n IN @ids LET d = DOCUMENT(n) FILTER d.from_template.linked == true
+                   RETURN {id: n, root: d.from_template.root == true}",
+                json!({"ids": ids.into_iter().collect::<Vec<_>>()}),
+                Some(trx),
+            )
+            .await?
+            .into_iter()
+            .filter_map(|r| Some((r["id"].as_str()?.to_string(), r["root"] == true)))
+            .collect();
+        if linked.is_empty() {
+            return Ok(());
+        }
+        let refuse = |n: &str, what: &str| {
+            Err(StoreError::Invalid(format!(
+                "{} is linked from a template and used as it is: {what}. Change the link's version, turn it into a copy, or remove the link",
+                crate::arango::local_key(crate::key_of(n))
+            )))
+        };
+        for n in &removed {
+            if linked.contains_key(n) {
+                return refuse(n, "it cannot be taken out on its own");
+            }
+        }
+        for (n, p) in parent_of {
+            let was = tree.parent.get(n);
+            if let Some(p) = p {
+                if linked.contains_key(p) && was != Some(p) {
+                    return refuse(p, "nothing can be added to it");
+                }
+            }
+            let Some(root) = linked.get(n) else { continue };
+            if !root && was != p.as_ref() {
+                return refuse(n, "it cannot be moved out of its box");
+            }
+            let same = match (changes.leaves.get(n), changes.defs.get(n)) {
+                (Some(v), _) => v.as_deref() == tree.version(n),
+                (None, Some(d)) => tree
+                    .version(n)
+                    .and_then(|v| tree.content_hash.get(v))
+                    .is_some_and(|h| *h == crate::c4::c4_hash(d)),
+                (None, None) => true,
+            };
+            if !same {
+                return refuse(n, "it cannot be changed here");
+            }
+        }
+        Ok(())
+    }
+
     /// `apply_tree_changes` inside a caller's transaction (which must include `TREE_WRITE`).
     /// Returns the new tree revision.
     pub async fn apply_tree_changes_in(
@@ -774,6 +863,10 @@ impl Store {
                 None => self.identity_parent(n, Some(trx)).await?,
             };
             parent_of.insert(n.clone(), p);
+        }
+        if !changes.linked {
+            self.refuse_linked_changes(&tree, changes, &parent_of, trx)
+                .await?;
         }
         // affected C4 ancestors: walk up the identity hierarchy from every changed node, and
         // from the old parent of nodes that moved or were removed

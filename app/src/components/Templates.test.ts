@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { duplicates, type Pick, type Template } from "./Templates";
+import { duplicates, linkProblems, type Pick, type Template } from "./Templates";
 
 const t = (key: string, title: string, code: [string, string][]): Template => ({
   _key: key, title, owner: "users/u", level: "component", project: "p", root: "r", allow_link: true, allow_clone: true, edges: [],
@@ -29,5 +29,16 @@ describe("template overlap is told once", () => {
     const big = t("b", "Big", [["seal", "h1"], ["open", "h2"]]);
     const small = t("s", "Small", [["seal", "h1"]]);
     expect(duplicates([{ template: small, mode: "link", pin: "current" }, { template: big, mode: "link", pin: "current" }], new Set())).toHaveLength(1);
+  });
+});
+
+describe("linking keeps names (D-185)", () => {
+  const a = t("a", "A", [["seal", "h1"]]), b = t("b", "B", [["seal", "h2"]]);
+  const pick = (x: Template, mode: "link" | "clone"): Pick => ({ template: x, mode, pin: "current" });
+  it("a name taken here, or by another link, stops a link and not a clone", () => {
+    expect(linkProblems([pick(a, "link")], new Set(["seal"]))[0]).toContain("already has seal");
+    expect(linkProblems([pick(a, "clone")], new Set(["seal"]))).toEqual([]);
+    expect(linkProblems([pick(a, "link"), pick(b, "link")], new Set())[0]).toContain('beside "A"');
+    expect(linkProblems([pick(a, "link")], new Set())).toEqual([]);
   });
 });

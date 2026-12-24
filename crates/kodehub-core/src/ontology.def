@@ -309,7 +309,7 @@ node contexts context project | A C4 context. Presentation and lifecycle only; c
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
-  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
+  from_template document opt + | Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185).
 
 node containers container project | A C4 container.
   title text req spec:name
@@ -339,7 +339,7 @@ node containers container project | A C4 container.
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
-  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
+  from_template document opt + | Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185).
 
 node components component project | A C4 component.
   title text req spec:name
@@ -369,7 +369,7 @@ node components component project | A C4 component.
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
-  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
+  from_template document opt + | Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185).
 
 node code code project | A function, class, trait or enum, or a whole file kept as one node (kind module: a language Kodehub does not decompose).
   display_name text req spec:name
@@ -388,7 +388,7 @@ node code code project | A function, class, trait or enum, or a whole file kept 
   expired_by ref sys +
   expired_release ref sys + | The open release it left.
   expired_with ref sys + | Set on what went along when a node above it expired.
-  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
+  from_template document opt + | Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185).
 
 node tests test project | An unversioned test.
   display_name text req spec:name
@@ -404,7 +404,7 @@ node tests test project | An unversioned test.
   bug document opt + | The report a bug test reproduces: title, report, the node it was seen on, who reported it, when, and the work item that wrote the test.
   validity document sys + | The test review agent's latest verdict (review 17.2): valid, obsolete or unsure, why, by whom, when; an obsolete verdict waits for a human (approval pending, approved or rejected).
   retired_at time sys + | When a human retired it: it left the open release and runs no more.
-  from_template document opt + | Where a node copied from a template came from: {template, version, node} (D-184).
+  from_template document opt + | Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185).
 
 # ------------------------------------------------------------------ documentation
 
@@ -454,6 +454,7 @@ node releases release project | A release of a project: a manifest of exact node
   approved_at time sys +
   updated_at time sys +
   updated_by ref sys +
+  templates any opt + | The linked templates that went out in this release when it was frozen: [{template, title, version, release}] (D-185).
 
 node context_versions context_version project immutable | An immutable context version: its definition plus the exact child versions it holds.
   definition document req
@@ -552,6 +553,7 @@ node test_logs test_log project immutable | One test execution or ad-hoc run, an
   worker text sys + | The authenticated identity that ran the test and reported it: a worker, a CI token or the hub's own runner (O-8).
   worker_name text sys +
   external boolean sys + | True when the result was reported from outside a work item the hub handed out (a customer's CI, a Mac).
+  carried_from text opt + | The template's own result this one was taken over from, when the test came in with a template unchanged (D-185). `ran_at` is when it ran there.
 
 node container_images container_image project | An image used to test, build or deploy.
   name text req | For example test_rust.
@@ -672,11 +674,11 @@ edge works_with global M:M | The user belongs to the org.
   pair users -> orgs
   role enum(member,admin) req
 
-edge linked_with global M:M + | A project uses a template by link (D-184): from the project (or the box it was placed in) to the template's root in the template's own project. The one edge allowed to cross projects (a change to hard rule 9 for template links only). What it links to is read-only in the linking project.
+edge linked_with global M:M + | A project uses a template by link (D-184, D-185): from the project (or the box it was placed in) to the template's root in the template's own project, at one exact version. The one edge allowed to cross projects (a change to hard rule 9 for template links only). That version's nodes stand in the linking project, read-only, and are part of its releases.
   pair projects,contexts,containers,components -> contexts,containers,components,code
   consumer ref(projects) req | The project that links.
   template ref(templates) req
-  pin text req | current (follows the template's newest version) or a release id of the template's project.
+  pin text req | The exact version linked: a frozen release of the template's project (D-185).
 
 edge acts_for global M:M | The remote agent works on behalf of the user or org.
   pair remote_agents -> users,orgs

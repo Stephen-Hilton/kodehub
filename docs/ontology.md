@@ -203,7 +203,7 @@ Cardinality is written from → to. "M:M" means many on both sides.
 | `acts_for` | `remote_agents` → `users` \| `orgs` | M:M | the remote agent works on behalf of the user (or of an org, for agents an org admin creates — spec §13A.1) |
 | `has_access` | `users` \| `orgs` → `projects` | M:M | `permission`: read, write or admin |
 | `secures` | `secrets` → `orgs` \| `users` \| `projects` \| `remote_agents` \| `deployers` | 1:M | the secret is the credential of that holder (model and Git credentials are layered: user, org, project) |
-| `linked_with` | `projects` \| `contexts` \| `containers` \| `components` → `contexts` \| `containers` \| `components` \| `code` | M:M | a project uses a template by link (D-184): from the project, or the box it was placed in, to the template's root in the template's own project. The one edge that crosses projects; what it reaches is read-only for the linking project. |
+| `linked_with` | `projects` \| `contexts` \| `containers` \| `components` → `contexts` \| `containers` \| `components` \| `code` | M:M | a project uses one exact version (`pin`) of a template by link (D-184, D-185): from the project, or the box it was placed in, to the template's root in the template's own project. The one edge that crosses projects. That version's nodes stand in the linking project, read-only, and are part of its releases. |
 
 ### Project structure
 
@@ -959,7 +959,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
-| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
+| `from_template` | document | `opt` |  | added. Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185). |
 
 #### `container` (collection `containers`)
 
@@ -995,7 +995,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
-| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
+| `from_template` | document | `opt` |  | added. Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185). |
 
 #### `component` (collection `components`)
 
@@ -1031,7 +1031,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
-| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
+| `from_template` | document | `opt` |  | added. Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185). |
 
 #### `code` (collection `code`)
 
@@ -1056,7 +1056,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `expired_by` | ref | `sys` |  | added |
 | `expired_release` | ref | `sys` |  | added. The open release it left. |
 | `expired_with` | ref | `sys` |  | added. Set on what went along when a node above it expired. |
-| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
+| `from_template` | document | `opt` |  | added. Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185). |
 
 #### `test` (collection `tests`)
 
@@ -1078,7 +1078,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `bug` | document | `opt` |  | added. The report a bug test reproduces: title, report, the node it was seen on, who reported it, when, and the work item that wrote the test. |
 | `validity` | document | `sys` |  | added. The test review agent's latest verdict (review 17.2): valid, obsolete or unsure, why, by whom, when; an obsolete verdict waits for a human (approval pending, approved or rejected). |
 | `retired_at` | time | `sys` |  | added. When a human retired it: it left the open release and runs no more. |
-| `from_template` | document | `opt` |  | added. Where a node copied from a template came from: {template, version, node} (D-184). |
+| `from_template` | document | `opt` |  | added. Where a node from a template came from: {template, version, node}; for a linked one also {linked: true, link, root} (D-184, D-185). |
 
 #### `doc` (collection `docs`)
 
@@ -1142,6 +1142,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `approved_at` | time | `sys` |  | added |
 | `updated_at` | time | `sys` |  | added |
 | `updated_by` | ref | `sys` |  | added |
+| `templates` | any | `opt` |  | added. The linked templates that went out in this release when it was frozen: [{template, title, version, release}] (D-185). |
 
 #### `context_version` (collection `context_versions`)
 
@@ -1280,6 +1281,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `worker` | text | `sys` |  | added. The authenticated identity that ran the test and reported it: a worker, a CI token or the hub's own runner (O-8). |
 | `worker_name` | text | `sys` |  | added |
 | `external` | boolean | `sys` |  | added. True when the result was reported from outside a work item the hub handed out (a customer's CI, a Mac). |
+| `carried_from` | text | `opt` |  | added. The template's own result this one was taken over from, when the test came in with a template unchanged (D-185). `ran_at` is when it ran there. |
 
 #### `container_image` (collection `container_images`)
 
@@ -1413,7 +1415,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `has_hub` | `hubs` → `hubs`; `meta` → `hubs` | 1:M | global | The top hub of each kind hangs from the cluster. A hub may have child hubs of the same kind, for organization. |
 | `has_member` | `hubs` → `orgs` \| `users` \| `remote_agents` \| `projects` \| `work_items` \| `audit_log` | 1:M | global | The singular node belongs to this hub. A singular node belongs to exactly one hub of its kind. |
 | `works_with` | `users` → `orgs` | M:M | global | The user belongs to the org. |
-| `linked_with` | `components` → `contexts` \| `containers` \| `components` \| `code`; `containers` → `contexts` \| `containers` \| `components` \| `code`; `contexts` → `contexts` \| `containers` \| `components` \| `code`; `projects` → `contexts` \| `containers` \| `components` \| `code` | M:M | global | A project uses a template by link (D-184): from the project (or the box it was placed in) to the template's root in the template's own project. The one edge allowed to cross projects (a change to hard rule 9 for template links only). What it links to is read-only in the linking project. (added) |
+| `linked_with` | `components` → `contexts` \| `containers` \| `components` \| `code`; `containers` → `contexts` \| `containers` \| `components` \| `code`; `contexts` → `contexts` \| `containers` \| `components` \| `code`; `projects` → `contexts` \| `containers` \| `components` \| `code` | M:M | global | A project uses a template by link (D-184, D-185): from the project (or the box it was placed in) to the template's root in the template's own project, at one exact version. The one edge allowed to cross projects (a change to hard rule 9 for template links only). That version's nodes stand in the linking project, read-only, and are part of its releases. (added) |
 | `acts_for` | `remote_agents` → `users` \| `orgs` | M:M | global | The remote agent works on behalf of the user or org. |
 | `has_access` | `orgs` → `projects`; `users` → `projects` | M:M | global | Access, separate from ownership. |
 | `secures` | `secrets` → `orgs` \| `users` \| `projects` \| `remote_agents` \| `deployers` | 1:M | global | The secret is that holder's credential. |
@@ -1463,7 +1465,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 |---|---|---|---|---|
 | `consumer` | ref projects | `req` |  | The project that links. |
 | `template` | ref templates | `req` |  |  |
-| `pin` | text | `req` |  | current (follows the template's newest version) or a release id of the template's project. |
+| `pin` | text | `req` |  | The exact version linked: a frozen release of the template's project (D-185). |
 
 #### `has_access`
 

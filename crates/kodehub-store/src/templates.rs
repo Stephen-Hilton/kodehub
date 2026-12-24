@@ -12,13 +12,19 @@
 //!
 //! **Clone** copies a version of the subtree into the importing project: the copies are the
 //! project's own (they record `from_template`). A code name already taken there gets a suffix
-//! (display names are unique per language in a project).
+//! (display names are unique per language in a project), in the copied code that uses it too.
 //!
-//! **Link** draws a `linked_with` edge from the project (or a box of it) to the template's root
-//! in the template's project: the one edge that crosses projects. The linking project sees the
-//! subtree (the newest version, or the one pinned) and cannot change it; it can turn the link into
-//! a clone at any time. Brought in, a template's root sits in the project itself (misplaced, D-183)
-//! unless it is a context, until a person gives it a parent.
+//! **Link** (D-185) uses one exact version as it is. That version's nodes stand in the linking
+//! project, read-only (`from_template.linked`), and a `linked_with` edge, the one edge that
+//! crosses projects, says which template and version they are. Being nodes of the project's tree
+//! they are part of its releases, builds, deployments and Git sync like any other code. Moving
+//! to another version is a change the project makes (`relink`); a link becomes a copy by
+//! unlocking its nodes, so code that already uses them keeps working.
+//!
+//! **Test results** come along: a test that reaches nothing outside the template takes over its
+//! latest result, with the time it ran, so it is not run again only because it was brought in.
+//! Brought in, a template's root sits in the project itself (misplaced, D-183) unless it is a
+//! context, until a person gives it a parent.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,6 +107,90 @@ pub enum CopyMode {
     Sync,
     /// Into a project that uses it: new keys where the old ones are taken.
     Fresh,
+    /// Linked: read-only nodes. The ones this link brought before keep their identity.
+    Link,
+}
+
+/// Where copied nodes come from: the template, its version, and the link when they are linked.
+#[derive(Clone, Copy)]
+pub struct Origin<'a> {
+    pub template: &'a str,
+    pub release: &'a str,
+    pub link: Option<&'a str>,
+}
+
+/// The part of a display name before its first `::` or `.`: a method's class, else the name.
+fn top_name(name: &str) -> &str {
+    let end = name
+        .find("::")
+        .or_else(|| name.find('.'))
+        .unwrap_or(name.len());
+    &name[..end]
+}
+
+/// New names for code whose names are taken: `names` are (language, display name) of what comes
+/// in, `taken` what the project has. A class and its methods are renamed together.
+/// Returns (language, old top name) → new top name.
+fn plan_renames(
+    names: &[(String, String)],
+    taken: &BTreeSet<(String, String)>,
+) -> BTreeMap<(String, String), String> {
+    let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for (l, n) in names {
+        let top = top_name(n).to_string();
+        let rest = n[top.len()..].to_string();
+        groups.entry((l.clone(), top)).or_default().push(rest);
+    }
+    let coming: BTreeSet<&(String, String)> = groups.keys().collect();
+    let mut out: BTreeMap<(String, String), String> = BTreeMap::new();
+    for ((l, top), rests) in &groups {
+        let clash = |t: &str| {
+            rests
+                .iter()
+                .any(|r| taken.contains(&(l.clone(), format!("{t}{r}"))))
+        };
+        if !clash(top) {
+            continue;
+        }
+        let base = top
+            .trim_end_matches(char::is_numeric)
+            .strip_suffix('_')
+            .filter(|b| !b.is_empty())
+            .unwrap_or(top);
+        let new = (2..)
+            .map(|k| format!("{base}_{k}"))
+            .find(|t| {
+                !clash(t)
+                    && !coming.contains(&(l.clone(), t.clone()))
+                    && !out.iter().any(|((ol, _), n)| ol == l && n == t)
+            })
+            .unwrap_or_default();
+        out.insert((l.clone(), top.clone()), new);
+    }
+    out
+}
+
+/// Code with whole-word uses of renamed names changed. A word after a single `.` is a member
+/// of something else and stays.
+fn rename_words(text: &str, renames: &BTreeMap<&str, &str>) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let len = if word(c) {
+            rest.find(|x| !word(x)).unwrap_or(rest.len())
+        } else {
+            c.len_utf8()
+        };
+        let (w, tail) = rest.split_at(len);
+        let member = out.ends_with('.') && !out.ends_with("..");
+        match renames.get(w) {
+            Some(new) if !member => out.push_str(new),
+            _ => out.push_str(w),
+        }
+        rest = tail;
+    }
+    out
 }
 
 /// What a copy did.
@@ -111,6 +201,8 @@ pub struct Copied {
     pub root: String,
     /// Code renamed because the name was taken: (old, new).
     pub renamed: Vec<(String, String)>,
+    /// Code outside the subtree that something in it uses.
+    pub outside: Vec<String>,
 }
 
 /// Create the ArangoSearch view over the catalog (idempotent).
@@ -144,7 +236,7 @@ impl Store {
         dst: &Store,
         parent: Option<&str>,
         mode: CopyMode,
-        origin: Option<(&str, &str)>,
+        origin: Option<Origin<'_>>,
         by: &str,
     ) -> Result<Copied> {
         let tree = self.tree(Some(from_release)).await?;
@@ -171,63 +263,82 @@ impl Store {
             None => dst_project_node.clone(),
         };
         let mut out = Copied::default();
-        let mut taken_names: BTreeSet<(String, String)> = BTreeSet::new();
-        if mode == CopyMode::Fresh {
-            for r in dst
-                .aql(
-                    "FOR s IN UNION((FOR x IN @@code RETURN x), (FOR x IN @@tests RETURN x))
-                       RETURN [s.language, s.display_name]",
-                    json!({}),
-                )
-                .await?
-            {
-                if let (Some(l), Some(n)) = (r[0].as_str(), r[1].as_str()) {
-                    taken_names.insert((l.to_string(), n.to_string()));
+        // nodes an earlier version of this link brought: source node → node here
+        let mut before: BTreeMap<String, String> = BTreeMap::new();
+        if let (CopyMode::Link, Some(o)) = (mode, origin) {
+            for r in dst.linked_nodes(o.template).await? {
+                if let (Some(n), Some(id)) = (r["node"].as_str(), r["id"].as_str()) {
+                    before.insert(n.to_string(), id.to_string());
                 }
             }
         }
-        let mut ch = TreeChanges::default();
+        let mut renames: BTreeMap<(String, String), String> = BTreeMap::new();
+        if mode != CopyMode::Sync {
+            let mine: BTreeSet<&String> = before.values().collect();
+            let taken = dst.code_names(&mine).await?;
+            let mut names = Vec::new();
+            for n in order
+                .iter()
+                .filter(|n| matches!(coll_of(n), "code" | "tests"))
+            {
+                let d = self.get_node(n).await?;
+                names.push((
+                    d["language"].as_str().unwrap_or_default().to_string(),
+                    d["display_name"].as_str().unwrap_or_default().to_string(),
+                ));
+            }
+            if mode == CopyMode::Link {
+                let clash: Vec<&str> = names
+                    .iter()
+                    .filter(|n| taken.contains(*n))
+                    .map(|n| n.1.as_str())
+                    .collect();
+                if !clash.is_empty() {
+                    return Err(StoreError::Invalid(format!(
+                        "it cannot be linked: this project already has {}, and linked code keeps its names. Rename yours, or clone the template",
+                        clash.join(", ")
+                    )));
+                }
+            } else {
+                renames = plan_renames(&names, &taken);
+            }
+        }
+        let mut ch = TreeChanges {
+            linked: mode == CopyMode::Link,
+            ..Default::default()
+        };
         for n in &order {
             let coll = coll_of(n);
             let local = crate::arango::local_key(key_of(n)).to_string();
             let mut doc = self.get_node(n).await?;
             // where the copy goes, and under which name
             let mut new_local = local.clone();
-            if mode == CopyMode::Fresh {
+            let known = before.get(n).cloned();
+            if mode != CopyMode::Sync && known.is_none() {
                 let mut k = 2;
-                loop {
-                    let id = dst.db.pid(coll, &new_local)?;
-                    let clash_key = dst.get_node(&id).await.is_ok();
-                    let clash_name = matches!(coll, "code" | "tests")
-                        && taken_names.contains(&(
-                            doc["language"].as_str().unwrap_or_default().to_string(),
-                            doc["display_name"].as_str().unwrap_or_default().to_string(),
-                        ));
-                    if !clash_key && !clash_name {
-                        break;
-                    }
+                while dst
+                    .get_node(&format!("{coll}/{}", dst.db.pkey(&new_local)?))
+                    .await
+                    .is_ok()
+                {
                     new_local = format!("{local}-{k}");
-                    if clash_name {
-                        let old = doc["display_name"].as_str().unwrap_or_default().to_string();
-                        let base = old
-                            .trim_end_matches(char::is_numeric)
-                            .trim_end_matches('_')
-                            .to_string();
-                        let renamed = format!("{base}_{k}");
-                        doc["display_name"] = json!(renamed);
-                        out.renamed.retain(|(o, _)| *o != old);
-                        out.renamed.push((old, renamed));
-                    }
                     k += 1;
                 }
-                if matches!(coll, "code" | "tests") {
-                    taken_names.insert((
-                        doc["language"].as_str().unwrap_or_default().to_string(),
-                        doc["display_name"].as_str().unwrap_or_default().to_string(),
-                    ));
+            }
+            if matches!(coll, "code" | "tests") {
+                let old = doc["display_name"].as_str().unwrap_or_default().to_string();
+                let lang = doc["language"].as_str().unwrap_or_default().to_string();
+                let top = top_name(&old).to_string();
+                if let Some(new) = renames.get(&(lang, top.clone())) {
+                    let renamed = format!("{new}{}", &old[top.len()..]);
+                    doc["display_name"] = json!(renamed);
+                    out.renamed.push((old, renamed));
                 }
             }
-            let new_id = format!("{coll}/{}", dst.db.pkey(&new_local)?);
+            let new_id = match known {
+                Some(id) => id,
+                None => format!("{coll}/{}", dst.db.pkey(&new_local)?),
+            };
             if let Some(m) = doc.as_object_mut() {
                 for f in NOT_COPIED {
                     m.remove(*f);
@@ -237,11 +348,15 @@ impl Store {
                 m.insert("project".into(), json!(dst_project));
                 m.insert("created_at".into(), json!(now_iso()));
                 m.insert("created_by".into(), json!(by));
-                if let Some((t, version)) = origin {
-                    m.insert(
-                        "from_template".into(),
-                        json!({"template": format!("{TEMPLATES}/{t}"), "version": version, "node": n}),
-                    );
+                if let Some(o) = origin {
+                    let mut from = json!({"template": format!("{TEMPLATES}/{}", o.template),
+                                          "version": o.release, "node": n});
+                    if let Some(l) = o.link {
+                        from["linked"] = json!(true);
+                        from["link"] = json!(l);
+                        from["root"] = json!(*n == root);
+                    }
+                    m.insert("from_template".into(), from);
                 }
             }
             dst.db.upsert(coll, &doc, None).await?;
@@ -254,6 +369,15 @@ impl Store {
             };
             ch.parents.insert(new_id.clone(), new_parent.clone());
             // the identity edge, so later changes find it where it is
+            if before.contains_key(n) {
+                dst.aql(
+                    "FOR e IN @@contains FILTER e._to == @n AND e._from != @p
+                       AND PARSE_IDENTIFIER(e._from).collection IN ['projects', 'contexts', 'containers', 'components']
+                       REMOVE e IN @@contains",
+                    json!({"n": new_id, "p": new_parent}),
+                )
+                .await?;
+            }
             dst.db
                 .insert_ignore(
                     "contains",
@@ -272,15 +396,29 @@ impl Store {
                 ch.defs.insert(new_id.clone(), def);
             } else {
                 let vdoc = self.get_node(&v).await?;
-                let content = crate::store::version_content_from_doc(&vdoc)?;
+                let mut vdoc = vdoc;
+                self.hydrate_source(&mut vdoc).await?;
+                let mut content = crate::store::version_content_from_doc(&vdoc)?;
+                // copied code uses the new names of what was renamed with it
+                let words: BTreeMap<&str, &str> = renames
+                    .iter()
+                    .filter(|((l, _), _)| l == content.language.as_str())
+                    .map(|((_, old), new)| (old.as_str(), new.as_str()))
+                    .collect();
+                if !words.is_empty() {
+                    content.signature = rename_words(&content.signature, &words);
+                    content.body = rename_words(&content.body, &words);
+                }
                 let (vid, _) = dst
                     .put_leaf_version(&new_id, &content, by, None, None)
                     .await?;
                 ch.leaves.insert(new_id.clone(), Some(vid));
             }
         }
-        // saving a template again: what left the subtree leaves the copy too
-        if mode == CopyMode::Sync {
+        // saving a template again, or moving a link to another version: what left the subtree
+        // leaves here too
+        let mut left: Vec<String> = Vec::new();
+        if mode != CopyMode::Fresh {
             let cur = dst.tree(None).await?;
             let new_root = out.map.get(&root).cloned().unwrap_or_default();
             let kept: BTreeSet<&String> = out.map.values().collect();
@@ -288,6 +426,7 @@ impl Store {
                 if kept.contains(&old) {
                     continue;
                 }
+                left.push(old.clone());
                 if C4.contains(&coll_of(&old)) {
                     ch.removed.insert(old);
                 } else {
@@ -324,6 +463,8 @@ impl Store {
                         m.remove(k);
                     }
                     m.retain(|_, v| !v.is_null());
+                    // a pin names a version of the other project; here it is the one copied
+                    m.remove("pinned_version");
                     m.insert("_from".into(), json!(f));
                     m.insert("_to".into(), json!(t));
                     m.insert("_key".into(), json!(crate::edge_key(c, &f, &t)));
@@ -332,7 +473,202 @@ impl Store {
             }
         }
         out.root = out.map.get(&root).cloned().unwrap_or_default();
+        if mode == CopyMode::Link {
+            dst.drop_nodes(&left, by).await?;
+        }
+        // the copy is made; without its results the tests simply run again
+        out.outside = match self.carry_results(from_release, dst, &out).await {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!("test results of {root} did not come along: {e}");
+                Vec::new()
+            }
+        };
         Ok(out)
+    }
+
+    /// Take over the latest result of every copied test whose code came along whole and
+    /// unchanged (D-185). Returns the names of code outside the copy that something in it uses.
+    async fn carry_results(&self, release: &str, dst: &Store, c: &Copied) -> Result<Vec<String>> {
+        let g = self.load_code_graph_at(Some(release)).await?;
+        let here = dst.load_code_graph().await?;
+        let keys: BTreeMap<&str, &str> = c
+            .map
+            .iter()
+            .filter(|(n, _)| matches!(coll_of(n), "code" | "tests"))
+            .map(|(a, b)| (key_of(a), key_of(b)))
+            .collect();
+        let outside: BTreeSet<String> = g
+            .edges
+            .iter()
+            .filter(|e| {
+                e.kind.is_build_dependency()
+                    && keys.contains_key(e.from.as_str())
+                    && !keys.contains_key(e.to.as_str())
+            })
+            .filter_map(|e| g.symbols.get(&e.to).map(|s| s.display_name.clone()))
+            .collect();
+        for (from, to) in &keys {
+            let (Some(a), Some(b)) = (g.symbols.get(*from), here.symbols.get(*to)) else {
+                continue;
+            };
+            if a.kind != kodehub_core::model::Kind::Test {
+                continue;
+            }
+            let (Ok(ca), Ok(cb)) = (
+                g.closure(&[from.to_string()], false),
+                here.closure(&[to.to_string()], false),
+            ) else {
+                continue;
+            };
+            // the same code under the same names, all of it
+            let same = ca.len() == cb.len()
+                && ca.iter().all(|(id, v)| {
+                    keys.get(id.as_str()).is_some_and(|to| {
+                        cb.get(*to).is_some_and(|w| {
+                            g.symbols[id].display_name == here.symbols[*to].display_name
+                                && g.versions.get(v).map(|x| x.hash())
+                                    == here.versions.get(w).map(|x| x.hash())
+                        })
+                    })
+                });
+            if !same {
+                continue;
+            }
+            let last = self
+                .aql(
+                    "FOR r IN @@test_logs FILTER r.test_version == @v AND r.closure_hash == @c
+                       AND r.formal != false AND r.kind != 'run'
+                       SORT r.ran_at DESC LIMIT 1 RETURN r",
+                    json!({"v": a.version, "c": g.closure_hash(from).ok()}),
+                )
+                .await?;
+            let Some(r) = last.first() else { continue };
+            let closure = here.closure_hash(to).ok();
+            let have = dst
+                .aql(
+                    "FOR r IN @@test_logs FILTER r.test_version == @v AND r.closure_hash == @c
+                       AND r.formal != false AND r.kind != 'run' AND r.ran_at >= @at LIMIT 1 RETURN 1",
+                    json!({"v": b.version, "c": closure, "at": r["ran_at"]}),
+                )
+                .await?;
+            if !have.is_empty() {
+                continue;
+            }
+            let mut log = json!({
+                "test": to, "test_name": b.display_name, "test_version": b.version,
+                "closure_hash": closure, "carried_from": r["_id"],
+            });
+            for f in [
+                "status",
+                "output",
+                "duration_ms",
+                "ran_at",
+                "platform",
+                "formal",
+                "run_by",
+                "worker",
+                "worker_name",
+            ] {
+                if !r[f].is_null() {
+                    log[f] = r[f].clone();
+                }
+            }
+            dst.record_test_log(log, None).await?;
+        }
+        Ok(outside.into_iter().collect())
+    }
+
+    // ------------------------------------------------------------------ linked nodes
+
+    /// Refuse a change to a node linked from a template: it is used as it is (D-185).
+    pub async fn refuse_linked(&self, id: &str) -> Result<()> {
+        let id = self.db.qid(id)?;
+        if !COPIED.contains(&coll_of(&id)) {
+            return Ok(());
+        }
+        let d = match self.get_node(&id).await {
+            Ok(d) => d,
+            Err(StoreError::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if d["from_template"]["linked"] == true {
+            return Err(StoreError::Invalid(format!(
+                "{} is linked from a template and cannot be changed here: turn the link into a copy first",
+                label_of(&d)
+            )));
+        }
+        Ok(())
+    }
+
+    /// The nodes linked here from `template` (its key): {id, node, link, root}.
+    async fn linked_nodes(&self, template: &str) -> Result<Vec<Value>> {
+        self.aql(
+            "FOR n IN UNION(
+                (FOR x IN @@contexts RETURN x), (FOR x IN @@containers RETURN x),
+                (FOR x IN @@components RETURN x), (FOR x IN @@code RETURN x),
+                (FOR x IN @@tests RETURN x))
+               FILTER n.from_template.linked == true AND n.from_template.template == @t
+               RETURN {id: n._id, node: n.from_template.node, link: n.from_template.link,
+                       root: n.from_template.root == true}",
+            json!({"t": format!("{TEMPLATES}/{template}")}),
+        )
+        .await
+    }
+
+    /// (language, display name) of the code and tests here, `except` some nodes.
+    async fn code_names(&self, except: &BTreeSet<&String>) -> Result<BTreeSet<(String, String)>> {
+        Ok(self
+            .aql(
+                "FOR s IN UNION((FOR x IN @@code RETURN x), (FOR x IN @@tests RETURN x))
+                   FILTER s._id NOT IN @except RETURN [s.language, s.display_name]",
+                json!({"except": except}),
+            )
+            .await?
+            .iter()
+            .filter_map(|r| Some((r[0].as_str()?.to_string(), r[1].as_str()?.to_string())))
+            .collect())
+    }
+
+    /// Nodes that left the open release: gone for good, or expired when another release holds
+    /// them.
+    async fn drop_nodes(&self, ids: &[String], by: &str) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut held: BTreeSet<String> = BTreeSet::new();
+        for r in self.list_releases().await? {
+            let t = self.tree(r["_id"].as_str()).await?;
+            held.extend(ids.iter().filter(|i| t.version(i).is_some()).cloned());
+        }
+        for id in ids {
+            if held.contains(id) {
+                self.db
+                    .patch(
+                        coll_of(id),
+                        key_of(id),
+                        &json!({"expired_at": now_iso(), "expired_by": by}),
+                        None,
+                    )
+                    .await?;
+            } else {
+                self.purge_node(id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A node got another parent: when it is a link's root, the link's edge starts there now.
+    pub(crate) async fn link_moved(&self, id: &str, parent: &str) -> Result<()> {
+        let d = self.get_node(id).await?;
+        let f = &d["from_template"];
+        if f["linked"] == true && f["root"] == true {
+            if let Some(l) = f["link"].as_str() {
+                self.g_patch(LINKED_WITH, l, &json!({"_from": parent}))
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------------ who may see and use one
@@ -461,21 +797,37 @@ impl Store {
             }
         };
         let dst = self.for_project(&project);
-        let copied = src
-            .copy_subtree(
-                &src_release,
-                &node,
-                &dst,
-                None,
-                CopyMode::Sync,
-                None,
-                &by.id(),
-            )
-            .await?;
-        // the version: a frozen release of the template's project
-        let open = dst.current_release().await?;
-        dst.freeze_release(&open, &by.id(), "template saved")
-            .await?;
+        let made = async {
+            let copied = src
+                .copy_subtree(
+                    &src_release,
+                    &node,
+                    &dst,
+                    None,
+                    CopyMode::Sync,
+                    None,
+                    &by.id(),
+                )
+                .await?;
+            // the version: a frozen release of the template's project
+            let open = dst.current_release().await?;
+            dst.freeze_release(&open, &by.id(), "template saved")
+                .await?;
+            Ok::<_, StoreError>((copied, open))
+        }
+        .await;
+        let (copied, open) = match made {
+            Ok(x) => x,
+            Err(e) => {
+                // a first save that failed leaves no project nobody can see
+                if existing.is_none() {
+                    if let Err(x) = self.delete_project(&project).await {
+                        tracing::warn!("template project {project} of a failed save: {x}");
+                    }
+                }
+                return Err(e);
+            }
+        };
         let versions: Vec<Value> = dst
             .list_releases()
             .await?
@@ -528,7 +880,72 @@ impl Store {
                 Some(&doc),
             )
             .await?;
-        Ok(public(&doc))
+        let mut out = public(&doc);
+        out["uses_outside"] = json!(copied.outside);
+        Ok(out)
+    }
+
+    /// Delete a template with its versions. Refused while a project links to it; clones and the
+    /// releases that already hold it are not affected (D-185). Its owner may, or for an
+    /// organization's template the person who saved it or an admin of the organization.
+    pub async fn delete_template(&self, by: &Principal, key: &str) -> Result<Value> {
+        let t = self.template_for(by, key).await?;
+        let may = match t["owner"].as_str().and_then(|o| o.split_once('/')) {
+            Some(("users", _)) => true, // only its owner sees it
+            Some(("orgs", o)) => {
+                t["created_by"] == json!(by.id())
+                    || self.org_role(o, &by.user).await?.as_deref() == Some("admin")
+            }
+            _ => false,
+        };
+        if !may {
+            return Err(StoreError::Invalid(
+                "an organization's template is deleted by who saved it or an admin of the organization".into(),
+            ));
+        }
+        let users = self
+            .g_aql(
+                "FOR e IN @@l FILTER e.template == @t RETURN DISTINCT e.consumer",
+                json!({"@l": LINKED_WITH, "t": format!("{TEMPLATES}/{key}")}),
+            )
+            .await?;
+        if !users.is_empty() {
+            let mut names = Vec::new();
+            let mut hidden = 0;
+            for u in users.iter().filter_map(Value::as_str) {
+                match self.project_permission(by, u).await? {
+                    Some(_) => names.push(
+                        self.g_get(crate::schema::PROJECTS, u)
+                            .await?
+                            .and_then(|p| p["name"].as_str().map(str::to_string))
+                            .unwrap_or_else(|| u.to_string()),
+                    ),
+                    None => hidden += 1,
+                }
+            }
+            if hidden > 0 {
+                names.push(format!("{hidden} you cannot see"));
+            }
+            return Err(StoreError::Conflict(format!(
+                "\"{}\" is linked by {} project{} ({}): remove those links, or turn them into copies, first",
+                t["title"].as_str().unwrap_or(key),
+                users.len(),
+                if users.len() == 1 { "" } else { "s" },
+                names.join(", ")
+            )));
+        }
+        // the entry first: nobody finds a template whose project is half gone
+        self.db
+            .db_raw(
+                Method::DELETE,
+                &format!("/_api/document/{TEMPLATES}/{key}"),
+                None,
+            )
+            .await?;
+        if let Some(p) = t["project"].as_str() {
+            self.delete_project(p).await?;
+        }
+        Ok(json!({"deleted": key, "title": t["title"]}))
     }
 
     /// What a template holds, as release `release` of this (the template's) project has it:
@@ -743,7 +1160,8 @@ impl Store {
 
     // ------------------------------------------------------------------ bringing one in
 
-    /// The release of a template's project a pin means (`current`: its newest version).
+    /// The exact version a pin means: a release of the template's project, or for `current` its
+    /// newest one now.
     async fn template_release(&self, t: &Value, pin: &str) -> Result<String> {
         if pin.is_empty() || pin == "current" {
             return t["versions"][0]["release"]
@@ -788,12 +1206,15 @@ impl Store {
             }
             let pin = p["pin"].as_str().unwrap_or("current").to_string();
             let release = self.template_release(&t, &pin).await?;
-            checked.push((t, mode.to_string(), pin, release));
+            checked.push((t, mode.to_string(), release));
         }
         let here = self.for_project(project);
         let project_node = here.project_node()?;
+        // links first: linked code keeps its names, a clone can take another
+        checked.sort_by_key(|c| c.1 != "link");
+        self.check_links(&here, &checked).await?;
         let mut out = Vec::new();
-        for (t, mode, pin, release) in checked {
+        for (t, mode, release) in checked {
             let key = t["_key"].as_str().unwrap_or_default().to_string();
             let src = self.for_project(t["project"].as_str().unwrap_or_default());
             if mode == "clone" {
@@ -804,7 +1225,11 @@ impl Store {
                         &here,
                         None,
                         CopyMode::Fresh,
-                        Some((&key, &release)),
+                        Some(Origin {
+                            template: &key,
+                            release: &release,
+                            link: None,
+                        }),
                         &by.id(),
                     )
                     .await?;
@@ -813,23 +1238,91 @@ impl Store {
                 self.count_use(&key, "clones").await?;
             } else {
                 let to = t["root"].as_str().unwrap_or_default();
-                let ek = crate::edge_key(LINKED_WITH, &project_node, &format!("{to}|{pin}"));
+                let ek = crate::edge_key(LINKED_WITH, &project_node, to);
+                let c = src
+                    .copy_subtree(
+                        &release,
+                        to,
+                        &here,
+                        None,
+                        CopyMode::Link,
+                        Some(Origin {
+                            template: &key,
+                            release: &release,
+                            link: Some(&ek),
+                        }),
+                        &by.id(),
+                    )
+                    .await?;
                 self.db
                     .db_raw(
                         Method::POST,
                         &format!("/_api/document/{LINKED_WITH}?overwriteMode=replace"),
                         Some(&json!({"_key": ek, "_from": project_node, "_to": to, "consumer": project,
-                                     "template": format!("{TEMPLATES}/{key}"), "pin": pin,
+                                     "template": format!("{TEMPLATES}/{key}"), "pin": release,
                                      "created_at": now_iso(), "created_by": by.id()})),
                     )
                     .await?;
                 out.push(
-                    json!({"template": key, "mode": "link", "link": ek, "root": to, "pin": pin}),
+                    json!({"template": key, "mode": "link", "link": ek, "root": c.root,
+                                "nodes": c.map.len(), "pin": release}),
                 );
                 self.count_use(&key, "links").await?;
             }
         }
         Ok(out)
+    }
+
+    /// Whether every link can be made, before the first one is: no template linked twice, and
+    /// no name taken here or by another link.
+    async fn check_links(&self, here: &Store, picks: &[(Value, String, String)]) -> Result<()> {
+        let project = here.db.require_project()?;
+        let have = self.project_links(&project).await?;
+        let mut taken = here.code_names(&BTreeSet::new()).await?;
+        for (t, _, release) in picks.iter().filter(|p| p.1 == "link") {
+            let title = t["title"].as_str().unwrap_or_default();
+            let id = format!("{TEMPLATES}/{}", t["_key"].as_str().unwrap_or_default());
+            if have.iter().any(|l| l["template"] == id.as_str()) {
+                return Err(StoreError::Invalid(format!(
+                    "\"{title}\" is already linked here: change its version from its lightbox"
+                )));
+            }
+            // nodes kept from an earlier link of the same template are taken up again
+            for r in here
+                .linked_nodes(t["_key"].as_str().unwrap_or_default())
+                .await?
+            {
+                if let Ok(d) = here.get_node(r["id"].as_str().unwrap_or_default()).await {
+                    taken.remove(&(
+                        d["language"].as_str().unwrap_or_default().to_string(),
+                        d["display_name"].as_str().unwrap_or_default().to_string(),
+                    ));
+                }
+            }
+            let src = self.for_project(t["project"].as_str().unwrap_or_default());
+            let tree = src.tree(Some(release)).await?;
+            let mut clash = Vec::new();
+            for c in ["code", "tests"] {
+                for n in tree.nodes_in(c) {
+                    let d = src.get_node(n).await?;
+                    let name = (
+                        d["language"].as_str().unwrap_or_default().to_string(),
+                        d["display_name"].as_str().unwrap_or_default().to_string(),
+                    );
+                    if !taken.insert(name.clone()) {
+                        clash.push(name.1);
+                    }
+                }
+            }
+            if !clash.is_empty() {
+                return Err(StoreError::Invalid(format!(
+                    "\"{title}\" cannot be linked: {} {} already in use here, and linked code keeps its names. Clone it instead, or rename yours",
+                    clash.join(", "),
+                    if clash.len() == 1 { "is" } else { "are" }
+                )));
+            }
+        }
+        Ok(())
     }
 
     async fn count_use(&self, key: &str, what: &str) -> Result<()> {
@@ -847,7 +1340,9 @@ impl Store {
         self.g_aql(
             "FOR e IN @@l FILTER e.consumer == @p
                LET t = DOCUMENT(e.template)
-               RETURN MERGE(e, {title: t.title, level: t.level, template_project: t.project, versions: t.versions})",
+               RETURN MERGE(e, {title: t.title, level: t.level, template_project: t.project,
+                                versions: t.versions,
+                                version: FIRST(FOR v IN t.versions || [] FILTER v.release == e.pin RETURN v.label)})",
             json!({"@l": LINKED_WITH, "p": project}),
         )
         .await
@@ -862,65 +1357,68 @@ impl Store {
         Ok(e)
     }
 
-    /// Give a linked subtree another parent in the linking project (`None`: the project).
-    pub async fn move_link(&self, project: &str, key: &str, parent: Option<&str>) -> Result<Value> {
+    /// Move a link to another version of its template (`release`): a change of the open release
+    /// like any other. Its nodes keep their identity, so code that uses them stays connected.
+    pub async fn relink(
+        &self,
+        by: &Principal,
+        project: &str,
+        key: &str,
+        release: &str,
+    ) -> Result<Value> {
         let e = self.link_of(project, key).await?;
-        let here = self.for_project(project);
-        let from = match parent.filter(|p| !p.is_empty() && !p.starts_with("projects/")) {
-            Some(p) => {
-                let p = here.db.qid(p)?;
-                let want = crate::lifecycle::natural_parent(coll_of(
-                    e["_to"].as_str().unwrap_or_default(),
-                ));
-                if Some(coll_of(&p)) != want {
-                    return Err(StoreError::Invalid(format!(
-                        "that goes into a {}",
-                        want.unwrap_or("project").trim_end_matches('s')
-                    )));
-                }
-                here.get_node(&p).await?;
-                p
-            }
-            None => here.project_node()?,
-        };
-        self.db
-            .db_raw(
-                Method::PATCH,
-                &format!("/_api/document/{LINKED_WITH}/{key}"),
-                Some(&json!({"_from": from})),
-            )
-            .await?;
-        Ok(json!({"link": key, "parent": from}))
-    }
-
-    /// Turn a link into a copy (breaking the link): the version it showed becomes the project's own.
-    pub async fn link_to_clone(&self, by: &Principal, project: &str, key: &str) -> Result<Value> {
-        let e = self.link_of(project, key).await?;
+        let tkey = key_of(e["template"].as_str().unwrap_or_default()).to_string();
         let t = self
-            .g_get(
-                TEMPLATES,
-                key_of(e["template"].as_str().unwrap_or_default()),
-            )
+            .g_get(TEMPLATES, &tkey)
             .await?
             .ok_or_else(|| StoreError::NotFound("its template".into()))?;
-        let release = self
-            .template_release(&t, e["pin"].as_str().unwrap_or("current"))
-            .await?;
-        let src = self.for_project(t["project"].as_str().unwrap_or_default());
+        let release = self.template_release(&t, release).await?;
+        if e["pin"] == release.as_str() {
+            return Ok(json!({"link": key, "pin": release, "changed": false}));
+        }
         let here = self.for_project(project);
+        let src = self.for_project(t["project"].as_str().unwrap_or_default());
         let parent = e["_from"].as_str().filter(|f| !f.starts_with("projects/"));
-        let tkey = t["_key"].as_str().unwrap_or_default();
         let c = src
             .copy_subtree(
                 &release,
                 e["_to"].as_str().unwrap_or_default(),
                 &here,
                 parent,
-                CopyMode::Fresh,
-                Some((tkey, &release)),
+                CopyMode::Link,
+                Some(Origin {
+                    template: &tkey,
+                    release: &release,
+                    link: Some(key),
+                }),
                 &by.id(),
             )
             .await?;
+        self.g_patch(LINKED_WITH, key, &json!({"pin": release}))
+            .await?;
+        Ok(
+            json!({"link": key, "pin": release, "root": c.root, "nodes": c.map.len(), "changed": true}),
+        )
+    }
+
+    /// Turn a link into a copy: its nodes become the project's own, where they are and with
+    /// everything already connected to them.
+    pub async fn link_to_clone(&self, project: &str, key: &str) -> Result<Value> {
+        let e = self.link_of(project, key).await?;
+        let tkey = key_of(e["template"].as_str().unwrap_or_default());
+        let here = self.for_project(project);
+        let nodes = here.linked_nodes(tkey).await?;
+        for n in &nodes {
+            let id = n["id"].as_str().unwrap_or_default();
+            here.db
+                .patch(
+                    coll_of(id),
+                    key_of(id),
+                    &json!({"from_template": {"linked": false}}),
+                    None,
+                )
+                .await?;
+        }
         self.db
             .db_raw(
                 Method::DELETE,
@@ -929,13 +1427,40 @@ impl Store {
             )
             .await?;
         self.count_use(tkey, "clones").await?;
-        Ok(json!({"root": c.root, "nodes": c.map.len(),
-                  "renamed": c.renamed.iter().map(|(a, b)| json!({"from": a, "to": b})).collect::<Vec<_>>()}))
+        let root = nodes
+            .iter()
+            .find(|n| n["root"] == true)
+            .map(|n| n["id"].clone());
+        Ok(json!({"root": root, "nodes": nodes.len()}))
     }
 
-    /// Remove a link (the linking project stops seeing it; nothing else changes).
-    pub async fn unlink(&self, project: &str, key: &str) -> Result<()> {
-        self.link_of(project, key).await?;
+    /// Remove a link: its nodes leave the open release; earlier releases keep them.
+    pub async fn unlink(&self, by: &Principal, project: &str, key: &str) -> Result<()> {
+        let e = self.link_of(project, key).await?;
+        let here = self.for_project(project);
+        let tree = here.tree(None).await?;
+        let mut ch = TreeChanges {
+            linked: true,
+            ..Default::default()
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for n in here
+            .linked_nodes(key_of(e["template"].as_str().unwrap_or_default()))
+            .await?
+        {
+            let id = n["id"].as_str().unwrap_or_default().to_string();
+            if tree.version(&id).is_none() {
+                continue;
+            }
+            if C4.contains(&coll_of(&id)) {
+                ch.removed.insert(id.clone());
+            } else {
+                ch.leaves.insert(id.clone(), None);
+            }
+            ids.push(id);
+        }
+        here.apply_tree_changes(None, &ch, &by.id(), None).await?;
+        here.drop_nodes(&ids, &by.id()).await?;
         self.db
             .db_raw(
                 Method::DELETE,
@@ -944,109 +1469,6 @@ impl Store {
             )
             .await?;
         Ok(())
-    }
-
-    /// What `project` sees of its links, for the Design graph: each linked subtree as its
-    /// version has it (map nodes, read-only, marked `linked`), and the lines between them.
-    pub async fn linked_view(&self, project: &str) -> Result<(Vec<Value>, Vec<Value>)> {
-        let pn = self.for_project(project).project_node()?;
-        let mut nodes = Vec::new();
-        let mut edges = Vec::new();
-        for e in self.project_links(project).await? {
-            let Some(tp) = e["template_project"].as_str() else {
-                continue;
-            };
-            let t = json!({"versions": e["versions"]});
-            let pin = e["pin"].as_str().unwrap_or("current");
-            let Ok(release) = self.template_release(&t, pin).await else {
-                continue;
-            };
-            let src = self.for_project(tp);
-            let tree = src.tree(Some(&release)).await?;
-            let root = e["_to"].as_str().unwrap_or_default().to_string();
-            if tree.version(&root).is_none() {
-                continue;
-            }
-            let label_v = e["versions"]
-                .as_array()
-                .and_then(|vs| vs.iter().find(|v| v["release"] == release.as_str()))
-                .map(|v| v["label"].clone())
-                .unwrap_or(Value::Null);
-            let from = e["_from"].as_str().unwrap_or_default().to_string();
-            let root_misplaced = from == pn && e["level"] != "context";
-            let mut ids = vec![root.clone()];
-            ids.extend(tree.descendants(&root));
-            for n in &ids {
-                let Ok(doc) = src.get_node(n).await else {
-                    continue;
-                };
-                let coll = coll_of(n);
-                let level = match coll {
-                    "contexts" => "context",
-                    "containers" => "container",
-                    "components" => "component",
-                    _ => "symbol",
-                };
-                let parent = if *n == root {
-                    if from == pn {
-                        Value::Null
-                    } else {
-                        json!(from)
-                    }
-                } else {
-                    json!(tree.parent.get(n))
-                };
-                let mut m = json!({
-                    "id": n, "key": doc["_key"], "level": level, "label": label_of(&doc), "parent": parent,
-                    "kind": if coll == "tests" { json!("test") } else { doc["kind"].clone() },
-                    "language": doc["language"], "description": doc["description"],
-                    "health": if *n == root && root_misplaced { "misplaced" } else { "linked" },
-                    "tests": 0,
-                    "linked": {"link": e["_key"], "template": e["template"], "title": e["title"], "pin": pin,
-                               "version": label_v, "root": *n == root},
-                });
-                if *n == root && root_misplaced {
-                    m["misplaced"] = json!(true);
-                }
-                nodes.push(m);
-            }
-            let set: BTreeSet<&String> = ids.iter().collect();
-            for c in [
-                "calls",
-                "depends_on",
-                "tested_with",
-                "binds_to",
-                "interacts_with",
-            ] {
-                for r in src
-                    .aql(
-                        &format!("FOR e IN @@{c} FILTER e._from IN @ids AND e._to IN @ids RETURN {{id: e._id, source: e._from, target: e._to, label: e.label}}"),
-                        json!({"ids": ids}),
-                    )
-                    .await?
-                {
-                    if set.contains(&r["source"].as_str().unwrap_or_default().to_string()) {
-                        let mut r = r;
-                        r["kind"] = json!(c);
-                        edges.push(r);
-                    }
-                }
-            }
-        }
-        Ok((nodes, edges))
-    }
-
-    /// Links whose template's root sits in the project itself below the context level: like
-    /// misplaced nodes, they keep a release from going out (D-183).
-    pub async fn misplaced_links(&self, project: &str) -> Result<Vec<String>> {
-        let pn = self.for_project(project).project_node()?;
-        Ok(self
-            .project_links(project)
-            .await?
-            .into_iter()
-            .filter(|e| e["_from"] == pn && e["level"] != "context")
-            .filter_map(|e| e["title"].as_str().map(str::to_string))
-            .collect())
     }
 }
 
@@ -1060,4 +1482,41 @@ pub fn public(t: &Value) -> Value {
         m.remove("_id");
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(v: &[&str]) -> Vec<(String, String)> {
+        v.iter()
+            .map(|x| ("rust".to_string(), x.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_class_and_its_methods_are_renamed_together() {
+        let taken: BTreeSet<_> = n(&["User::new", "hash", "hash_2"]).into_iter().collect();
+        let r = plan_renames(&n(&["User", "User::new", "hash", "check"]), &taken);
+        let get = |k: &str| {
+            r.get(&("rust".to_string(), k.to_string()))
+                .map(String::as_str)
+        };
+        assert_eq!(get("User"), Some("User_2"));
+        assert_eq!(get("hash"), Some("hash_3"));
+        assert_eq!(get("check"), None);
+    }
+
+    #[test]
+    fn renamed_code_is_used_under_its_new_name() {
+        let r = BTreeMap::from([("hash", "hash_2"), ("User", "User_2")]);
+        assert_eq!(
+            rename_words(
+                "let u = User::new(hash(p), rehash, x.hash, User { hash_x: 1 });",
+                &r
+            ),
+            "let u = User_2::new(hash_2(p), rehash, x.hash, User_2 { hash_x: 1 });"
+        );
+        assert_eq!(rename_words("0..hash", &r), "0..hash_2");
+    }
 }

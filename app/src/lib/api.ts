@@ -35,7 +35,9 @@ export interface MapNode {
   version_at?: string | null;
   changed_since?: boolean;
   /** Linked from a template (D-184): read-only here. */
-  linked?: { link: string; template: string; title: string; pin: string; version: string | null; root: boolean };
+  linked?: { link: string; template: string; title: string; pin: string; version: string | null; root: boolean;
+    /** The template's newest version, when it is not the one linked. */
+    newer?: string | null; versions?: { label: string; release: string; at: string }[] | null };
   /** Outside its C4 parent (D-183): shown orange, left out of test runs, blocks a release. */
   misplaced?: boolean;
   /** Set to expire then (D-182). */
@@ -167,6 +169,8 @@ export interface Release {
   build_metadata?: string;
   /** An optional human name. */
   name?: string;
+  /** The linked templates that went out in it, when it was frozen (D-185). */
+  templates?: { template: string; title: string; version: string }[];
   /** Merkle-style hash of everything in the release. */
   root_hash: string;
   number: number;
@@ -347,7 +351,8 @@ export const api = {
   searchTemplates: (q: string, level: string, mode: string) =>
     call<import("../components/Templates").Template[]>("GET", `/api/templates?q=${encodeURIComponent(q)}&level=${encodeURIComponent(level)}&mode=${mode}`),
   importTemplates: (picks: { template: string; mode: string; pin: string }[]) => call<Json>("POST", "/api/templates/import", { picks }),
-  moveLink: (link: string, parent: string | null) => call<Json>("POST", `/api/templates/links/${encodeURIComponent(link)}/move`, { parent }),
+  deleteTemplate: (key: string) => call<Json>("DELETE", `/api/templates/${encodeURIComponent(key)}`),
+  relink: (link: string, release: string) => call<Json>("POST", `/api/templates/links/${encodeURIComponent(link)}/version`, { release }),
   linkToClone: (link: string) => call<Json>("POST", `/api/templates/links/${encodeURIComponent(link)}/clone`, {}),
   unlink: (link: string) => call<Json>("DELETE", `/api/templates/links/${encodeURIComponent(link)}`),
   bugTests: () => call<BugTest[]>("GET", "/api/bugs"),

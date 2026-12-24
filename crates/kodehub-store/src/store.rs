@@ -373,6 +373,7 @@ impl Store {
                 "collection `{collection}` cannot be patched through the generic node API"
             )));
         }
+        self.refuse_linked(&format!("{collection}/{key}")).await?;
         if leaf {
             // only presentation fields are editable on code and test nodes
             if let Some(obj) = patch.as_object() {
@@ -795,7 +796,7 @@ impl Store {
                 .aql(
                     "FOR n IN @@c
                        LET placed = LENGTH(FOR e IN @@contains FILTER e._to == n._id RETURN 1) > 0
-                       FILTER placed
+                       FILTER placed AND n.from_template.linked != true
                        LET v = FIRST(FOR e IN @@has_version FILTER e._from == n._id AND e.state != 'discarded'
                                        AND e.work_item == null SORT e.seq DESC LIMIT 1 RETURN e._to)
                        FILTER v != null
@@ -817,7 +818,7 @@ impl Store {
                 .aql(
                     "FOR n IN @@c
                        LET placed = LENGTH(FOR e IN @@contains FILTER e._to == n._id RETURN 1) > 0
-                       FILTER placed RETURN n",
+                       FILTER placed AND n.from_template.linked != true RETURN n",
                     json!({"@c": coll}),
                 )
                 .await?;

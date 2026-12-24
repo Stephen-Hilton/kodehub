@@ -25,7 +25,9 @@ const loadArgs = (k: string): Record<string, Json> | null => {
 };
 const saveArgs = (k: string, a: Record<string, Json>) => { try { localStorage.setItem(argsKey(k), JSON.stringify(a)); } catch { /* ignore */ } };
 
-export function NodePanel({ symbolKey, environment, onNavigate, onOpenRequirement, onOpenTest, requirements }: {
+export function NodePanel({ symbolKey, environment, onNavigate, onOpenRequirement, onOpenTest, requirements, readOnly }: {
+  /** Linked from a template: shown and run, not changed (D-185). */
+  readOnly?: boolean;
   symbolKey: string; environment: string; onClose?: () => void; onNavigate: (id: string) => void; onOpenRequirement: (key: string) => void;
   /** A test opened from this lightbox: on top of it, without moving the graph (9.7). */
   onOpenTest?: (testKey: string, name: string) => void;
@@ -337,7 +339,7 @@ export function NodePanel({ symbolKey, environment, onNavigate, onOpenRequiremen
         <div className="np-section">
           <div className="section-title">
             <span>Code</span>
-            {!editing ? (
+            {readOnly ? null : !editing ? (
               <button className="btn sm ghost-btn" onClick={() => setEditing(true)} data-testid="edit-text"><Edit size={12} /> Edit</button>
             ) : (
               <span className="row">

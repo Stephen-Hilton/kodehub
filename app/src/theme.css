@@ -479,6 +479,8 @@ body.resizing-col canvas, body.resizing-row canvas, body.resizing-row .xterm { p
 .nb.life.in_build i { background: var(--accent); }
 .nb.life.ready_for_test i { background: var(--risk); }
 .nb.life.live i { background: var(--pass); }
+.nb.life.linked { color: #99f6e4; border-color: rgba(45,212,191,0.55); }
+.nb.life.linked i { background: #2dd4bf; }
 .nb.tests.pass { color: var(--pass); }
 .nb.tests.risk { color: var(--risk); }
 .nb.tests.fail { color: var(--fail); border-color: rgba(248, 113, 113, 0.5); }

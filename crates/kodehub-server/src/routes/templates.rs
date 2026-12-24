@@ -165,22 +165,34 @@ pub async fn links(
 }
 
 #[derive(Deserialize)]
-pub struct MoveLinkBody {
-    pub parent: Option<String>,
+pub struct RelinkBody {
+    /// The version to link: a release of the template's project.
+    pub release: String,
 }
 
-pub async fn move_link(
+/// Move a link to another version of its template.
+pub async fn relink(
     State(s): State<AppState>,
     Extension(who): Extension<Principal>,
     Extension(p): Extension<ProjectCtx>,
     Path(key): Path<String>,
-    Json(b): Json<MoveLinkBody>,
+    Json(b): Json<RelinkBody>,
 ) -> ApiResult<Value> {
     writer(&who, &p)?;
-    let out = s.store.move_link(&p.id, &key, b.parent.as_deref()).await?;
+    let out = s.store.relink(&who, &p.id, &key, &b.release).await?;
     s.events
-        .emit("node.changed", json!({"change": "link moved"}));
+        .emit("node.changed", json!({"change": "link version"}));
     Ok(Json(out))
+}
+
+/// Delete a template and its versions; refused while a project links to it.
+pub async fn remove(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(key): Path<String>,
+) -> ApiResult<Value> {
+    person(&who)?;
+    Ok(Json(s.store.delete_template(&who, &key).await?))
 }
 
 pub async fn link_to_clone(
@@ -190,7 +202,7 @@ pub async fn link_to_clone(
     Path(key): Path<String>,
 ) -> ApiResult<Value> {
     writer(&who, &p)?;
-    let out = s.store.link_to_clone(&who, &p.id, &key).await?;
+    let out = s.store.link_to_clone(&p.id, &key).await?;
     s.events
         .emit("node.changed", json!({"change": "link cloned"}));
     Ok(Json(out))
@@ -203,7 +215,7 @@ pub async fn unlink(
     Path(key): Path<String>,
 ) -> ApiResult<Value> {
     writer(&who, &p)?;
-    s.store.unlink(&p.id, &key).await?;
+    s.store.unlink(&who, &p.id, &key).await?;
     s.events.emit("node.changed", json!({"change": "unlinked"}));
     Ok(Json(json!({"unlinked": key})))
 }

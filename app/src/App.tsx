@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./theme.css";
 import { BugIcon, Eye, Logo, X } from "./components/icons";
 import { ExpiredBody, LifecycleSection } from "./components/NodeLifecycle";
-import { LinkedBody, SaveTemplate, TemplatePicker } from "./components/Templates";
+import { LinkedBody, LinkedSection, SaveTemplate, TemplatePicker } from "./components/Templates";
 import { BugReport } from "./components/BugReport";
 import { MissionBanner } from "./components/MissionBanner";
 import { AppHeader } from "./components/AppHeader";
@@ -259,9 +259,9 @@ function Shell({ me }: { me: Json }) {
 
   const reqTitle = useCallback((k: string) => data.requirements.find((r) => r._key === k)?.title?.split("—")[0].trim() ?? k, [data.requirements]);
   const selectedNode = selected && data.map?.nodes.find((n) => n.id === selected.id);
-  const symbolKey = selectedNode && selectedNode.level === "symbol" && !at && !selectedNode.linked ? selectedNode.key : null;
+  const symbolKey = selectedNode && selectedNode.level === "symbol" && !at ? selectedNode.key : null;
   // linked from a template (D-184): read-only
-  const linkedNode = selectedNode && !at && selectedNode.linked ? selectedNode : null;
+  const linkedNode = selectedNode && !at && selectedNode.linked && selectedNode.level !== "symbol" ? selectedNode : null;
   const useCaseKey = selectedNode && selectedNode.level === "use_case" ? selectedNode.key : null;
   // a context, container or component a person can edit in place (not while viewing a past release)
   const designNode = selectedNode && !at && !selectedNode.linked && ["context", "container", "component"].includes(selectedNode.level) ? selectedNode : null;
@@ -315,8 +315,7 @@ function Shell({ me }: { me: Json }) {
     if (parent === undefined) return;
     const name = data.map?.nodes.find((n) => n.id === id)?.label ?? id;
     try {
-      const linked = data.map?.nodes.find((n) => n.id === id)?.linked;
-      const r = linked ? { ...(await api.moveLink(linked.link, parent)), misplaced: !parent } : await api.moveNode(id, parent);
+      const r = await api.moveNode(id, parent);
       const into = parent ? data.map?.nodes.find((n) => n.id === parent)?.label ?? parent : null;
       toast(r.misplaced ? "info" : "success", into ? `${name} moved into ${into}` : `${name} is outside every box: misplaced until you place it`);
     } catch (e) { toast("error", (e as Error).message); }
@@ -423,9 +422,10 @@ function Shell({ me }: { me: Json }) {
             )}
             {symbolKey && selected && screen === "map" && (
               <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={460} onClose={() => setSelected(null)} testid="node-overlay">
-                <NodePanel symbolKey={symbolKey} environment={environment} onClose={() => setSelected(null)}
+                <NodePanel symbolKey={symbolKey} environment={environment} readOnly={!!selectedNode?.linked} onClose={() => setSelected(null)}
                   onNavigate={(id) => goToNode(id, selected.id)} onOpenTest={(key, name) => setTestBox({ key, name })} onOpenRequirement={(k) => setEditor({ key: k, edge: false, anchor: { x: selected.x, y: selected.y, nodeLeft: selected.nodeLeft } })} requirements={data.requirements} />
-                {selectedNode && <div className="pop-body"><SaveTemplate node={selectedNode} /><LifecycleSection node={selectedNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></div>}
+                {selectedNode && <div className="pop-body">{selectedNode.linked ? <LinkedSection node={selectedNode} onChanged={() => { setSelected(null); refreshDesign(); }} />
+                  : <><SaveTemplate node={selectedNode} /><LifecycleSection node={selectedNode} onChanged={refreshDesign} onGone={() => setSelected(null)} /></>}</div>}
               </Popover>
             )}
             {testBox && screen === "map" && (

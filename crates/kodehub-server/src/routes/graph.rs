@@ -613,6 +613,16 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         .resolve_inherited(&project_node, "color")
         .await
         .unwrap_or(Value::Null);
+    // what is linked from templates, and at which version (D-185)
+    let links: BTreeMap<String, Value> = match store.project_id() {
+        Some(p) => store
+            .project_links(&p)
+            .await?
+            .into_iter()
+            .filter_map(|l| Some((l["_key"].as_str()?.to_string(), l)))
+            .collect(),
+        None => Default::default(),
+    };
     let mut ids: BTreeSet<String> = BTreeSet::new();
     let mut nodes: Vec<Value> = Vec::new();
     for n in docs {
@@ -650,6 +660,20 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         });
         if planned {
             r["planned"] = json!(true);
+        }
+        let from = &n["from_template"];
+        if from["linked"] == true {
+            if let Some(l) = from["link"].as_str().and_then(|k| links.get(k)) {
+                let newest = &l["versions"][0];
+                r["linked"] = json!({
+                    "link": l["_key"], "template": l["template"], "title": l["title"],
+                    // an older release may hold another version than the link has now
+                    "version": if live { l["version"].clone() } else { Value::Null },
+                    "pin": l["pin"], "root": from["root"] == true,
+                    "newer": if newest["release"] != l["pin"] { newest["label"].clone() } else { Value::Null },
+                    "versions": if from["root"] == true { l["versions"].clone() } else { Value::Null },
+                });
+            }
         }
         let misplaced = stray.contains(&id)
             || (planned
@@ -822,18 +846,6 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         }
     }
     nodes.extend(ghosts);
-    // what the project links from templates, read-only (D-184)
-    if live {
-        if let Some(p) = store.project_id() {
-            match store.linked_view(&p).await {
-                Ok((ln, le)) => {
-                    nodes.extend(ln);
-                    out_edges.extend(le);
-                }
-                Err(e) => tracing::warn!("linked templates of {p}: {e}"),
-            }
-        }
-    }
     let mission = store.get_philosophy().await?.map(|p| {
         json!({"_key": "philosophy", "title": p["title"], "statement": p["text"],
                "revision": p["revision"], "kind": "philosophy"})

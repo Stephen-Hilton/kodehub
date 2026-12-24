@@ -494,6 +494,9 @@ impl Store {
                 self.refuse_locked_by_another(&tree, &n, &w).await?;
             }
         }
+        if !is_new {
+            self.refuse_linked(&node_id).await?;
+        }
         // attributes left out keep the base version's (imports, derives, …)
         let attributes = match (&pv.attributes, &base_version) {
             (Some(a), _) => a.clone(),

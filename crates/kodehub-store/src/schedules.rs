@@ -416,6 +416,14 @@ impl Store {
         })
     }
 
+    /// How often a schedule runs, in seconds (`None` when it is gone).
+    pub async fn schedule_interval(&self, key: &str) -> Result<Option<i64>> {
+        Ok(self
+            .g_get(SCHEDULES, key)
+            .await?
+            .and_then(|s| s["interval_secs"].as_i64()))
+    }
+
     /// Claim due schedules (claim-and-lease) and turn each into a `test_run` work item. Safe to
     /// run on several scheduler replicas at once: each due run fires exactly once.
     pub async fn fire_due_schedules(&self, owner: &str, lease_secs: i64) -> Result<Vec<Value>> {
