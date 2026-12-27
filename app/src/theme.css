@@ -196,7 +196,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .map-zoom { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; padding: 3px; z-index: 5; }
 .map-zoom button { width: 28px; height: 28px; border: 0; background: none; cursor: pointer; border-radius: 6px; color: var(--muted); font-size: 15px; }
 .map-zoom button:hover { background: var(--s4); color: var(--text); }
-.history-banner { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); padding: 7px 14px; z-index: 6; display: flex; gap: 10px; align-items: center; font-size: 12px; border-color: rgba(167, 139, 250, 0.45); }
+.history-banner { position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 140px); padding: 7px 14px; z-index: 6; display: flex; gap: 10px; align-items: center; font-size: 12px; border-color: rgba(167, 139, 250, 0.45); }
 .req-highlight-banner { position: absolute; top: 58px; left: 12px; padding: 7px 12px; z-index: 6; display: flex; gap: 10px; align-items: center; font-size: 12px; }
 
 /* ---------------------------------------------------------------- node panel */
@@ -275,21 +275,36 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 
 /* ---------------------------------------------------------------- time slider + status bar */
 .timebar { display: flex; align-items: center; gap: 14px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--s1); }
-.track { flex: 1; position: relative; height: 40px; }
-.stop-label { position: absolute; top: 25px; transform: translateX(-50%); font-size: 10.5px; color: var(--faint); white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
-.stop-label.on { color: var(--text); }
+.timebar .time-range { width: auto; flex: none; height: 26px; padding: 2px 8px; font-size: 12px; }
+.track { flex: 1; min-width: 120px; position: relative; height: 40px; margin: 0 8px; cursor: pointer; touch-action: none; user-select: none; outline: none; }
+.track:focus-visible .track-line { box-shadow: 0 0 0 2px var(--accent); }
 .track-line { position: absolute; left: 0; right: 0; top: 14px; height: 2px; background: var(--s4); border-radius: 2px; }
 .track-fill { position: absolute; left: 0; top: 14px; height: 2px; background: linear-gradient(90deg, var(--accent), var(--teal)); border-radius: 2px; }
-.stop { position: absolute; top: 8px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--s1); border: 2px solid var(--accent); cursor: pointer; transition: transform 0.12s; }
-.stop:hover { transform: scale(1.2); }
-.stop.frozen { border-radius: 3px; transform: rotate(45deg); border-color: var(--teal); }
-.stop.frozen:hover { transform: rotate(45deg) scale(1.2); }
+.track-thumb { position: absolute; top: 8px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 4px rgba(94, 234, 212, 0.16); pointer-events: none; z-index: 3; }
+.track-thumb.past { background: var(--accent); box-shadow: 0 0 0 4px rgba(139, 155, 255, 0.24); }
+.track-cmp { position: absolute; top: 4px; width: 2px; height: 22px; margin-left: -1px; background: var(--ghost); pointer-events: none; }
+.tick, .stop { position: absolute; padding: 0; border: 0; background: none; cursor: pointer; }
+.tick { top: 7px; width: 7px; height: 16px; margin-left: -3.5px; }
+.tick::before { content: ""; position: absolute; left: 3px; top: 3px; width: 1.5px; height: 10px; background: #94a3b8; opacity: 0.75; }
+.tick.approx::before { opacity: 0.35; }
+.tick.start::before { background: var(--teal); }
+.tick:hover::before { opacity: 1; background: #fff; }
+.stop { top: 9px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--s1); border: 2px solid var(--accent); z-index: 1; }
+.stop:hover { background: var(--accent); }
+.stop.release { width: 8px; height: 8px; top: 11px; margin-left: -4px; border-color: var(--faint); }
 .stop.rollback { border-color: var(--fail); }
-.stop.on { background: var(--accent); box-shadow: 0 0 0 4px rgba(139, 155, 255, 0.2); }
-.stop.cmp { background: var(--ghost); border-color: var(--ghost); }
-.stop .tip { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 11px; padding: 4px 8px; border-radius: 6px; background: var(--s4); border: 1px solid var(--line-2); opacity: 0; pointer-events: none; transition: opacity 0.12s; }
-.stop.frozen .tip { transform: translateX(-50%) rotate(-45deg); }
-.stop:hover .tip { opacity: 1; }
+.stop.on { background: var(--accent); }
+/* a release is a yellow line: bright for a major or minor one, faint for a patch */
+.stop.frozen { top: 0; width: 9px; height: 28px; margin-left: -4.5px; border: 0; border-radius: 0; background: none; z-index: 2; }
+.stop.frozen::before { content: ""; position: absolute; left: 3px; top: 0; width: 2px; height: 28px; background: #facc15; }
+.stop.frozen.major::before { left: 2.5px; width: 3px; }
+.stop.frozen.patch::before { top: 6px; height: 17px; opacity: 0.45; }
+.stop.frozen:hover::before, .stop.frozen.on::before { opacity: 1; box-shadow: 0 0 6px #facc15; }
+.stop-label { position: absolute; top: 28px; left: 50%; transform: translateX(-50%); font-size: 10.5px; color: #fde68a; white-space: nowrap; pointer-events: none; }
+.stop.patch .stop-label { color: var(--faint); }
+.track .tip { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; text-align: left; font-size: 11px; line-height: 1.45; padding: 4px 8px; border-radius: 6px; color: var(--text); background: var(--s4); border: 1px solid var(--line-2); opacity: 0; pointer-events: none; transition: opacity 0.12s; z-index: 20; }
+.tick:hover .tip, .stop:hover .tip, .track .tip.shown { opacity: 1; }
+.tick:hover, .stop:hover { z-index: 5; }
 .statusbar { display: flex; align-items: center; gap: 14px; padding: 6px 16px; border-top: 1px solid var(--line); background: #0b0f17; font-size: 12px; color: var(--muted); }
 .status-item { display: flex; align-items: center; gap: 7px; }
 .status-item .select { height: 26px; padding: 2px 8px; width: auto; background: var(--s2); font-size: 12px; }
@@ -582,7 +597,7 @@ button.chip { cursor: pointer; }
 .start-build { position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 6; padding: 8px 12px; display: flex; gap: 10px; align-items: center; font-size: 12px; max-width: calc(100% - 24px); border-color: rgba(52, 211, 153, 0.45); }
 /* the graph is drawn above the bar, not behind it: the canvas ends where the bar begins, and
    the graph refits itself when its pane changes size */
-.map-wrap:has(.start-build) .map-canvas, .map-wrap:has(.start-build) .badge-layer { bottom: 96px; }
+.map-wrap:has(.start-build, .history-banner) .map-canvas, .map-wrap:has(.start-build, .history-banner) .badge-layer { bottom: 96px; }
 
 /* ---------------------------------------------------------------- Configuration graph (UI review §2) */
 .config-screen { overflow: hidden; }

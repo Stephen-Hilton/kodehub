@@ -1,9 +1,10 @@
 // Expire and delete a Design graph node (UI review 18.3, D-182). Expiring takes the node and
-// everything inside it out of the design from a moment on; earlier releases keep it, and going
-// back in time to one of them offers to undo it. Deleting is for a node made by mistake: it
+// everything inside it out of the design from a moment on; the timeline keeps it, and going back
+// to before then offers to restore it (D-186). Deleting is for a node made by mistake: it
 // cannot be undone, only owners and admins may, and never for a node that still holds others.
 import { useEffect, useState } from "react";
 import { api, type MapNode } from "../lib/api";
+import { isTime } from "../lib/timeline";
 import { useToast } from "./Toasts";
 import { Hint, LbTitle } from "./ui";
 
@@ -52,7 +53,7 @@ export function LifecycleSection({ node, onChanged, onGone }: { node: MapNode; o
         </div>
       )}
       <div className="row" style={{ gap: 6 }}>
-        <Hint tip={`Ends this ${what(node)}'s life from a moment on: it and everything inside it leave the design and the next releases. Earlier releases keep them, so it can be undone: move back in time to a release that has it.`}>
+        <Hint tip={`Ends this ${what(node)}'s life from a moment on: it and everything inside it leave the design and the next releases. The timeline keeps them: go back to before it expired to restore it.`}>
           <button type="button" className={`btn sm ${open === "expire" ? "on" : ""}`} onClick={() => setOpen(open === "expire" ? null : "expire")} data-testid="lifecycle-expire">Expire…</button>
         </Hint>
         <Hint tip="Removes it for good, with its history. Only for something made by mistake that the record does not need.">
@@ -63,7 +64,7 @@ export function LifecycleSection({ node, onChanged, onGone }: { node: MapNode; o
         <div className="lc-box" data-testid="lifecycle-expire-form">
           <div className="lc-warn">
             <b>{node.label}</b>{node.level !== "symbol" ? " and everything inside it" : ""} will leave the design and every release made after.
-            Earlier releases keep {node.level !== "symbol" ? "them" : "it"}: to undo, move back in time to one of them and choose <i>Undo expiry</i>.
+            The timeline keeps {node.level !== "symbol" ? "them" : "it"}: to undo, drag the timeline at the bottom back to before now, click {node.label} there and choose <i>Restore this version</i>.
           </div>
           <label className="row" style={{ gap: 6 }}><input type="radio" checked={mode === "now"} onChange={() => setMode("now")} data-testid="lifecycle-expire-now" /> Now</label>
           <label className="row" style={{ gap: 6 }}><input type="radio" checked={mode === "later"} onChange={() => setMode("later")} data-testid="lifecycle-expire-later" /> At
@@ -97,29 +98,46 @@ export function LifecycleSection({ node, onChanged, onGone }: { node: MapNode; o
   );
 }
 
-/** Viewing a past release: an expired node there can be brought back (or given a new expiry). */
-export function ExpiredBody({ node, release, onChanged }: { node: MapNode; release: string; onChanged: () => void }) {
+/** Viewing the past (D-186): what the node was then, and putting it back. */
+export function PastBody({ node, at, onChanged }: { node: MapNode; at: string; onChanged: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [until, setUntil] = useState("");
+  const [body, setBody] = useState<string | null>(null);
+  const code = node.level === "symbol";
+  useEffect(() => {
+    setBody(null);
+    if (!code || !node.version) return;
+    let on = true;
+    api.version(node.version).then((v) => { if (on) setBody(v.body ?? ""); }).catch(() => {});
+    return () => { on = false; };
+  }, [code, node.version]);
   const restore = async () => {
     setBusy(true);
     try {
-      await api.restoreNode(node.id, release, until ? new Date(until).toISOString() : null);
-      toast("success", `${node.label} is back in the design${until ? `, until ${when(new Date(until).toISOString())}` : ""}`);
+      const end = until ? new Date(until).toISOString() : null;
+      const r = isTime(at) ? await api.restoreAt(node.id, at, end) : await api.restoreNode(node.id, at, end);
+      toast("success", `${node.label} is back in the design${end ? `, until ${when(end)}` : " as it was"}${r.retests?.length ? "; its tests run again" : ""}`);
       onChanged();
     } catch (e) { toast("error", (e as Error).message); } finally { setBusy(false); }
   };
+  const inside = code ? "" : ", with everything it held then";
   return (
-    <div data-testid="expired-node">
-      <div className="pop-head"><LbTitle icon={node.level} type={`Expired ${what(node)}`} name={node.label} testid="expired-title" /></div>
+    <div data-testid="past-node">
+      <div className="pop-head"><LbTitle icon={node.kind === "test" ? "test" : node.level} type={`${node.kind === "test" ? "test" : what(node)} · in the past`} name={node.label} testid="past-title" /></div>
       <div className="pop-body">
-        <div className="lc-warn">It expired {when(node.expired_at)}. Undoing puts it back into the design as it was in this release{node.level !== "symbol" ? ", with everything inside it" : ""}.</div>
-        <label className="form-field"><span className="label">Expire again at (optional)</span>
-          <input type="datetime-local" className="input sm" value={until} onChange={(e) => setUntil(e.target.value)} data-testid="expired-until" /></label>
+        <div className="lc-warn" data-testid="past-state">
+          {node.gone ? <>{node.expired_at ? <>It expired {when(node.expired_at)}.</> : <>It is no longer in the design.</>} Restoring puts it back as it was here{inside}.</>
+            : node.differs ? <>It has changed since. Restoring makes the design hold it as it was here{inside}{code ? "" : "; anything added to it since stays"}. The version it has now stays on the timeline.</>
+              : <>It is the same today.</>}
+        </div>
+        {node.description && <div className="faint">{node.description}</div>}
+        {code && body !== null && <pre className="code-block" data-testid="past-code">{body}</pre>}
+        {node.gone && <label className="form-field"><span className="label">Expire again at (optional)</span>
+          <input type="datetime-local" className="input sm" value={until} onChange={(e) => setUntil(e.target.value)} data-testid="past-until" /></label>}
       </div>
-      <div className="pop-foot"><span className="spacer" />
-        <button className="btn sm primary" disabled={busy} onClick={restore} data-testid="expired-undo">Undo expiry</button></div>
+      {(node.gone || node.differs) && <div className="pop-foot"><span className="spacer" />
+        <button type="button" className="btn sm primary" disabled={busy} onClick={restore} data-testid="past-restore">Restore this version</button></div>}
     </div>
   );
 }

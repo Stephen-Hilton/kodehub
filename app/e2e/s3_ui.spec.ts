@@ -1086,10 +1086,10 @@ test("C3.4 C3.5 find, layout, time slider, status bar and terminal are kept; peo
   await designAt(page, "symbol");
   expect((await nodeIds(page, "__kodehubCy", ".symbol:visible")).length).toBeGreaterThan(5);
 
-  // the time slider: a stop shows that release, Live comes back
+  // the timeline: any point shows the project then (D-186), Live comes back
   await expect(page.getByTestId("time-slider")).toBeVisible();
-  await page.getByTestId("time-stop-0").click();
-  await expect(page.getByTestId("history-banner")).toContainText("Viewing release 0.1.0");
+  await page.getByTestId("time-prev").click();
+  await expect(page.getByTestId("history-banner")).toContainText("Viewing");
   await page.getByTestId("time-live").click();
   await expect(page.getByTestId("history-banner")).toHaveCount(0);
 

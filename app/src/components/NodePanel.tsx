@@ -50,11 +50,11 @@ export function NodePanel({ symbolKey, environment, onNavigate, onOpenRequiremen
   // args are initialised once per symbol; a late (or repeated) load never clobbers typed input
   const initFor = useRef<string | null>(null);
 
-  const load = useCallback(() => {
+  const load = useCallback((quiet = false) => {
     api.symbol(symbolKey).then((x) => {
       setD(x);
       setBody(x.version?.body ?? "");
-    }).catch((e) => toast("error", String(e.message)));
+    }).catch((e) => { if (!quiet) toast("error", String(e.message)); });
   }, [symbolKey, toast]);
 
   useEffect(() => {
@@ -75,7 +75,8 @@ export function NodePanel({ symbolKey, environment, onNavigate, onOpenRequiremen
     if (e.type === "run.output" && e.data?.token === token.current && e.data.line !== undefined) {
       setStream((s) => [...s.slice(-200), `${e.data.stream === "stderr" ? "! " : ""}${e.data.line}`]);
     }
-    if (e.type === "node.changed" || e.type === "test.result") load();
+    // quiet: the change may be that this very node expired, and the panel is about to close
+    if (e.type === "node.changed" || e.type === "test.result") load(true);
   }), [load]);
 
   const run = async () => {

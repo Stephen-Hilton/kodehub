@@ -8,6 +8,18 @@ This file says what is built and what shows it. The governing documents are the 
 first, D-076 onwards for the build spec). The v0.1 pilot underneath is described further
 down, as it was written then.
 
+## Latest: the timeline (D-186), 2026-12-26
+
+Every suite of `make check` was run (in parallel, not as one `make check`) on this change. Green:
+format, lint, terms, packaging, layers, no-model, MCP drift, 200 unit tests, 80 web unit tests,
+the server's suite through the gateway and through the forwarding gateway (111 each), the Kind
+cluster check. **Not green, and the same on the commit before it (`1a56326`):** three integration
+tests (`s9_modules` usage metering, `a10_ontology` direct writes, `o6_governance_agents` agent
+count) and 25 of the Playwright tests in `app/e2e`, most of which still describe the web
+application from before the UI review of 2026-12-17. They need their own round. On the deployed
+hub, 20 browser tests (`app/cluster`: timeline, lifecycle, parents, templates, graph, lightboxes)
+and its smoke test pass. The text below is from 2026-12-12.
+
 ## What `make check` is
 
 Format, clippy with `-D warnings`, the retired-terms, packaging, layer, no-model and MCP-drift

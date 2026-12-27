@@ -431,6 +431,8 @@ heartbeat and lease, H-10), `locks` (a lease on an identity node held by an agen
 H-8; one document per node, carrying its project, D-097), `oauth_clients`, `oauth_codes`, `usage` (metering: tokens and compute time, by module), `notifications`,
 `schedule_triggers` (event-driven schedule firings), `import_staging` (a Git import's parsed
 units while the import agent maps them; project-scoped like graph data, but no edges touch it),
+`moments` (one document per change to a release's tree: what its root pointed at from then on,
+when, who and what; the timeline reads the project at any point in time from it, D-186),
 `git_sync` (one document per project: what the hub remembers of the Git repository the CLI
 syncs it with, that is the commits the CLI pushed with the release or unit each one carried,
 the remote commits already turned into work items, and when the timer last ran; the hub
@@ -591,6 +593,7 @@ the spec's tables do not list (D-083).
 | `usage_record` | `usage` | system | — | Metering, by module (A6, F-5): the tokens of one model call, or the compute time of one piece of work this installation ran itself. |
 | `notification` | `notifications` | system | — | A notice for the people of a project. |
 | `schedule_trigger` | `schedule_triggers` | system | — | An event-driven schedule firing. |
+| `moment` | `moments` | system | — | One saved moment of a project's history (D-186): what the release's root pointed at after one change to its tree, with when, who and what. Written with the change; the timeline reads any point in time from it. |
 | `import_unit` | `import_staging` | system | — | A Git import's parsed unit while the import agent maps it. |
 | `agent_task` | `agent_tasks` | system | — | One step handed to one of Kodehub's own agents: taken and answered through the API with the task's own token, then removed (F-2). |
 | `ops_action` | `ops_actions` | system | — | One action of the orchestration agent, one of the six of O-12, with its parameters and outcome. Every action is logged. |

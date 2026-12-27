@@ -1,6 +1,7 @@
 // Typed client for the Kodehub HTTP API. The UI never talks to the database directly.
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import type { Moment } from "./timeline";
 export type Json = any;
 
 export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "ghost" | "misplaced" | "linked";
@@ -34,6 +35,9 @@ export interface MapNode {
   version?: string | null;
   version_at?: string | null;
   changed_since?: boolean;
+  /** Viewing the past (D-186): not in the design now; not now as it was then. */
+  gone?: boolean;
+  differs?: boolean;
   /** Linked from a template (D-184): read-only here. */
   linked?: { link: string; template: string; title: string; pin: string; version: string | null; root: boolean;
     /** The template's newest version, when it is not the one linked. */
@@ -82,6 +86,8 @@ export interface MapEdge {
 }
 
 export interface MapData {
+  /** Set when a point in time is shown (D-186). */
+  moment?: { at: string; changed_at: string | null; by: string | null; note: string | null; approximate: boolean } | null;
   mission: Json;
   nodes: MapNode[];
   edges: MapEdge[];
@@ -340,6 +346,8 @@ export const api = {
   reportBug: (b: { title: string; report: string; node?: string | null }) => call<Json>("POST", "/api/bugs", b),
   // expire and delete (D-182)
   expireNode: (id: string, at?: string | null) => call<Json>("POST", "/api/design/nodes/expire", { id, at: at ?? null }),
+  /** Put a node back as it was at a point in time (D-186). */
+  restoreAt: (id: string, at: string, until?: string | null) => call<Json>("POST", "/api/design/nodes/restore", { id, at, until: until ?? null }),
   restoreNode: (id: string, release?: string | null, until?: string | null) => call<Json>("POST", "/api/design/nodes/restore", { id, release: release ?? null, until: until ?? null }),
   deleteCheck: (id: string) => call<{ name: string; blocker: string | null }>("GET", `/api/design/nodes/delete-check?id=${encodeURIComponent(id)}`),
   deleteNode: (id: string, confirm: string) => call<Json>("POST", "/api/design/nodes/delete", { id, confirm }),
@@ -437,7 +445,8 @@ export const api = {
   chatHistory: () => call<Json[]>("GET", "/api/chat"),
   chat: (message: string, references: string[]) => call<Json>("POST", "/api/chat", { message, references }),
   decisions: () => call<Json[]>("GET", "/api/decisions"),
-  timeline: () => call<{ events: Json[] }>("GET", "/api/timeline"),
+  timeline: () => call<{ events: Json[]; start: string | null; now: string; moments: Moment[] }>("GET", "/api/timeline"),
+  version: (key: string) => call<Json>("GET", `/api/versions/${encodeURIComponent(key)}`),
   coverage: () => call<Json>("GET", "/api/coverage"),
   orphans: () => call<Json[]>("GET", "/api/orphans"),
   duplicates: () => call<Json[]>("GET", "/api/duplicates"),

@@ -3,8 +3,8 @@
 //! **Expire** ends a node's life without losing its history: the node and everything beneath
 //! it leave the open release, and earlier releases keep them. The node records when (and, for
 //! what went with it, which node took it along). An expiry can be set for later: it takes effect
-//! the first time the graph is read after that moment. Expiring is undone from a release in
-//! which the node still lived: its subtree goes back into the open release as it was there.
+//! the first time the graph is read after that moment. Expiring is undone from the timeline
+//! (D-186): at any time the node was there, its subtree goes back into the open release as it was.
 //!
 //! **Delete** is for a node created by mistake that has no value to the record: the node, its
 //! versions and every edge touching them are removed for good. Only a node without children
@@ -106,6 +106,30 @@ impl Store {
         let release = self.current_release().await?;
         let tree = self.tree(Some(&release)).await?;
         let under = tree.descendants(id);
+        let name = display_name(&self.get_node(id).await?);
+        // nodes planned inside it are in no tree; they go with it too
+        let mut planned: Vec<String> = Vec::new();
+        let mut boxes: Vec<String> = under.iter().cloned().chain([id.to_string()]).collect();
+        while !boxes.is_empty() {
+            let mut next: Vec<String> = Vec::new();
+            for c in ["containers", "components"] {
+                next.extend(
+                    self.aql(
+                        &format!(
+                            "FOR n IN @@{c} FILTER n.planned_parent IN @boxes AND n.expired_at == null
+                               RETURN n._id"
+                        ),
+                        json!({ "boxes": boxes }),
+                    )
+                    .await?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .filter(|n| tree.version(n).is_none() && !planned.contains(n)),
+                );
+            }
+            planned.extend(next.iter().cloned());
+            boxes = next;
+        }
         let now = now_iso();
         self.db
             .patch(
@@ -117,7 +141,10 @@ impl Store {
             )
             .await?;
         if tree.version(id).is_some() {
-            let mut ch = TreeChanges::default();
+            let mut ch = TreeChanges {
+                note: Some(format!("Expired {name}")),
+                ..Default::default()
+            };
             if C4.contains(&coll_of(id)) {
                 ch.removed.insert(id.to_string());
             } else {
@@ -134,7 +161,17 @@ impl Store {
                 .patch(coll_of(d), key_of(d), &json!({"expired_with": id }), None)
                 .await?;
         }
-        Ok(json!({"id": id, "expired_at": now, "with": under.len()}))
+        for d in &planned {
+            self.db
+                .patch(
+                    coll_of(d),
+                    key_of(d),
+                    &json!({"expired_at": now, "expired_by": by, "expired_with": id }),
+                    None,
+                )
+                .await?;
+        }
+        Ok(json!({"id": id, "expired_at": now, "with": under.len() + planned.len()}))
     }
 
     /// Expiries whose time has come take effect (read paths call this; it is cheap when none are due).
@@ -187,70 +224,12 @@ impl Store {
                 .await?;
             return Ok(json!({"id": id, "expires_at": null}));
         }
-        let release = self.current_release().await?;
-        let cur = self.tree(Some(&release)).await?;
-        let mut restored = 0usize;
-        if cur.version(&id).is_none() {
-            let from = from.ok_or_else(|| {
-                StoreError::Invalid(
-                    "say which release it lived in: move back in time to it first".into(),
-                )
-            })?;
-            let old = self.tree(Some(from)).await?;
-            if old.version(&id).is_none() {
-                return Err(StoreError::Invalid(format!(
-                    "{} is not in release {from}",
-                    display_name(&doc)
-                )));
-            }
-            let project_node = self.project_node()?;
-            let mut ch = TreeChanges::default();
-            let mut nodes = vec![id.clone()];
-            nodes.extend(old.descendants(&id));
-            for n in &nodes {
-                let mut parent = old.parent.get(n).cloned().unwrap_or(project_node.clone());
-                // its old parent is gone from the open release: it comes back unplaced
-                if *n == id && parent != project_node && cur.version(&parent).is_none() {
-                    parent = project_node.clone();
-                }
-                ch.parents.insert(n.clone(), parent);
-                let v = old.version(n).unwrap_or_default().to_string();
-                if C4.contains(&coll_of(n)) {
-                    let vcoll = version_collection(coll_of(n)).unwrap_or_default();
-                    let vdoc = self.db.get(vcoll, key_of(&v), None).await?;
-                    ch.defs.insert(n.clone(), vdoc["definition"].clone());
-                } else {
-                    ch.leaves.insert(n.clone(), Some(v));
-                }
-            }
-            restored = nodes.len();
-            self.apply_tree_changes(Some(&release), &ch, by, None)
-                .await?;
-        }
-        self.db
-            .patch(
-                coll_of(&id),
-                key_of(&id),
-                &json!({"expired_at": null, "expired_by": null, "expired_release": null,
-                        "expires_at": null }),
-                None,
-            )
-            .await?;
-        // what went with it comes back with it
-        for c in LIFECYCLE_COLLECTIONS {
-            self.aql(
-                &format!(
-                    "FOR x IN @@{c} FILTER x.expired_with == @id
-                       UPDATE x WITH {{expired_with: null}} IN @@{c}"
-                ),
-                json!({"id": id}),
-            )
-            .await?;
-        }
-        if let Some(t) = later {
-            self.expire_node(&id, Some(t), by).await?;
-        }
-        Ok(json!({"id": id, "restored": restored}))
+        let from = from.ok_or_else(|| {
+            StoreError::Invalid("say when it was there: go back to it on the timeline first".into())
+        })?;
+        let old = self.tree(Some(from)).await?;
+        self.restore_from(&id, &old, &format!("release {from}"), until, by)
+            .await
     }
 
     /// A node that may be deleted: what may be expired, and tests (made by mistake, or copied

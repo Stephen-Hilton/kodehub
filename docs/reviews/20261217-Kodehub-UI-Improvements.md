@@ -503,3 +503,8 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
   releases, builds and deployments; its badge reads "Linked v0.1.3", and its lightbox moves it to
   another version, turns it into a copy or removes it. Test results come along. A template is
   deleted from the picker, unless a project links to it. *Done (D-184, D-185).*
+- **18.6 Timeline** — the bar at the bottom is a real timeline, from the project's creation to now:
+  drag or click to see the design and code at any moment, click a node there to restore it.
+  Releases are yellow lines (faint for patches), changes are ticks. Replaces *Undo expiry* from a
+  past release (18.3), which did not work in a project with a single release. Requirements and
+  test results are still shown as they are today. *Done (D-186).*

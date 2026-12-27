@@ -462,6 +462,8 @@ async fn one_code_change_writes_one_version_per_level_and_nothing_else() {
         // each new ancestor version lists all of its children; the release's root edge moves
         // (one removed, one added)
         ("contains", children as i64),
+        // and the moment the timeline finds this tree by (D-186)
+        ("moments", 1),
     ]
     .into();
     assert_eq!(delta, expected, "nothing else is written");

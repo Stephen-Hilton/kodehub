@@ -141,6 +141,7 @@ const ACCEPT_WRITE: &[&str] = &[
     "verified_by",
     "applies_to",
     "requirements",
+    crate::moments::MOMENTS,
     WORK_ITEMS,
 ];
 
@@ -1293,6 +1294,7 @@ impl Store {
                     .map(|pin| ((e.from.clone(), e.to.clone(), e.kind), pin))
             })
             .collect();
+        self.ensure_moments().await?;
         let trx = self.db.begin(ACCEPT_WRITE, &[]).await?;
         type Accepted = (BTreeMap<String, String>, i64, BTreeMap<String, Vec<Value>>);
         let res: Result<Accepted> = async {

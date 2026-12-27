@@ -175,7 +175,7 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound(format!("project {id}")))
     }
 
-    async fn project_doc(&self, id: &str) -> Result<Value> {
+    pub async fn project_doc(&self, id: &str) -> Result<Value> {
         if !valid_project_id(id) {
             return Err(StoreError::Invalid(format!("invalid project id `{id}`")));
         }

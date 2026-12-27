@@ -183,8 +183,8 @@ test("doc 08 demo, entirely in the desktop UI", async ({ page, request }) => {
   await shot(page, "06-release-promoted");
   await page.getByTestId("tab-map").click();
 
-  // time slider: view the first release (open since the seed) — every seed symbol, no ghosts
-  await page.getByTestId("time-stop-0").click();
+  // the timeline: view the first frozen release — every seed symbol, no ghosts
+  await page.locator(".stop.frozen").first().click();
   await expect(page.getByTestId("history-banner")).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__kodehubCy.nodes(".symbol").length)).toBeGreaterThanOrEqual(10);
   expect(await page.evaluate(() => (window as any).__kodehubCy.nodes(".ghost").length)).toBe(0);

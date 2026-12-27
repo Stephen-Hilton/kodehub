@@ -2,7 +2,7 @@ import type { Core } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./theme.css";
 import { BugIcon, Eye, Logo, X } from "./components/icons";
-import { ExpiredBody, LifecycleSection } from "./components/NodeLifecycle";
+import { PastBody, LifecycleSection } from "./components/NodeLifecycle";
 import { LinkedBody, LinkedSection, SaveTemplate, TemplatePicker } from "./components/Templates";
 import { BugReport } from "./components/BugReport";
 import { MissionBanner } from "./components/MissionBanner";
@@ -19,6 +19,8 @@ import { StatusBar } from "./components/StatusBar";
 import { SystemMap } from "./components/SystemMap";
 import { TerminalDock } from "./components/TerminalDock";
 import { TimeSlider } from "./components/TimeSlider";
+import { exactTime } from "./lib/health";
+import { isTime } from "./lib/timeline";
 import { ToastProvider, useToast } from "./components/Toasts";
 import { api, session, type DocStatus, type Json, type MapNode } from "./lib/api";
 import { docHash, parseDocHash } from "./lib/docs";
@@ -155,7 +157,7 @@ function Shell({ me }: { me: Json }) {
       toast("error", m);
     } finally { setStarting(false); }
   };
-  const refreshDesign = useCallback(() => data.refresh(["map", "requirements"]), [data]);
+  const refreshDesign = useCallback(() => data.refresh(["map", "requirements", "timeline"]), [data]);
   useEffect(() => { loadProjects(); }, [loadProjects]);
   useEffect(() => { if (live) api.health().then(setHealth).catch(() => {}); }, [live]);
   // which nodes have a document, and whether it is stale: the buttons on the Design graph
@@ -268,7 +270,7 @@ function Shell({ me }: { me: Json }) {
   const contexts = (data.map?.nodes ?? []).filter((n) => n.level === "context" && !n.ghost).length;
   const testsTotal = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).length, [data.map]);
   const tests = useMemo(() => (data.map?.nodes ?? []).filter((n) => n.kind === "test" && !n.ghost).map((n) => ({ id: n.id, label: n.label })), [data.map]);
-  // `at` is a release id; its stop on the time slider names it
+  // `at` is a point in time, or the id of a release, which its line on the timeline names
   const atLabel = data.timeline.find((e) => e.release === at && e.kind !== "accept")
     ?? data.timeline.find((e) => e.release === at);
 
@@ -363,7 +365,9 @@ function Shell({ me }: { me: Json }) {
               {at && (
                 <div className="history-banner glass" data-testid="history-banner">
                   <Eye size={14} />
-                  <span>Viewing release <b>{data.map?.release?.label ?? atLabel?.label ?? at}</b>{atLabel?.at ? <> · <When at={atLabel.at} /></> : null}</span>
+                  {isTime(at)
+                    ? <span>Viewing <b data-testid="history-time">{exactTime(at)}</b>{data.map?.moment?.note ? <> · last change: {data.map.moment.note}</> : null}{data.map?.moment?.approximate ? <span className="faint" title="Worked out from when versions were written: this was before Kodehub saved every change."> · approximate</span> : null}</span>
+                    : <span>Viewing release <b>{data.map?.release?.label ?? atLabel?.label ?? at}</b>{atLabel?.at ? <> · <When at={atLabel.at} /></> : null}</span>}
                   {compare && <span className="badge ghost">{compare.names.length} changed between points{compare.names.length ? `: ${compare.names.slice(0, 4).join(", ")}${compare.names.length > 4 ? "…" : ""}` : ""}</span>}
                   <button className="btn sm" onClick={() => { setAt(null); setCompareAt(null); }}>Back to live</button>
                 </div>
@@ -415,9 +419,9 @@ function Shell({ me }: { me: Json }) {
               </Popover>
             )}
             {picker && <TemplatePicker onClose={() => setPicker(false)} onDone={refreshDesign} projectNodes={data.map?.nodes ?? []} />}
-            {at && selectedNode?.expired_at && selected && screen === "map" && (
-              <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={400} onClose={() => setSelected(null)} testid="expired-node-overlay">
-                <ExpiredBody node={selectedNode} release={at} onChanged={() => { setSelected(null); refreshDesign(); }} />
+            {at && selectedNode && selected && screen === "map" && selectedNode.level !== "use_case" && (
+              <Popover x={selected.x} y={selected.y} nodeLeft={selected.nodeLeft} width={440} onClose={() => setSelected(null)} testid="past-node-overlay">
+                <PastBody node={selectedNode} at={at} onChanged={() => { setSelected(null); refreshDesign(); }} />
               </Popover>
             )}
             {symbolKey && selected && screen === "map" && (
@@ -457,7 +461,7 @@ function Shell({ me }: { me: Json }) {
           onChanged={() => data.refresh(["versions", "environments", "timeline"])} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
-      {screen !== "projects" && project && data.timeline.length > 1 && <TimeSlider events={data.timeline} at={at} compareAt={compareAt}
+      {screen !== "projects" && project && data.loaded.timeline && <TimeSlider events={data.timeline} history={data.history} at={at} compareAt={compareAt}
         onPick={(t, cmp) => {
           const current = data.versions.find((v) => v.current)?._id;
           if (cmp && at) setCompareAt(t);

@@ -71,6 +71,7 @@ const INDEXES: &[(&str, &[&str], bool, bool)] = &[
     ),
     ("schedules", &["enabled", "next_due"], false, false),
     ("import_staging", &["project", "import"], false, false),
+    ("moments", &["project", "at"], false, false),
 ];
 
 async fn create_collection(db: &Arango, name: &str, edge: bool) -> Result<()> {

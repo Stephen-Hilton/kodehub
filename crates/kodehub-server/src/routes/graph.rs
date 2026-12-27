@@ -1,5 +1,6 @@
 //! Generic graph access, code symbols, map, timeline and traceability queries.
 
+use kodehub_store::moments;
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::extract::{Path, Query, State};
@@ -541,7 +542,8 @@ pub async fn symbol_detail(State(s): State<AppState>, Path(key): Path<String>) -
 
 #[derive(Deserialize)]
 pub struct MapQuery {
-    /// A release (key or id): show the system as it is there. Default: the current one.
+    /// A release (key or id), or a point in time (RFC 3339, D-186): show the system as it is
+    /// there, or was then. Default: the current release, now.
     pub at: Option<String>,
 }
 
@@ -566,12 +568,52 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         }
     }
     let current = store.current_release().await?;
-    let pv = match &q.at {
-        Some(a) => store.release_id(a)?,
-        None => current.clone(),
+    let past = match q.at.as_deref().filter(|a| moments::as_time(a).is_some()) {
+        Some(t) => Some(store.tree_at(t).await?),
+        None => None,
     };
-    let live = pv == current;
-    let tree = store.tree(Some(&pv)).await?;
+    let pv = match (&past, &q.at) {
+        (Some(p), _) => p
+            .moment
+            .as_ref()
+            .and_then(|m| m["release"].as_str())
+            .unwrap_or(&current)
+            .to_string(),
+        (None, Some(a)) => store.release_id(a)?,
+        (None, None) => current.clone(),
+    };
+    let live = past.is_none() && pv == current;
+    let tree = match &past {
+        Some(p) => p.tree.clone(),
+        None => store.tree(Some(&pv)).await?,
+    };
+    let planned_then = match &past {
+        Some(p) => store.planned_at(p).await?,
+        None => Default::default(),
+    };
+    // what each design node was called then: its version's definition, not today's
+    let then: BTreeMap<String, Value> = if live {
+        Default::default()
+    } else {
+        let ids: Vec<&String> = tree
+            .version_of
+            .iter()
+            .filter(|(n, _)| {
+                map_level(n.split_once('/').map(|x| x.0).unwrap_or_default()) != "symbol"
+            })
+            .map(|(_, v)| v)
+            .collect();
+        store
+            .aql(
+                "FOR id IN @ids LET d = DOCUMENT(id) FILTER d != null
+                   RETURN {node: d.node, def: d.definition}",
+                json!({ "ids": ids }),
+            )
+            .await?
+            .into_iter()
+            .filter_map(|d| Some((d["node"].as_str()?.to_string(), d["def"].clone())))
+            .collect()
+    };
     let cur_tree = if live {
         tree.clone()
     } else {
@@ -631,7 +673,13 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         let level = map_level(coll);
         let in_tree = tree.version(&id).is_some();
         // C4 nodes awaiting a human (planned, unplaced) show in the live view only
-        let planned = !in_tree && level != "symbol" && live && n["expired_at"].is_null();
+        let planned = !in_tree
+            && ((level != "symbol"
+                && live
+                && n["expired_at"].is_null()
+                // what was inside an expired box went with it
+                && n["expired_with"].is_null())
+                || planned_then.contains(&id));
         if !in_tree && !planned {
             continue;
         }
@@ -660,6 +708,12 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
         });
         if planned {
             r["planned"] = json!(true);
+        }
+        if let Some(d) = then.get(&id) {
+            if let Some(name) = d["title"].as_str().or(d["name"].as_str()) {
+                r["label"] = json!(name);
+            }
+            r["description"] = d["description"].clone();
         }
         let from = &n["from_template"];
         if from["linked"] == true {
@@ -728,9 +782,18 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
             h.map(|h| h["health"].clone()).unwrap_or(json!("uncovered"))
         };
         r["tests"] = h.map(|h| h["tests"].clone()).unwrap_or(json!(0));
-        if !live && level == "symbol" {
-            r["version_at"] = r["version"].clone();
-            r["changed_since"] = json!(tree.version(&id) != cur_tree.version(&id));
+        if !live {
+            // not in the design now, or not as it was then (D-186)
+            r["gone"] =
+                json!(cur_tree.version(&id).is_none() && (in_tree || !n["expired_at"].is_null()));
+            r["differs"] = json!(
+                tree.version(&id) != cur_tree.version(&id)
+                    || tree.parent.get(&id) != cur_tree.parent.get(&id)
+            );
+            if level == "symbol" {
+                r["version_at"] = r["version"].clone();
+                r["changed_since"] = json!(tree.version(&id) != cur_tree.version(&id));
+            }
         }
         ids.insert(id);
         nodes.push(r);
@@ -875,14 +938,27 @@ pub async fn map(State(s): State<AppState>, Query(q): Query<MapQuery>) -> ApiRes
     let pv_doc = store.get_node(&pv).await?;
     Ok(Json(json!({
         "mission": mission, "nodes": nodes, "edges": out_edges,
-        "at": q.at, "release": {"id": pv, "label": pv_doc["label"], "name": pv_doc["name"], "state": pv_doc["state"],
+        "at": q.at,
+        "moment": past.as_ref().map(|p| json!({"at": p.at, "changed_at": p.moment.as_ref().map(|m| m["at"].clone()),
+            "by": p.moment.as_ref().map(|m| m["by"].clone()), "note": p.moment.as_ref().map(|m| m["note"].clone()),
+            "approximate": p.moment.as_ref().is_some_and(|m| m["approximate"] == true)})),
+        "release": {"id": pv, "label": pv_doc["label"], "name": pv_doc["name"], "state": pv_doc["state"],
                                          "current": live},
     })))
 }
 
 /// Releases (opened, frozen) and accepted proposals, oldest first — the time slider's
 /// stops. Each stop names the release to show.
+/// The project's timeline (D-186): `events` are the releases, accepted work and rollbacks;
+/// `moments` every other change; any time from `start` on can be shown (`/api/map?at=<time>`).
 pub async fn timeline(State(s): State<AppState>) -> ApiResult<Value> {
+    let moments: Vec<Value> = s
+        .store
+        .list_moments()
+        .await?
+        .into_iter()
+        .filter(|m| m["kind"] != "release")
+        .collect();
     let rows = s
         .store
         .aql(
@@ -890,9 +966,13 @@ pub async fn timeline(State(s): State<AppState>) -> ApiResult<Value> {
                           RETURN {kind: v.state == 'frozen' ? 'frozen' : 'release', id: v._id, key: v._key,
                                   label: v.label, at: v.frozen_at || v.created_at, release: v._id,
                                   symbols: []})
+             // the moment the change landed, so going to it shows the change
+             LET landed = MERGE(FOR m IN @@moments FILTER m.work_item != null AND m.hotfix != true
+                                  SORT m.at RETURN {[m.work_item]: m.at})
              LET accepts = (FOR w IN @@w FILTER w.project == @p AND w.proposal.state == 'accepted'
                               RETURN {kind: 'accept', id: w._id, key: w._key,
-                                      label: w.proposal.title || w.title || w.kind, at: w.proposal.accepted_at,
+                                      label: w.proposal.title || w.title || w.kind,
+                                      at: landed[w._key] || w.proposal.accepted_at,
                                       release: w.proposal.accepted_into,
                                       rolled_back: w.rolled_back != null,
                                       symbols: ATTRIBUTES(w.proposal.accepted_versions || {})})
@@ -909,7 +989,24 @@ pub async fn timeline(State(s): State<AppState>) -> ApiResult<Value> {
             json!({"@w": "work_items", "@r": "rollbacks", "p": s.store.db.require_project()?}),
         )
         .await?;
-    Ok(Json(json!({"events": rows})))
+    let project = s.store.project_doc(&s.store.db.require_project()?).await?;
+    let first = |v: &[Value]| {
+        v.iter()
+            .filter_map(|m| m["at"].as_str())
+            .min()
+            .map(str::to_string)
+    };
+    let start = [
+        project["created_at"].as_str().map(str::to_string),
+        first(&moments),
+        first(&rows),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    Ok(Json(json!({
+        "events": rows, "start": start, "now": kodehub_core::model::now_iso(), "moments": moments,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1043,6 +1140,8 @@ pub struct RestoreBody {
     pub id: String,
     /// A release in which it lived (the one the person went back to).
     pub release: Option<String>,
+    /// Or a point in time at which it was there (RFC 3339, D-186).
+    pub at: Option<String>,
     /// A new expiry time, if any.
     pub until: Option<String>,
 }
@@ -1054,10 +1153,18 @@ pub async fn restore_design_node(
     Json(b): Json<RestoreBody>,
 ) -> ApiResult<Value> {
     may_edit_design(&who, &p)?;
-    let out = s
-        .store
-        .unexpire_node(&b.id, b.release.as_deref(), b.until.as_deref(), &who.id())
-        .await?;
+    let out = match b.at.as_deref() {
+        Some(at) => {
+            s.store
+                .restore_at(&b.id, at, b.until.as_deref(), &who.id())
+                .await?
+        }
+        None => {
+            s.store
+                .unexpire_node(&b.id, b.release.as_deref(), b.until.as_deref(), &who.id())
+                .await?
+        }
+    };
     s.events.emit(
         "node.changed",
         json!({"id": out["id"], "change": "restored"}),

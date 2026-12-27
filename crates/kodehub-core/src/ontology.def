@@ -652,6 +652,7 @@ node oauth_codes oauth_code system | A one-time OAuth authorization code.
 node usage usage_record system | Metering, by module (A6, F-5): the tokens of one model call, or the compute time of one piece of work this installation ran itself.
 node notifications notification system | A notice for the people of a project.
 node schedule_triggers schedule_trigger system | An event-driven schedule firing.
+node moments moment system | One saved moment of a project's history (D-186): what the release's root pointed at after one change to its tree, with when, who and what. Written with the change; the timeline reads any point in time from it.
 node import_staging import_unit system | A Git import's parsed unit while the import agent maps it.
 node agent_tasks agent_task system | One step handed to one of Kodehub's own agents: taken and answered through the API with the task's own token, then removed (F-2).
 node ops_actions ops_action system | One action of the orchestration agent, one of the six of O-12, with its parameters and outcome. Every action is logged.

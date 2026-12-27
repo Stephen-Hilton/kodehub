@@ -4,6 +4,42 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-186 The timeline shows any point in time, and anything on it can be restored
+- **Context:** D-182 undid an expiry only from an earlier release that held the node. A project
+  with one open release has none, so a node expired there could not come back, and the time
+  slider was not even shown. The owner asked for a literal timeline: go back to any moment and
+  have every object as it was then, with the releases marked on it.
+- **Decision** (replaces D-063 "History is per project version" and "Timestamps are no longer a
+  way to address history", and the *Undo* bullet of D-182):
+  - **Moments.** Everything in a release's tree is immutable except what the open release's root
+    points at. Each change to the tree now saves that in the same transaction, in the system
+    collection `moments`: release, revision, time, who, what (in words), and the root's context
+    versions. The project at time T is the tree under the newest moment at or before T.
+  - **Hard rule 1 stands.** What belongs to a release is still decided by the release's tree. A
+    moment records where the root pointed; it never decides membership. Hotfix releases save
+    moments too, but the timeline follows the one stream.
+  - **Older projects** get their past once, the first time it is needed, from when their context
+    versions were written (marked `approximate`), then one exact moment for the tree as it is.
+  - **Design nodes awaiting approval** are in no tree: their creation and expiry times are used.
+    What is planned inside an expired box now goes, and comes back, with it.
+  - **API:** `GET /api/map?at=<RFC 3339 time or release>`; `GET /api/timeline` adds `start`,
+    `now` and `moments`; `POST /api/design/nodes/restore` takes `at`.
+  - **Restore** is a new change made now, by a person who may edit the design: the node and what
+    it held then go back to their content, definition and place. What was added since stays.
+    Calls come back with a code version where they were saved (by accepted work or an earlier
+    restore), else they stay as they are. Code that changed version is queued for a test run, as
+    after a rollback; like a rollback it only reaches versions that were already in the project.
+  - **UI:** the timeline is always shown, linear from the project's creation to now, with a
+    choice of range. Yellow lines are frozen releases (faint for a patch); ticks are changes,
+    joined when too close to tell apart. Drag, click, or step with the arrows. Any node of the
+    past opens with its code then and *Restore this version*.
+- **Consequence:** Undo needs no release. History costs one small document per change. Shown as
+  they are today while looking back: requirements, philosophy, test results, badges, and the
+  lines between nodes. Versioning those is the second step. A deleted node is gone from the past
+  too. Every core image must be rebuilt together (the collection is new).
+
+---
+
 ## D-185 A linked template is part of the project's release, at one exact version
 - **Context:** D-184 drew a linked template's nodes from the template's project but kept them out
   of the linking project's release tree, so they were neither built nor deployed with it. That

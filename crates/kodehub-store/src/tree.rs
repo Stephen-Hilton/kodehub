@@ -75,6 +75,7 @@ pub const TREE_WRITE: &[&str] = &[
     "has_release",
     "contains",
     "based_on",
+    crate::moments::MOMENTS,
 ];
 
 /// The one walk that reads a release: down `contains` from its root. Nothing in it depends on
@@ -106,6 +107,54 @@ pub struct TreeIndex {
 }
 
 impl TreeIndex {
+    /// The tree read from the rows of a walk down from `root` (a release, or a saved moment).
+    pub(crate) fn from_rows(
+        rows: &[Value],
+        root: &str,
+        project_node: &str,
+        rev: i64,
+        born: String,
+    ) -> TreeIndex {
+        let mut t = TreeIndex {
+            root: root.to_string(),
+            rev,
+            born,
+            ..Default::default()
+        };
+        for r in rows {
+            let (Some(id), Some(node)) = (r["id"].as_str(), r["node"].as_str()) else {
+                continue;
+            };
+            t.version_of.insert(node.to_string(), id.to_string());
+            t.node_of.insert(id.to_string(), node.to_string());
+            if let Some(h) = r["hash"].as_str() {
+                t.content_hash.insert(id.to_string(), h.to_string());
+            }
+            if let Some(parent) = r["parent"].as_str() {
+                t.children
+                    .entry(parent.to_string())
+                    .or_default()
+                    .push(id.to_string());
+            }
+        }
+        for cs in t.children.values_mut() {
+            cs.sort();
+            cs.dedup();
+        }
+        for r in rows {
+            let (Some(node), Some(parent)) = (r["node"].as_str(), r["parent"].as_str()) else {
+                continue;
+            };
+            let pnode = if parent == root {
+                project_node.to_string()
+            } else {
+                t.node_of.get(parent).cloned().unwrap_or_default()
+            };
+            t.parent.insert(node.to_string(), pnode);
+        }
+        t
+    }
+
     /// The version of `node` in this tree.
     pub fn version(&self, node: &str) -> Option<&str> {
         self.version_of.get(node).map(String::as_str)
@@ -167,6 +216,9 @@ pub struct TreeChanges {
     /// The change is a template link being made, moved to another version or removed: the one
     /// way what is linked from a template changes (D-185).
     pub linked: bool,
+    /// What the change was, for the timeline ("Expired login"). Worked out from the nodes when
+    /// left out.
+    pub note: Option<String>,
 }
 
 impl TreeChanges {
@@ -423,8 +475,10 @@ impl Store {
             None => None,
         };
         let label = self.fill_release_label(new, None).await?;
+        self.ensure_moments().await?;
         let trx = self.db.begin(TREE_WRITE, &[]).await?;
         let res: Result<Value> = async {
+            let mut first_roots: Vec<String> = Vec::new();
             let mut doc = json!({
                 "_key": key, "number": n, "state": "open", "based_on": base, "tree_rev": 0,
                 "major": label.major, "minor": label.minor, "patch": label.patch,
@@ -472,6 +526,7 @@ impl Store {
                     )
                     .await?;
                 for r in roots.iter().filter_map(Value::as_str) {
+                    first_roots.push(r.to_string());
                     self.db
                         .insert(
                             "contains",
@@ -482,6 +537,14 @@ impl Store {
                 }
             }
             let root_hash = self.compute_root_hash(&id, Some(&trx)).await?;
+            // the timeline starts a release where its tree starts (D-186)
+            let mut m = self.moment_doc(&id, 0, &first_roots, by, hotfix_of.is_some());
+            m["note"] = json!(format!("Release {} opened", label.label()));
+            m["kind"] = json!("release");
+            m["at"] = doc["created_at"].clone();
+            self.db
+                .insert(crate::moments::MOMENTS, &m, Some(&trx))
+                .await?;
             self.db
                 .patch(
                     "releases",
@@ -650,44 +713,13 @@ impl Store {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let mut t = TreeIndex {
-            root: release_id.to_string(),
+        Ok(TreeIndex::from_rows(
+            &rows,
+            release_id,
+            &project_node,
             rev,
             born,
-            ..Default::default()
-        };
-        for r in &rows {
-            let (Some(id), Some(node)) = (r["id"].as_str(), r["node"].as_str()) else {
-                continue;
-            };
-            t.version_of.insert(node.to_string(), id.to_string());
-            t.node_of.insert(id.to_string(), node.to_string());
-            if let Some(h) = r["hash"].as_str() {
-                t.content_hash.insert(id.to_string(), h.to_string());
-            }
-            if let Some(parent) = r["parent"].as_str() {
-                t.children
-                    .entry(parent.to_string())
-                    .or_default()
-                    .push(id.to_string());
-            }
-        }
-        for cs in t.children.values_mut() {
-            cs.sort();
-            cs.dedup();
-        }
-        for r in &rows {
-            let (Some(node), Some(parent)) = (r["node"].as_str(), r["parent"].as_str()) else {
-                continue;
-            };
-            let pnode = if parent == release_id {
-                project_node.clone()
-            } else {
-                t.node_of.get(parent).cloned().unwrap_or_default()
-            };
-            t.parent.insert(node.to_string(), pnode);
-        }
-        Ok(t)
+        ))
     }
 
     /// The version of `node` in release `pv` (`None` = current).
@@ -699,7 +731,11 @@ impl Store {
     // ------------------------------------------------------------------ changing a tree
 
     /// The identity parent of a node (`contains` between unversioned nodes).
-    async fn identity_parent(&self, node: &str, trx: Option<&str>) -> Result<Option<String>> {
+    pub(crate) async fn identity_parent(
+        &self,
+        node: &str,
+        trx: Option<&str>,
+    ) -> Result<Option<String>> {
         Ok(self
             .db
             .aql(
@@ -731,6 +767,7 @@ impl Store {
         if changes.is_empty() {
             return self.tree(Some(&release_id)).await;
         }
+        self.ensure_moments().await?;
         let trx = self.db.begin(TREE_WRITE, &[]).await?;
         let res = self
             .apply_tree_changes_in(&release_id, changes, by, expect_rev, &trx)
@@ -1067,6 +1104,27 @@ impl Store {
             return Err(StoreError::Conflict(format!(
                 "{release_id} moved during the change; retry"
             )));
+        }
+        // the moment is saved with the change: nothing changes that the timeline cannot show
+        if roots != current {
+            let list: Vec<String> = roots.iter().cloned().collect();
+            let mut m = self.moment_doc(
+                release_id,
+                rev + 1,
+                &list,
+                by,
+                pv_doc["hotfix_of"].is_string(),
+            );
+            if let Some(w) = &changes.work_item {
+                m["work_item"] = json!(w);
+            }
+            m["note"] = json!(match &changes.note {
+                Some(n) => n.clone(),
+                None => self.change_note(&tree, changes, &parent_of, trx).await?,
+            });
+            self.db
+                .insert(crate::moments::MOMENTS, &m, Some(trx))
+                .await?;
         }
         Ok(rev + 1)
     }

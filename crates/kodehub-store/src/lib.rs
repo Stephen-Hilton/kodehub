@@ -25,6 +25,7 @@ pub mod intents;
 pub mod lifecycle;
 pub mod metering;
 pub mod migrate;
+pub mod moments;
 pub mod negotiation;
 pub mod oauth;
 pub mod objects;

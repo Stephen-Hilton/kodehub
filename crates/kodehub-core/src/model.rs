@@ -258,6 +258,8 @@ pub const DOCUMENT_COLLECTIONS: &[&str] = &[
     "deploy_logs",
     // system collection (not graph data): a Git import's staged units
     "import_staging",
+    // system collection (not graph data): the saved moments of the project's history (D-186)
+    "moments",
 ];
 
 /// Project-scoped edge collections (docs/ontology.md).
@@ -418,7 +420,7 @@ mod tests {
         let mut docs: Vec<&str> = DOCUMENT_COLLECTIONS
             .iter()
             .copied()
-            .filter(|c| *c != "import_staging")
+            .filter(|c| !["import_staging", "moments"].contains(c))
             .collect();
         docs.sort();
         let mut want = o.collections(Scope::Project, false);

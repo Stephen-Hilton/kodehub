@@ -1,4 +1,4 @@
-// UI review 18.3 (D-182): expire a node (undone from a past release), delete one made by mistake.
+// UI review 18.3 (D-182): expire a node (undone from the timeline, D-186), delete one made by mistake.
 import { expect, test, type Page } from "@playwright/test";
 import { project, shot, signIn, token } from "./session";
 
@@ -64,30 +64,31 @@ test("a node made by mistake is deleted, after typing its name; one that holds o
   await expect(page.getByTestId("lifecycle-delete-confirm")).toHaveCount(0);
 });
 
-test("code is expired, gone from the design; going back to a release that had it brings it back", async ({ page }) => {
+test("code is expired, gone from the design; going back to before then brings it back", async ({ page }) => {
   await tap(page, "demo_users");
   const box = page.getByTestId("node-overlay");
   // released code cannot be deleted: a frozen release holds it
   await box.getByTestId("lifecycle-delete").click();
   await expect(box.getByTestId("lifecycle-delete-blocked")).toContainText("expire it instead");
   await box.getByTestId("lifecycle-expire").click();
-  await expect(box.getByTestId("lifecycle-expire-form")).toContainText("Earlier releases keep it");
+  await expect(box.getByTestId("lifecycle-expire-form")).toContainText("drag the timeline");
   await shot(page, "s19-expire.png");
   await box.getByTestId("lifecycle-expire-go").click();
   await expect.poll(() => labels(page), { timeout: 10000 }).not.toContain("demo_users");
   await page.waitForTimeout(800);
   // no complaint from a panel still asking about it
   await expect(page.locator(".toast", { hasText: "unknown symbol" })).toHaveCount(0);
-  // back to 0.1.6: there it is, and it can come back
-  const stop = page.locator("[data-testid^=time-stop-]").filter({ hasText: "0.1.6" }).last();
-  await stop.click({ force: true });
+  // two changes back (the last is the expiry): there it is, and it can come back
+  await page.getByTestId("time-prev").click();
+  await expect(page.getByTestId("history-banner")).toContainText("Expired demo_users");
+  await page.getByTestId("time-prev").click();
   await expect.poll(() => labels(page), { timeout: 10000 }).toContain("demo_users");
   await page.waitForTimeout(600);
   await tap(page, "demo_users");
-  const exp = page.getByTestId("expired-node-overlay");
+  const exp = page.getByTestId("past-node-overlay");
   await expect(exp).toContainText("It expired");
   await shot(page, "s19-undo.png");
-  await exp.getByTestId("expired-undo").click();
+  await exp.getByTestId("past-restore").click();
   await expect(page.locator(".toast", { hasText: "is back in the design" })).toBeVisible();
   await page.getByTestId("time-live").click();
   // live again, from the server's own answer: it is back, no longer expired
