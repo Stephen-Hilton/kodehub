@@ -49,8 +49,9 @@ The current target is **v0.1**, layered on top of the working v0.05 pilot.
    after that is a new release (a hotfix `based_on` the frozen one), never an edit of a frozen
    release. Release labels follow semantic versioning (major.minor.patch) and every release
    carries a `root_hash`.
-5. Promotion is by deployments of a release into an environment. PRE-PROD and PROD (any
-   environment with `max_releases = 1`) hold **at most one** running release.
+5. Promotion is by deployments of a release into an environment. An environment with
+   `max_releases = 1` holds **at most one** running release; the limit is per environment, never
+   per group. No environment name has a meaning in code (D-190).
 6. A work item's proposal is accepted **all or nothing**, and cannot promote if it introduces orphan code, fails
    any affected formal test, or — when the project's `blind_review` setting is on (the default) —
    lacks a passing blind review.

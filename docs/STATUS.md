@@ -8,7 +8,16 @@ This file says what is built and what shows it. The governing documents are the 
 first, D-076 onwards for the build spec). The v0.1 pilot underneath is described further
 down, as it was written then.
 
-## Latest: Configuration in boxes, and the Admin tab (D-187), 2026-12-28
+## Latest: layered prompts, "What is Kodehub?", and groups of environments (D-188 to D-190), 2026-12-28
+
+Green: format, lint, terms, packaging, layers, no-model, MCP drift, web unit tests, the server's
+suite (135), and the browser tests of this change. Deployed to the hub: its smoke test passes, and
+its 56 browser tests (`app/cluster`) pass, one of them after the test was corrected; a new one rolls
+a release out to a group by a script in the cluster. Still failing, at the same places as before it:
+24 older tests in `app/e2e`, and one each in `s9_modules`, `a10_ontology` and
+`o6_governance_agents`. Not run: the suites through the two gateways and the Kind cluster check.
+
+## Before that: Configuration in boxes, and the Admin tab (D-187), 2026-12-28
 
 Green: format, lint, terms, packaging, layers, no-model, unit tests, 89 web unit tests, and the
 server's suite (113). In `app/e2e`, the tests of this change pass, and so do those it moved from
@@ -17,7 +26,7 @@ it. Deployed to the hub: its smoke test passes, and its 55 browser tests (`app/c
 of them after the tests were corrected. Not run: the suites through the two gateways, the MCP
 drift check and the Kind cluster check.
 
-## Before that: the timeline (D-186), 2026-12-26
+## Earlier: the timeline (D-186), 2026-12-26
 
 Every suite of `make check` was run (in parallel, not as one `make check`) on this change. Green:
 format, lint, terms, packaging, layers, no-model, MCP drift, 200 unit tests, 80 web unit tests,

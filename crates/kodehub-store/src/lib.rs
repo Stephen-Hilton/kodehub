@@ -1,5 +1,6 @@
 //! ArangoDB-backed graph store. The only crate that talks to the database.
 
+pub mod agent_layers;
 pub mod agent_tasks;
 pub mod agents;
 pub mod arango;
@@ -13,6 +14,7 @@ pub mod delivery;
 pub mod deploy;
 pub mod docs;
 pub mod embeddings;
+pub mod env_plan;
 pub mod gitsync;
 pub mod governance;
 pub mod guardrails;

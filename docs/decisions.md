@@ -4,6 +4,66 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-190 Environments and groups of environments; promotion edges carry the gates; the customer's scripts deploy
+- **Context:** Environments were one line, and the code chose a gate by an environment's *name*
+  (`test`, `qa`, `preprod`, `prod`), so a renamed or new environment got another gate. There was no
+  blue/green, no rollout in rings, and no way to say how a release is deployed. The owner's design:
+  two kinds of node, groups that nest and hold shared rules, environments as the only thing a
+  release is deployed to, gates on promotion edges, no assumed names, and Kodehub never manages traffic.
+- **Decision** (replaces "Promotion is ordered" of D-059, and *Environments are still one chain* of D-187):
+  - **The `environments` setting** stays one list, inherited as before. An entry is an environment or a
+    group (`group`), may be `in` a group, and is promoted `from` neighbours. An edge has `checks`
+    (`build`, `tests`, `smoke`) and may ask for a sign-off. Rules and their check: `env_plan.rs`.
+  - **No name means anything.** One environment is enough. A list saved before this is read as one line:
+    the first step builds, later ones run the tests, one with a sign-off runs them again. New projects
+    still start from dev, test, qa, preprod and prod, with the same checks as before, as an example.
+  - **An edge may also join single environments**, not only groups, so a simple line needs no groups of one.
+  - **Where releases start** is an entry nothing is promoted into (nor into its groups). "Beyond the
+    lowest environment" (hard rule 4) now means anywhere else.
+  - **A group's rules:** order (listed, taking turns, all at once), how many members get each release, and
+    what must succeed (everything, a number of environments, or named ones). Blue/green is two environments
+    taking turns, one at a time. `max_releases` belongs to an environment, never to a group (hard rule 5).
+  - **A group's deployment** is a deployment with parts (`part_of`), one per member. It waits at a sign-off,
+    stops when what must succeed no longer can, and goes on after an approval, a retry or a report. Its
+    order is settled when it first runs, so a retry goes to the same members.
+  - **A hotfix or rollback** straight into an environment passes the gates of its groups as well.
+  - **Scripts** (`before`, `deploy`, `after`) come from the nearest entry that has one. They run in the
+    deploy container, or on a machine of the customer's (`kodehub deploy-here NAME`). In the container
+    a script gets its own variables and the deploy key, and none of the container's environment; the
+    key is hidden in the kept output. On the customer's machine no stored credential is sent.
+  - **An agent writes scripts** through `propose_deploy_script`; one runs only after a person reads it and
+    uses it. A person, or an agent user marked as a worker, runs scripts; other remote agents still
+    neither deploy nor run anything. `report_deployment` keeps measured values; nothing acts on them.
+  - **A deployment runs to its end** even if the caller hangs up, and a person can give up on one.
+- **Consequence:** The deploy container has `sh` and little else; a script that needs a cloud's own tool
+  must fetch it, or run on the customer's machine. A hub that restarts during a script leaves that
+  deployment "running" until a person gives up on it. Kodehub's own architect agent has the tool, but
+  is not yet asked to write a script by itself.
+
+## D-189 "What is Kodehub?": the product explains itself
+- **Context:** Nothing in the application said why it works as it does. The owner asked for a tab like
+  ITER's: philosophy, architecture, who does what, and why repositories need another design for agents.
+- **Decision:** Ten slides, each at three levels of detail (Summary, Business, Technical), and a glossary.
+  The text is data (`app/src/lib/story.ts`); drawings are plain SVG. It is in the top bar, as it is about no one project.
+- **Consequence:** It says only what is built. A change to how Kodehub works changes this file too.
+
+## D-188 Prompts add up through the layers; every login is tied to its owner and its use
+- **Context:** Agent types' prompts, models and logins could only be set per project, as text added after
+  the built-in prompt. **A bug:** coding and review agents ignored that text; only other types used it.
+- **Decision:**
+  - **Prompts add up:** Kodehub's, then the hub's change, the owner's, the project's. A change is *wrap*
+    (text before or after), *adjust* (exact find and replace), *replace*, or none. All but *replace* keep
+    following what is above. A find that no longer matches changes nothing, and is shown on the graph.
+    The current default is always shown beside the editor, and can be copied.
+  - **Model, backend and login are overridden:** the most specific one set for the type wins, then the general default.
+  - **Older project text** on a built-in type is read as a wrap. Permissions stay per project.
+  - **Every agent now starts with its type's full prompt**, which fixes the bug.
+  - **Graph:** a dotted line from each credential's owner; a line from a deploy key to its environment; an
+    external agent's access token is a node (never its value), between its person and its agent.
+  - **API:** `GET` and `PUT /api/scopes/{scope}/agent-types/{name}`.
+- **Consequence:** An agent run by a customer uses its own model login, which never reaches the hub, so the
+  graph cannot show it.
+
 ## D-187 The Configuration graph in boxes; the Admin tab holds the defaults projects inherit
 - **Context:** The Configuration graph mixed how a project is built with what has been built (a
   node per release), lined up unrelated things side by side, and showed neither people nor

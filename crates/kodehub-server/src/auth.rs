@@ -267,6 +267,16 @@ pub fn remote_agent_may_write(path: &str) -> bool {
     if path.starts_with("/api/work-items/") && path.contains("/proposal") {
         return false;
     }
+    // a script it writes waits for a person, and values it measured change nothing; taking a
+    // deployment to run it is refused by the route unless the agent is a worker (D-190)
+    let on = |start: &str, ends: &[&str]| {
+        path.strip_prefix(start)
+            .and_then(|r| r.split_once('/'))
+            .is_some_and(|(_, e)| ends.contains(&e))
+    };
+    if on("/api/environments/", &["scripts"]) || on("/api/deployments/", &["report", "take"]) {
+        return true;
+    }
     REMOTE_AGENT_WRITES
         .iter()
         .any(|p| path == *p || path.starts_with(&format!("{p}/")))

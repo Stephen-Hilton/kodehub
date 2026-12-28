@@ -1,10 +1,11 @@
 // The Configuration graph as data (D-187): six boxes under the project (agents, ephemeral
 // containers, environments, data storage, users, credentials), what is in each, and the lines
 // between them. Releases are not here: they are data, and live on the Releases tab.
+import { envKey, envName, envsOf, orderText, requiredText, treeOf } from "./envs";
 import type { Json } from "./api";
 
 export type Kind = "project" | "agents" | "agent" | "external" | "mcp" | "ephemeral" | "container" | "data" | "storage" | "backup" | "git"
-  | "environments" | "env" | "users" | "user" | "credentials" | "credential";
+  | "environments" | "env" | "envgroup" | "users" | "user" | "credentials" | "credential" | "token";
 export interface CNode { id: string; kind: Kind; label: string; sub?: string; ref?: Json; parent?: string }
 export interface CEdge { source: string; target: string; label?: string; kind?: string }
 
@@ -38,6 +39,15 @@ export function agentsHere(agentUsers: Json[], tokens: Json[], project: string):
   return agentUsers.filter((a) => !a.disabled && tokens.some((t) => t.user === a.key && !t.revoked && (t.scope?.projects == null || t.scope.projects.includes(project))));
 }
 
+/** The login an agent type uses: its own, else what its project's owner or this hub chose. */
+const loginOf = (a: Json): string | undefined => a.runs_on?.credential?.value ?? a.credential;
+const missed = (a: Json) => (a.prompt_layers ?? []).some((l: Json) => l.missed?.length);
+
+/** The live tokens of these external agents that open this project. */
+export function tokensHere(agents: Json[], tokens: Json[], project: string, now = new Date().toISOString()): Json[] {
+  return tokens.filter((t) => agents.some((a) => a.key === t.user) && !t.revoked && !(t.expires_at && t.expires_at < now) && (t.scope?.projects == null || t.scope.projects.includes(project)));
+}
+
 export function envSub(e: Json): string {
   return [e.requires_human_approval ? "needs sign-off" : "automatic", e.max_releases ? `max ${e.max_releases}` : ""].filter(Boolean).join(" · ");
 }
@@ -47,7 +57,7 @@ export interface CfgData {
   /** Shared defaults: only what a project can inherit is drawn. */
   defaults?: boolean;
   agents: Json[]; caps: Record<string, number>; hard?: number | null;
-  external: Json[]; containers: Json[]; envs: Json[]; people: Person[]; /** Null where none can be kept (the hub's own defaults). */ credentials: Json[] | null;
+  external: Json[]; /** Access tokens of the external agents shown. */ tokens?: Json[]; containers: Json[]; envs: Json[]; people: Person[]; /** Null where none can be kept (the hub's own defaults). */ credentials: Json[] | null;
   storage?: string; backupHours?: number;
 }
 
@@ -58,23 +68,26 @@ export function configGraph(d: CfgData): { nodes: CNode[]; edges: CEdge[] } {
   const group = (kind: Kind, label: string, sub: string, kids: CNode[]) => {
     nodes.push({ id: kind, kind, label, sub });
     edges.push({ source: "project", target: kind, kind: "has" });
-    for (const k of kids) nodes.push({ ...k, parent: kind });
+    for (const k of kids) nodes.push({ parent: kind, ...k });
   };
   nodes.push({ id: "project", kind: "project", label: d.defaults ? "Defaults" : "Project", sub: d.name });
 
   const agents: CNode[] = d.agents.map((a) => ({
-    id: `agent:${a.name}`, kind: "agent", label: String(a.name).replace(/^custom:/, ""), sub: `${a.builtin ? "" : "custom · "}${d.caps[a.name] ?? 1} at once`, ref: a,
+    id: `agent:${a.name}`, kind: "agent", label: String(a.name).replace(/^custom:/, ""), ref: a,
+    sub: missed(a) ? "prompt: an adjustment no longer fits" : `${a.builtin ? "" : "custom · "}${d.caps[a.name] ?? 1} at once`,
   }));
   for (const a of d.external) agents.push({ id: `external:${a.key}`, kind: "external", label: a.display_name ?? a.key, sub: a.worker ? "external · worker" : "external · MCP", ref: a });
   if (!d.defaults) agents.push({ id: "mcp", kind: "mcp", label: "External agents", sub: "connect one (MCP)" });
-  group("agents", "Agents", d.defaults ? "limits, model, compute" : `${count(d.agents.length, "type")}${d.hard != null ? ` · at most ${d.hard} at once` : ""}`, agents);
+  group("agents", "Agents", `${count(d.agents.length, "type")}${d.hard != null ? ` · at most ${d.hard} at once` : ""}`, agents);
 
   if (!d.defaults) group("ephemeral", "Ephemeral containers", "started for one job, then removed",
     d.containers.map((c) => ({ id: `ctr:${c.name}`, kind: "container", label: c.name, sub: PURPOSE[c.purpose] ?? c.purpose, ref: c })));
 
-  group("environments", "Environments", count(d.envs.length, "stage"),
-    d.envs.map((e) => ({ id: `env:${e.name}`, kind: "env", label: String(e.name).toUpperCase(), sub: envSub(e), ref: e })));
-  for (let i = 1; i < d.envs.length; i++) edges.push({ source: `env:${d.envs[i - 1].name}`, target: `env:${d.envs[i].name}`, kind: "next" });
+  const envs = envsOf(d.envs);
+  group("environments", "Environments", count(envs.filter((e) => !e.group).length, "place to deploy to", "places to deploy to"),
+    treeOf(envs).map((e) => ({ id: `env:${e.name}`, kind: e.group ? "envgroup" : "env", label: envName(e.name), ref: d.envs.find((x) => x.name === e.name),
+      sub: e.group ? `${orderText(e)} · ${requiredText(e)}` : envSub(d.envs.find((x) => x.name === e.name)!), ...(e.in ? { parent: `env:${e.in}` } : {}) })));
+  for (const e of envs) for (const p of e.from) edges.push({ source: `env:${p.from}`, target: `env:${e.name}`, label: p.checks.join(" + "), kind: "next" });
 
   group("data", "Data storage", "where the project is kept", [
     ...(d.defaults ? [] : [{ id: "storage", kind: "storage" as const, label: "Object store", sub: d.storage }]),
@@ -85,22 +98,59 @@ export function configGraph(d: CfgData): { nodes: CNode[]; edges: CEdge[] } {
   if (!d.defaults) group("users", "Users", count(d.people.length, "with access", "with access"),
     d.people.map((p) => ({ id: `user:${p.id}`, kind: "user", label: p.name, sub: `${p.via === "owner" ? "owner" : PERMISSION[p.permission] ?? p.permission}${p.org ? " · organization" : ""}`, ref: p })));
 
+  const tokens = d.tokens ?? [];
   if (!d.credentials) return { nodes, edges };
-  group("credentials", "Credentials", d.credentials.length ? `${d.credentials.length} stored` : "none stored yet",
-    d.credentials.map((c) => ({ id: `cred:${c.id}`, kind: "credential", label: c.label || SOURCE_KIND[c.kind] || c.kind,
-      sub: `${c.provider === "anthropic" ? "Claude" : c.provider} · ${SOURCE_KIND[c.kind] ?? c.kind}`, ref: c })));
+  group("credentials", "Credentials", d.credentials.length + tokens.length ? `${d.credentials.length + tokens.length} stored` : "none stored yet",
+    [...tokens.map((t): CNode => ({ id: `token:${t.id}`, kind: "token", label: t.name || `${t.prefix}…`, sub: "Kodehub access token", ref: t })), ...d.credentials.map((c): CNode => ({ id: `cred:${c.id}`, kind: "credential", label: c.label || SOURCE_KIND[c.kind] || c.kind,
+      sub: `${c.provider === "anthropic" ? "Claude" : c.provider} · ${SOURCE_KIND[c.kind] ?? c.kind}`, ref: c }))]);
   for (const c of d.credentials) {
     const id = `cred:${c.id}`;
+    // whose it is: a person, an organization, or this project
+    const [kind, who] = String(c.scope ?? "").split(":");
+    const owner = kind === "project" ? "project" : `user:${kind === "org" ? "orgs" : "users"}/${who}`;
+    if (!d.defaults && nodes.some((n) => n.id === owner)) edges.push({ source: owner, target: id, kind: "owns" });
+    if (c.kind === "deploy_key") {
+      // `deploy:<environment>-<target>`: the longest environment name that fits
+      const at = String(c.provider).replace(/^deploy:/, "");
+      const env = envs.map((e) => e.name).filter((n) => at === envKey(n) || at.startsWith(`${envKey(n)}-`)).sort((a, b) => b.length - a.length)[0];
+      if (env) edges.push({ source: id, target: `env:${env}`, kind: "uses" });
+      continue;
+    }
     if (c.kind === "git_token") { edges.push({ source: id, target: "git", kind: "uses" }); continue; }
     if (c.provider !== "anthropic") continue;
-    const users = c.label ? d.agents.filter((a) => a.credential === c.label) : [];
+    const users = c.label ? d.agents.filter((a) => loginOf(a) === c.label) : [];
     if (users.length) for (const a of users) edges.push({ source: id, target: `agent:${a.name}`, kind: "uses" });
     else edges.push({ source: id, target: "agents", label: "any agent", kind: "uses" });
+  }
+  // an external agent's way in: a token of this hub, never its value
+  for (const t of tokens) {
+    const id = `token:${t.id}`;
+    edges.push({ source: id, target: `external:${t.user}`, kind: "uses" });
+    const node = `user:${d.external.find((a) => a.key === t.user)?.acts_for}`;
+    if (nodes.some((n) => n.id === node)) edges.push({ source: node, target: id, kind: "owns" });
   }
   return { nodes, edges };
 }
 
 export interface Box { x: number; y: number }
+/** The places in a box that holds boxes: its nodes and boxes in rows, each no wider than `max`
+ *  unless one box alone is. Positions are of the nodes, from the box's corner. */
+function nested(nodes: CNode[], id: string, max: number): { w: number; h: number; at: Record<string, Box> } {
+  const W = 206, H = 62, PAD = 64, GAP = 46;
+  const kids = nodes.filter((n) => n.parent === id);
+  const at: Record<string, Box> = {};
+  let x = PAD / 2, y = PAD / 2, tall = 0, wide = 0;
+  for (const k of kids) {
+    const box = nodes.some((n) => n.parent === k.id) ? nested(nodes, k.id, Math.max(2 * W, max - PAD)) : null;
+    const [w, h] = box ? [box.w, box.h] : [W, H];
+    if (x > PAD / 2 && x + w > max + PAD / 2) { x = PAD / 2; y += tall + (box ? GAP / 2 : 0); tall = 0; }
+    if (box) for (const [n, p] of Object.entries(box.at)) at[n] = { x: x + p.x, y: y + p.y };
+    else at[k.id] = { x: x + w / 2, y: y + h / 2 };
+    x += w + (box ? GAP : 0);
+    tall = Math.max(tall, h); wide = Math.max(wide, x);
+  }
+  return { w: wide + PAD / 2, h: y + tall + PAD / 2, at };
+}
 /** Where each node goes: every box's nodes in a small grid (environments in one row, in their
  *  order), and the boxes in rows under the project (or columns beside it), however many per
  *  row draws the whole graph largest in this canvas. */
@@ -108,9 +158,13 @@ export function placeConfig(nodes: CNode[], mode: "td" | "lr", canvas: { w: numb
   const W = 206, H = 62, PAD = 64, GAP = 30;
   const groups = nodes.filter((n) => n.id !== "project" && !n.parent).map((g) => {
     const kids = nodes.filter((n) => n.parent === g.id).map((n) => n.id);
+    if (nodes.some((n) => n.parent && kids.includes(n.parent))) {
+      const b = nested(nodes, g.id, 5 * W);
+      return { id: g.id, kids, cols: 1, w: b.w, h: b.h, at: b.at };
+    }
     const n = Math.max(1, kids.length);
     const cols = g.id === "environments" ? Math.min(n, 5) : Math.min(n, Math.max(1, Math.min(4, Math.ceil(Math.sqrt(n) * 1.1))));
-    return { id: g.id, kids, cols, w: cols * W + PAD, h: Math.ceil(n / cols) * H + PAD };
+    return { id: g.id, kids, cols, w: cols * W + PAD, h: Math.ceil(n / cols) * H + PAD, at: null };
   });
   let best: { zoom: number; pos: Record<string, Box> } | null = null;
   for (let per = 1; per <= Math.max(1, groups.length); per++) {
@@ -128,7 +182,8 @@ export function placeConfig(nodes: CNode[], mode: "td" | "lr", canvas: { w: numb
       for (const g of l) {
         const [x, y] = mode === "td" ? [a, c] : [c, a];
         const at = (i: number): Box => ({ x: x + PAD / 2 + (i % g.cols) * W + W / 2, y: y + PAD / 2 + Math.floor(i / g.cols) * H + H / 2 });
-        g.kids.forEach((k, i) => { pos[k] = at(i); });
+        if (g.at) for (const [k, p] of Object.entries(g.at)) pos[k] = { x: x + p.x, y: y + p.y };
+        else g.kids.forEach((k, i) => { pos[k] = at(i); });
         if (!g.kids.length) pos[g.id] = at(0);
         a += along(g) + GAP;
       }

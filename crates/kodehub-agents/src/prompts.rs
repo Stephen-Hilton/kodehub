@@ -16,6 +16,16 @@ fn builtin(role: Role) -> &'static str {
     }
 }
 
+/// A built-in prompt by its file name, as an agent reads it.
+pub fn base_prompt(file: &str) -> String {
+    let path = kodehub_core::config::kodehub_home()
+        .join("prompts")
+        .join(format!("{file}.md"));
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|_| crate::roles::prompt_text(file).to_string())
+        .replace("{{CONVENTIONS}}", CONVENTIONS)
+}
+
 pub fn system_prompt(role: Role) -> String {
     let override_path = kodehub_core::config::kodehub_home()
         .join("prompts")

@@ -14,6 +14,7 @@ pub mod model;
 pub mod nodefile;
 pub mod ontology;
 pub mod profiles;
+pub mod script;
 pub mod semver;
 pub mod sig;
 pub mod tools;

@@ -74,7 +74,7 @@ test("every lightbox names its type with an icon, and nothing in it overlaps", a
     if (id === "env:dev") {
       await expect(box.getByTestId("env-fields")).toContainText("Running now");
       await expect(box.getByTestId("env-fields")).toContainText("Promotes to");
-      await expect(box.getByTestId("env-chain")).toContainText("TEST");
+      await expect(box.getByTestId("env-fields")).toContainText("TEST");
       await shot(page, "s12-env.png");
     }
     if (id === "ctr:rust") await shot(page, "s12-container.png");
@@ -88,9 +88,11 @@ test("the environment chain can lose pre-prod and get it back", async ({ page })
   await page.getByTestId("env-remove").click();
   await expect.poll(async () => (await cfg(page)).map((n) => n.id)).not.toContain("env:preprod");
   await page.keyboard.press("Escape");
-  await open(page, "env:qa");
-  await page.getByTestId("env-new").fill("preprod");
-  await page.getByTestId("env-add").click();
+  await open(page, "environments");
+  await page.getByTestId("env-add-name").fill("preprod");
+  await page.getByTestId("env-add-last").click();
+  await page.getByTestId("env-up-preprod").click();
+  await expect(page.getByTestId("env-row-prod")).toContainText("from PREPROD");
   await expect.poll(async () => (await cfg(page)).map((n) => n.id)).toContain("env:preprod");
   const envs = (await cfg(page)).filter((n) => n.id.startsWith("env:")).map((n) => n.id);
   expect(envs).toEqual(["env:dev", "env:test", "env:qa", "env:preprod", "env:prod"]);
@@ -112,9 +114,9 @@ test("layout: left to right, a moved node keeps its place after a change, saved 
   });
   const moved = (await cfg(page)).find((n) => n.id === "git")!;
   // a change to the graph (a new environment) does not reset it
-  await open(page, "env:prod");
-  await page.getByTestId("env-new").fill("dr");
-  await page.getByTestId("env-add").click();
+  await open(page, "environments");
+  await page.getByTestId("env-add-name").fill("dr");
+  await page.getByTestId("env-add-last").click();
   await expect.poll(async () => (await cfg(page)).map((n) => n.id)).toContain("env:dr");
   expect((await cfg(page)).find((n) => n.id === "git")).toEqual(moved);
   await shot(page, "s12-layout.png");

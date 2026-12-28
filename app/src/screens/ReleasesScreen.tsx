@@ -4,6 +4,7 @@
 // once its approver approves it, it is released (and frozen).
 import { useEffect, useMemo, useState } from "react";
 import { api, type BugTest, type Json, type Release, type Requirement } from "../lib/api";
+import { envName } from "../lib/envs";
 import { compareReleases, parseLabel } from "../lib/releases";
 import { DocBody, type OpenPage } from "../components/DocView";
 import { EnvDeployments, ReleaseActions } from "../components/ReleaseActions";
@@ -23,11 +24,11 @@ export const STAGE_TIP: Record<Stage, string> = {
   open: "Open: work still lands in it. It becomes a release candidate after its promotion rule is met.",
   candidate: "Release candidate: its promotion rule is met (enough passing runs in a row). It is released once its approver approves it.",
   released: "Released: approved, and frozen. It never changes again; a fix is a hotfix release based on it.",
-  frozen: "Frozen: it never changes again (deployed beyond the lowest environment, replaced by a newer release, or frozen by hand).",
+  frozen: "Frozen: it never changes again (deployed beyond where releases start, replaced by a newer release, or frozen by hand).",
 };
 const FILTERS: { id: Filter; label: string; tip: string }[] = [
   { id: "all", label: "All", tip: "Every release, newest first" },
-  { id: "running", label: "In an environment", tip: "Releases running in an environment now: at most one per environment" },
+  { id: "running", label: "In an environment", tip: "Releases running in an environment now" },
   { id: "upcoming", label: "Upcoming", tip: "Open releases and release candidates: not released yet" },
   { id: "frozen", label: "Frozen", tip: "Releases that never change again" },
 ];
@@ -56,14 +57,13 @@ export function ReleasesScreen({ versions, environments, me, onChanged, onOpenDo
     return list;
   }, [versions, filter]);
   const envs = useMemo(() => [...environments].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), [environments]);
-  const envOrder = envs.map((e) => String(e.name ?? e._key));
   const openEnv = envs.find((e) => e.name === env);
   return (
     <div className="screen releases-screen" data-testid="releases-screen">
       <div className="screen-head">
         <h2>Releases</h2>
         <span className="faint">snapshots of the whole project, and where each one runs</span>
-        <Help testid="help-releases-tab"><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. There is one open release at a time: new work lands in it. After its promotion rule is met (for example three passing runs of every test in a row) it is a release candidate; when its approver approves it, it is released and frozen. Deploying a release beyond the lowest environment also freezes it. A fix to a frozen release is a hotfix: a new release based on it.</span></Help>
+        <Help testid="help-releases-tab"><span className="help-p">A release is the full snapshot of the project, labelled major.minor.patch. There is one open release at a time: new work lands in it. After its promotion rule is met (for example three passing runs of every test in a row) it is a release candidate; when its approver approves it, it is released and frozen. Deploying a release beyond where releases start also freezes it. A fix to a frozen release is a hotfix: a new release based on it.</span></Help>
         <span style={{ flex: 1 }} />
         <button type="button" className="btn primary" data-testid="release-new" onClick={() => setCreating(true)}>New release</button>
       </div>
@@ -73,15 +73,7 @@ export function ReleasesScreen({ versions, environments, me, onChanged, onOpenDo
         ))}
       </div>
       <div className="releases-envs" data-testid="releases-envs">
-        {envOrder.map((e) => {
-          const r = versions.find((v) => v.running_in?.includes(e));
-          return (
-            <div key={e} className="env-cell" data-testid={`releases-env-${e}`}>
-              <button type="button" className="link-btn" title={`Deployments into ${e.toUpperCase()}: promote, approve, roll back`} onClick={() => setEnv(e)} data-testid={`releases-env-open-${e}`}>{e.toUpperCase()}</button>
-              {r ? <button type="button" className="link-btn mono" onClick={() => setOpen(r._id)}>{r.label}</button> : <span className="faint">nothing yet</span>}
-            </div>
-          );
-        })}
+        {envs.filter((e) => !e.in).map((e) => <EnvCell key={e.name} e={e} envs={envs} versions={versions} onEnv={setEnv} onRelease={setOpen} />)}
       </div>
       <table className="releases-table" data-testid="releases-table">
         <thead><tr><th>Release</th><th>Name</th><th>State</th><th>Runs in</th><th>Opened</th></tr></thead>
@@ -104,12 +96,24 @@ export function ReleasesScreen({ versions, environments, me, onChanged, onOpenDo
       <BugTests />
       {open && <ReleaseLightbox id={open} me={me} onOpenDocPage={onOpenDocPage} versions={versions} envs={envs} onClose={() => setOpen(null)} onChanged={onChanged} />}
       {openEnv && (
-        <Modal onClose={() => setEnv(null)} width={560} testid="env-lightbox" title={<LbTitle icon="environment" type="Environment" name={env!.toUpperCase()}
+        <Modal onClose={() => setEnv(null)} width={560} testid="env-lightbox" title={<LbTitle icon="environment" type={openEnv.group ? "Environments" : "Environment"} name={envName(env!)}
           sub={`What runs here, and deployments into it. How it is set up is on the ${CONFIGURATION_LABEL} graph.`} />}>
           <EnvDeployments env={openEnv} envs={envs} versions={versions} onChanged={onChanged} />
         </Modal>
       )}
       {creating && <NewReleaseLightbox versions={versions} onClose={() => setCreating(false)} onCreated={(r) => { setCreating(false); onChanged(); setOpen(r._id); }} />}
+    </div>
+  );
+}
+
+/** An environment and the release in it; a group with what is in it. */
+function EnvCell({ e, envs, versions, onEnv, onRelease }: { e: Json; envs: Json[]; versions: Release[]; onEnv: (n: string) => void; onRelease: (id: string) => void }) {
+  const r = versions.find((v) => v.running_in?.includes(e.name));
+  return (
+    <div className={`env-cell ${e.group ? "group" : ""}`} data-testid={`releases-env-${e.name}`}>
+      <button type="button" className="link-btn" title={`Deployments into ${envName(e.name)}: promote, approve, roll back`} onClick={() => onEnv(e.name)} data-testid={`releases-env-open-${e.name}`}>{envName(e.name)}</button>
+      {e.group ? <div className="releases-envs">{envs.filter((x) => x.in === e.name).map((x) => <EnvCell key={x.name} e={x} envs={envs} versions={versions} onEnv={onEnv} onRelease={onRelease} />)}</div>
+        : r ? <button type="button" className="link-btn mono" onClick={() => onRelease(r._id)}>{r.label}</button> : <span className="faint">nothing yet</span>}
     </div>
   );
 }

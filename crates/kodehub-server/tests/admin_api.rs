@@ -132,3 +132,99 @@ async fn a_project_inherits_its_owners_defaults_until_it_sets_its_own() {
     }
     t.stop().await;
 }
+
+/// An agent type's prompt is built up from Kodehub, the hub, the owner and the project; its
+/// model and login come from the most specific layer (D-188).
+#[tokio::test]
+async fn an_agent_type_inherits_its_prompt_model_and_login() {
+    let t = TestServer::start("agentlayers").await;
+    let me = t.uok("GET", "/api/me", None).await["user"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let user = format!("/api/scopes/user:{me}/agent-types/coding");
+    let id = t.uok("GET", "/api/projects", None).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let project = format!("/api/scopes/project:{id}/agent-types/coding");
+    let base = t.uok("GET", &project, None).await;
+    let shipped = base["full"].as_str().unwrap().to_string();
+    assert_eq!(base["inherited"], base["full"]);
+    assert!(!shipped.contains("{{"), "nothing left to fill in");
+    let line = shipped.lines().next().unwrap().to_string();
+
+    // hub: wrapped; owner: an exact substitution, and a model; project: more text
+    t.uok(
+        "PUT",
+        "/api/scopes/app/agent-types/coding",
+        Some(json!({"prompt": {"mode": "wrap", "prefix": "HUB FIRST", "suffix": ""}})),
+    )
+    .await;
+    let u = t
+        .uok(
+            "PUT",
+            &user,
+            Some(json!({"model": "claude-owner", "credential": "Client A",
+                        "prompt": {"mode": "adjust", "edits": [
+                            {"find": line, "replace": "# OWNER ROLE"},
+                            {"find": "no such text", "replace": "x"}]}})),
+        )
+        .await;
+    assert_eq!(u["layers"][1]["missed"], json!(["no such text"]), "{u}");
+    let p = t
+        .uok(
+            "PUT",
+            &project,
+            Some(json!({"prompt": {"mode": "wrap", "prefix": "", "suffix": "PROJECT LAST"}})),
+        )
+        .await;
+    let full = p["full"].as_str().unwrap();
+    assert!(full.starts_with("HUB FIRST\n\n# OWNER ROLE\n"), "{full}");
+    assert!(full.ends_with("PROJECT LAST"), "{full}");
+    assert!(!p["inherited"].as_str().unwrap().contains("PROJECT LAST"));
+    assert_eq!(p["runs_on"]["model"]["value"], "claude-owner");
+    assert_eq!(p["runs_on"]["model"]["source"], format!("user:{me}"));
+    assert_eq!(p["runs_on"]["credential"]["value"], "Client A");
+    // what the agent is really started with is the same text
+    let used = t.uok("GET", "/api/agent-types/coding/prompt", None).await["full"].clone();
+    assert_eq!(used, p["full"]);
+
+    // the project's own model wins, and gives way again
+    let p = t
+        .uok("PUT", &project, Some(json!({"model": "claude-mine"})))
+        .await;
+    assert_eq!(p["runs_on"]["model"]["value"], "claude-mine");
+    let p = t.uok("PUT", &project, Some(json!({"model": null}))).await;
+    assert_eq!(p["runs_on"]["model"]["value"], "claude-owner");
+
+    // text a project added the old way still counts, after what it inherits
+    t.uok("PUT", &project, Some(json!({"prompt": null}))).await;
+    t.uok(
+        "PUT",
+        "/api/agent-types/coding",
+        Some(json!({"prompt": "Be brief."})),
+    )
+    .await;
+    let p = t.uok("GET", &project, None).await;
+    assert!(p["full"]
+        .as_str()
+        .unwrap()
+        .ends_with("## Project instructions\nBe brief."));
+    assert_eq!(p["own"]["mode"], "wrap");
+    // and is gone once the project goes back to the default
+    let p = t.uok("PUT", &project, Some(json!({"prompt": null}))).await;
+    assert_eq!(p["full"], p["inherited"]);
+
+    // nothing is no change; an agent changes none of it
+    let (s, _) = t
+        .ui(
+            "PUT",
+            &project,
+            Some(json!({"prompt": {"mode": "replace", "text": " "}})),
+        )
+        .await;
+    assert_eq!(s, 400);
+    let (s, _) = t.req("PUT", &project, Some(json!({"model": "x"}))).await;
+    assert!(s == 400 || s == 403, "{s}");
+}

@@ -31,8 +31,6 @@ pub fn prompt_text(file: &str) -> &'static str {
     }
 }
 
-const CONVENTIONS: &str = include_str!("../prompts/conventions.md");
-
 /// Seed the built-in agent types into the project (idempotent).
 pub async fn ensure_agent_types(store: &Store) -> Result<()> {
     Ok(store.ensure_agents().await?)
@@ -43,26 +41,33 @@ pub async fn agent_type(store: &Store, t: &str) -> Result<Value> {
     Ok(store.agent(t).await?)
 }
 
-/// System prompt for an agent type: its template, with the project's start-up prompt as the
-/// role text of a custom type, or added as project instructions to a built-in one.
-pub fn system_for(doc: &Value) -> String {
-    let file = doc["prompt_file"]
+/// The start-up prompt of a built-in agent type as Kodehub ships it, or of a custom type: its
+/// role inside the template every custom type shares.
+pub fn base_of(doc: &Value) -> String {
+    let base = crate::prompts::base_prompt(doc["prompt_file"].as_str().unwrap_or("custom"));
+    if doc["builtin"] == true {
+        return base;
+    }
+    let role = doc["prompt"]
         .as_str()
-        .or(doc["prompt"].as_str().filter(|_| doc["builtin"] == true))
-        .unwrap_or("custom");
-    let base = prompt_text(file);
-    let custom = doc["prompt"]
-        .as_str()
-        .filter(|p| !p.trim().is_empty() && doc["prompt_file"].is_string())
+        .filter(|p| !p.trim().is_empty())
         .or(doc["instructions"].as_str())
         .unwrap_or("");
-    let mut out = base
-        .replace("{{ROLE}}", custom)
-        .replace("{{CONVENTIONS}}", CONVENTIONS);
-    if doc["builtin"] == true && !custom.trim().is_empty() && !base.contains("{{ROLE}}") {
-        out.push_str(&format!("\n\n## Project instructions\n{custom}\n"));
-    }
-    out
+    base.replace("{{ROLE}}", role)
+}
+
+/// System prompt of an agent type in the active project: what Kodehub ships, then what this
+/// hub, the project's owner and the project change in it (D-188).
+pub async fn system_for(store: &Store, doc: &Value) -> kodehub_store::Result<String> {
+    let base = base_of(doc);
+    let Some(p) = store.project_id() else {
+        return Ok(base);
+    };
+    let layers = store
+        .agent_layers(&format!("project:{p}"))
+        .await?
+        .prompt(doc);
+    Ok(kodehub_store::agent_layers::compose_prompt(&base, &layers).0)
 }
 
 pub fn tool_role(doc: &Value) -> Role {

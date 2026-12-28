@@ -195,7 +195,7 @@ test("C1.1 no field invites the browser's password manager", async ({ page, requ
   for (const id of await nodeIds(page, "__kodehubConfigCy")) {
     const overlay = await openConfigNode(page, id);
     await expect(page.locator('input[type="password"]'), id).toHaveCount(0);
-    const fields = await overlay.locator('input:not([type="checkbox"]), textarea').evaluateAll((els) => els.map((e) => ({
+    const fields = await overlay.locator('input:not([type="checkbox"]):not([type="radio"]), textarea').evaluateAll((els) => els.map((e) => ({
       name: e.getAttribute("name") ?? "", autocomplete: e.getAttribute("autocomplete") ?? "", type: e.getAttribute("type") ?? "text",
     })));
     for (const f of fields) {

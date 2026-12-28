@@ -1,8 +1,10 @@
 // One agent type's settings, and the settings of all agents together (UI review 11.5, 11.6,
 // 13.1–13.3). Defined once: the configuration graph's agent nodes and the Work queue's agent
 // team open the same lightbox body.
+import { PromptEditor } from "./PromptEditor";
+import { sourceText } from "../lib/configGraph";
 import { useCallback, useEffect, useState } from "react";
-import { api, type Json } from "../lib/api";
+import { api, type AgentLayer, type Json } from "../lib/api";
 import { capError, hubRoleOf, hubRunsAgent, withCap, withCompute, withHubRole, COMPUTE_LEVELS } from "../lib/settingsMeta";
 import { useToast } from "./Toasts";
 import { CONFIGURATION_LABEL } from "../lib/labels";
@@ -36,14 +38,15 @@ export function useAgentSettings(project: string, me: Json, shared?: string) {
   const loadAgents = useCallback(() => api.agentTypes().then((r) => { setAgents(r.agents); setCatalogue(r.permissions); }).catch(() => {}), []);
   const loadLogins = useCallback(() => {
     const user = me?.user?.key;
-    Promise.all([api.credentials(scope).catch(() => []), user ? api.credentials(`user:${user}`).catch(() => []) : Promise.resolve([])])
+    if (scope === "app") return;
+    Promise.all([api.credentials(scope).catch(() => []), user && !scope.startsWith("org:") && scope !== `user:${user}` ? api.credentials(`user:${user}`).catch(() => []) : Promise.resolve([])])
       .then(([a, b]) => setLogins([...a, ...b].filter((c: Json) => c.provider === "anthropic")));
   }, [scope, me]);
-  useEffect(() => { loadSettings(); if (!shared) { loadAgents(); loadLogins(); } }, [loadSettings, loadAgents, loadLogins, shared]);
+  useEffect(() => { loadSettings(); loadLogins(); if (!shared) loadAgents(); }, [loadSettings, loadAgents, loadLogins, shared]);
   const set = (key: string, value: Json) =>
     api.setSetting(scope, key, value).then((v) => { setS(v); toast("success", "Saved"); }).catch((e) => toast("error", e.message));
   const clear = (key: string) => api.clearSetting(scope, key).then(setS).catch((e) => toast("error", e.message));
-  return { s, setS, set, clear, agents, catalogue, logins, loadAgents, loadSettings, loadLogins, editable: !!s?.can_edit };
+  return { scope, shared: !!shared, s, setS, set, clear, agents, catalogue, logins, loadAgents, loadSettings, loadLogins, editable: !!s?.can_edit };
 }
 export type AgentSettings = ReturnType<typeof useAgentSettings>;
 
@@ -58,17 +61,23 @@ export function AgentBody({ a, st }: { a: Json; st: AgentSettings }) {
   const compute = computeAll[a.name];
   const [draft, setDraft] = useState<{ prompt: string; permissions: string[] }>({ prompt: a.prompt ?? "", permissions: [...(a.permissions ?? [])] });
   const [capDraft, setCapDraft] = useState(String(cap ?? 1));
-  const [model, setModel] = useState<string>(a.model ?? "");
-  const [builtin, setBuiltin] = useState<Json>(null);
+  const [model, setModel] = useState<string>("");
+  const [layer, setLayer] = useState<AgentLayer | null>(null);
+  const loadLayer = () => a.builtin ? api.agentLayer(st.scope, a.name).then(setLayer).catch((e) => toast("error", e.message)) : Promise.resolve();
+  useEffect(() => { loadLayer(); }, [st.scope, a.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  // what this scope sets itself, and what it gets from above when it sets nothing
+  const own = (k: "model" | "backend" | "credential"): string => (a.builtin ? (layer?.runs_on[k]?.source === st.scope ? layer.runs_on[k]!.value : "") : a[k] ?? "");
+  const given = (k: "model" | "backend" | "credential") => { const r = layer?.runs_on[k]; return r && r.source !== st.scope ? r : null; };
+  const from = (k: "model" | "backend" | "credential", show: (v: string) => string, otherwise: string) => { const r = given(k); return r ? `Inherited · ${show(r.value)} (${sourceText(r.source)})` : otherwise; };
   const savedJson = JSON.stringify({ prompt: a.prompt ?? "", permissions: a.permissions ?? [] });
   useEffect(() => { setDraft(JSON.parse(savedJson)); }, [savedJson]);
   useEffect(() => { setCapDraft(String(cap ?? 1)); }, [cap]);
-  useEffect(() => { setModel(a.model ?? ""); }, [a.model]);
+  useEffect(() => { setModel(own("model")); }, [own("model")]); // eslint-disable-line react-hooks/exhaustive-deps
   const err = capError(capDraft);
   const name = String(a.name).replace(/^custom:/, "");
   const defBackend = s?.resolved?.agent_backend?.value;
   const defModel = s?.resolved?.agent_model?.value;
-  const patch = (p: Json, what: string) => api.putAgentType(a.name, p).then(() => { toast("success", `${what} saved`); st.loadAgents(); }).catch((e) => toast("error", e.message));
+  const patch = (p: Json, what: string) => (a.builtin ? api.putAgentLayer(st.scope, a.name, p).then(setLayer) : api.putAgentType(a.name, p)).then(() => { toast("success", `${what} saved`); if (st.shared) st.loadSettings(); else st.loadAgents(); }).catch((e) => toast("error", e.message));
   const computeValue = typeof compute === "string" ? compute : compute ? "__exact" : "";
   return (
     <div className="agent-body" data-testid={`agent-type-${a.name}`}>
@@ -115,28 +124,28 @@ export function AgentBody({ a, st }: { a: Json; st: AgentSettings }) {
       <div className="cfg-pair">
         <div className="cfg-field">
           <label className="cfg-label">Backend <Help testid="help-agent-backend"><span className="help-p">The program that runs this agent: Claude Code (a subscription or an API key), the Anthropic API (an API key), or recorded answers for demos and tests. Agent default: what All agents says ({backendName(defBackend)}).</span></Help></label>
-          <select className="input" disabled={!editable} value={a.backend ?? ""} data-testid="agent-backend" name="kh-agent-backend" autoComplete="off"
+          <select className="input" disabled={!editable} value={own("backend")} data-testid="agent-backend" name="kh-agent-backend" autoComplete="off"
             onChange={(e) => patch({ backend: e.target.value || null }, "Backend")}>
-            <option value="">Agent default · {backendName(defBackend)}</option>
+            <option value="">{from("backend", backendName, `Agent default · ${backendName(defBackend)}`)}</option>
             {BACKENDS.map((b) => <option key={b.value} value={b.value}>{b.label}</option>)}
           </select>
         </div>
         <div className="cfg-field">
           <label className="cfg-label">Login <Help testid="help-agent-login"><span className="help-p">Which stored model credential this type uses, by its name. Name credentials when you store them ({CONFIGURATION_LABEL}, Credentials), for example one subscription per client. Agent default: the unnamed one, else the newest.</span></Help></label>
-          <select className="input" disabled={!editable} value={a.credential ?? ""} data-testid="agent-login" name="kh-agent-login" autoComplete="off"
+          <select className="input" disabled={!editable} value={own("credential")} data-testid="agent-login" name="kh-agent-login" autoComplete="off"
             onChange={(e) => patch({ credential: e.target.value || null }, "Login")}>
-            <option value="">Agent default</option>
+            <option value="">{from("credential", String, "Agent default")}</option>
             {logins.filter((c) => c.label).map((c) => <option key={c.id} value={c.label}>{c.label} · {c.kind === "subscription_token" ? "subscription" : "API key"}</option>)}
-            {a.credential && !logins.some((c) => c.label === a.credential) && <option value={a.credential}>{a.credential} (not stored)</option>}
+            {own("credential") && !logins.some((c) => c.label === own("credential")) && <option value={own("credential")}>{own("credential")} (not stored here)</option>}
           </select>
         </div>
       </div>
       <div className="cfg-field" data-testid="agent-model">
         <label className="cfg-label">Model <Help testid="help-agent-model"><span className="help-p">The model this type runs on, such as claude-sonnet-5-5. Empty: the agent default ({String(defModel ?? "the built-in choice")}).</span></Help></label>
         <div className="row">
-          <input className="input mono" style={{ flex: 1 }} value={model} placeholder={`Agent default · ${defModel ?? ""}`} disabled={!editable}
+          <input className="input mono" style={{ flex: 1 }} value={model} placeholder={from("model", String, `Agent default · ${defModel ?? ""}`)} disabled={!editable}
             onChange={(e) => setModel(e.target.value)} name="kh-agent-model" autoComplete="off" data-testid="agent-model-input" />
-          <button className="btn sm" disabled={!editable || model === (a.model ?? "")} onClick={() => patch({ model: model.trim() || null }, "Model")} data-testid="agent-model-save">Save</button>
+          <button className="btn sm" disabled={!editable || model === own("model")} onClick={() => patch({ model: model.trim() || null }, "Model")} data-testid="agent-model-save">Save</button>
         </div>
       </div>
       {hubRoleOf(a.name) && (
@@ -153,14 +162,14 @@ export function AgentBody({ a, st }: { a: Json; st: AgentSettings }) {
         </div>
       )}
 
-      <div className="cfg-section-title">Start-up prompt <Help testid="help-agent-prompt"><span className="help-p">Instructions every agent of this type reads before a task in this project{a.builtin ? ", added after the built-in role prompt" : ""}: house rules such as naming, libraries to prefer, things never to do. It never widens what the type may do.</span></Help>
-        <span className="spacer" />
-        <button className="btn sm ghost-btn" data-testid="agent-show-builtin" onClick={() => builtin ? setBuiltin(null) : api.agentTypePrompt(a.name).then(setBuiltin).catch((e) => toast("error", e.message))}>
-          {builtin ? "Hide the built-in prompt" : a.builtin ? "Show the built-in prompt" : "Show the full prompt"}</button>
-      </div>
-      {builtin && <pre className="prompt-view" data-testid="agent-builtin-prompt">{builtin.full}</pre>}
-      <textarea className="textarea" value={draft.prompt} disabled={!editable} placeholder={a.builtin ? "Nothing added: the built-in prompt alone" : "The role of this agent type"}
-        onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} name="kh-agent-prompt" autoComplete="off" data-testid="agent-prompt" />
+      {a.builtin ? layer && <PromptEditor layer={layer} editable={editable} onSave={(c) => patch({ prompt: c }, "Prompt")} /> : (
+        <>
+          <div className="cfg-section-title">Start-up prompt <Help testid="help-agent-prompt"><span className="help-p">The role of this agent type: every agent of it reads this before a task. A custom type belongs to this project, so there is no default to start from.</span></Help></div>
+          <textarea className="textarea" value={draft.prompt} disabled={!editable} placeholder="The role of this agent type"
+            onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} name="kh-agent-prompt" autoComplete="off" data-testid="agent-prompt" />
+        </>
+      )}
+      {!st.shared && <>
       <div className="cfg-section-title">Permissions <Help testid="help-agent-permissions"><span className="help-p">What this agent type may do in this project. Whatever is allowed, an agent never reviews its own work, and review and test writing stay with their own agents.</span></Help></div>
       <div className="perm-grid">
         {catalogue.map((p) => (
@@ -176,9 +185,10 @@ export function AgentBody({ a, st }: { a: Json; st: AgentSettings }) {
       {editable && (
         <div className="row" style={{ marginTop: 10 }}><span className="spacer" />
           <button className="btn sm primary" data-testid={`save-agent-${a.name}`} disabled={JSON.stringify(draft) === savedJson}
-            onClick={() => patch(draft, `${name} prompt and permissions`)}>Save prompt and permissions</button>
+            onClick={() => api.putAgentType(a.name, a.builtin ? { permissions: draft.permissions } : draft).then(() => { toast("success", "Saved"); st.loadAgents(); }).catch((e) => toast("error", e.message))}>{a.builtin ? "Save permissions" : "Save prompt and permissions"}</button>
         </div>
       )}
+      </>}
     </div>
   );
 }

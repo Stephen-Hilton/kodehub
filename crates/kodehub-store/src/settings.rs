@@ -179,15 +179,16 @@ pub fn registry() -> Vec<SettingDef> {
             key: "environments",
             default: || {
                 json!([
-                    {"name": "dev", "max_releases": null},
-                    {"name": "test", "max_releases": null},
-                    {"name": "qa", "max_releases": null},
-                    {"name": "preprod", "max_releases": null},
-                    {"name": "prod", "max_releases": null, "requires_human_approval": true},
+                    {"name": "dev", "from": []},
+                    {"name": "test", "from": [{"from": "dev", "checks": ["build"]}]},
+                    {"name": "qa", "from": [{"from": "test", "checks": ["tests"]}]},
+                    {"name": "preprod", "from": [{"from": "qa", "checks": ["smoke"]}]},
+                    {"name": "prod", "requires_human_approval": true,
+                     "from": [{"from": "preprod", "checks": ["smoke"]}]},
                 ])
             },
             per_actor: false,
-            description: "Ordered environments, lowest first. A deployment supersedes earlier ones serving the same deploy targets; max_releases optionally caps how many releases an environment holds (D-060).",
+            description: "Environments, and groups of them (D-190): what each is promoted from and with which checks, a group's order and what must succeed in it, and the scripts that deploy. Any names.",
         },
         SettingDef {
             key: "lease_secs",
@@ -236,6 +237,18 @@ pub fn registry() -> Vec<SettingDef> {
             default: || json!("claude-sonnet-5-5"),
             per_actor: false,
             description: "Model for agents (per-type overrides in agent types).",
+        },
+        SettingDef {
+            key: "agent_prompts",
+            default: || json!({}),
+            per_actor: false,
+            description: "What this layer changes in the start-up prompt of each built-in agent type: {type: {mode: \"wrap\", prefix, suffix} | {mode: \"adjust\", edits: [{find, replace}]} | {mode: \"replace\", text}}. The layers build on each other: Kodehub, hub, owner, project. The value resolved here is the most specific layer's alone; GET /api/scopes/{scope}/agent-types/{name} gives the whole prompt.",
+        },
+        SettingDef {
+            key: "agent_defaults",
+            default: || json!({}),
+            per_actor: false,
+            description: "The model, backend and login of each built-in agent type for every project of an owner or this hub: {type: {model, backend, credential}}. The most specific layer that sets one wins; a project sets its own on the agent type.",
         },
         SettingDef {
             key: "agent_compute",
@@ -695,6 +708,8 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             _ => bad("must map node ids to true or false"),
         },
         "embedding" => crate::embeddings::validate_setting(v).or_else(|e| bad(&e)),
+        "agent_prompts" => crate::agent_layers::check_agent_prompts(v).or_else(|e| bad(&e)),
+        "agent_defaults" => crate::agent_layers::check_agent_defaults(v).or_else(|e| bad(&e)),
         "agent_caps" => match v.as_object() {
             Some(m) if m.values().all(|x| x.as_u64().is_some()) => Ok(()),
             _ => bad("must map agent types to non-negative integers"),
@@ -736,10 +751,9 @@ fn validate_value(key: &str, v: &Value) -> Result<()> {
             }
             Ok(())
         }
-        "environments" => match v.as_array() {
-            Some(a) if !a.is_empty() && a.iter().all(|e| e["name"].is_string()) => Ok(()),
-            _ => bad("must be a non-empty list of {name, max_releases}"),
-        },
+        "environments" => crate::env_plan::EnvPlan::parse(v)
+            .map(|_| ())
+            .or_else(|e| bad(&e)),
         _ => Ok(()),
     }
 }

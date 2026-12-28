@@ -32,6 +32,7 @@ test("boxes, people, credentials and environments; then defaults a project inher
   await page.setViewportSize({ width: 1500, height: 950 });
   await page.goto("/");
   await expect.poll(() => ids(page)).toContain("ctr:rust");
+  await expect.poll(() => ids(page)).toContain("env:prod");
   await expect.poll(() => ids(page)).toContain("agent:coding");
   await expect.poll(async () => (await ids(page)).some((i) => i.startsWith("user:"))).toBe(true);
 
@@ -52,10 +53,10 @@ test("boxes, people, credentials and environments; then defaults a project inher
       const o = page.locator('[data-testid^="cfg-overlay-"]');
       await expect(o, n.id).toBeVisible();
       expect(await o.locator(".help-i").count(), `${n.id} explains itself`).toBeGreaterThan(0);
-      const bad = await o.locator('input:not([type="checkbox"]), textarea').evaluateAll((els) => els.filter((e) => !/^(off|new-password)$/.test(e.getAttribute("autocomplete") ?? "") || !/^kh-/.test(e.getAttribute("name") ?? "")).map((e) => e.outerHTML));
+      const bad = await o.locator('input:not([type="checkbox"]):not([type="radio"]), textarea').evaluateAll((els) => els.filter((e) => !/^(off|new-password)$/.test(e.getAttribute("autocomplete") ?? "") || !/^kh-/.test(e.getAttribute("name") ?? "")).map((e) => e.outerHTML));
       expect(bad, n.id).toEqual([]);
-      const b = (await o.boundingBox())!;
-      expect(b.x >= 0 && b.y >= 0 && b.x + b.width <= 1500 && b.y + b.height <= 950, `${n.id} is inside the window`).toBe(true);
+      // a panel grows while it loads, and is then moved to fit
+      await expect.poll(async () => { const b = (await o.boundingBox())!; return b.x >= 0 && b.y >= 0 && b.x + b.width <= 1500 && b.y + b.height <= 950; }, { message: `${n.id} is inside the window`, timeout: 3000 }).toBe(true);
       await page.keyboard.press("Escape");
       await expect(o).toHaveCount(0);
     }
@@ -80,6 +81,7 @@ test("boxes, people, credentials and environments; then defaults a project inher
     for (const e of ["preprod", "prod"]) { await box.getByTestId(`env-remove-${e}`).click(); await expect(box.getByTestId(`env-row-${e}`)).toHaveCount(0); }
     for (const e of ["blue", "green"]) { await box.getByTestId("env-add-name").fill(e); await box.getByTestId("env-add-last").click(); await expect(box.getByTestId(`env-row-${e}`)).toBeVisible(); }
     await box.getByTestId("env-up-green").click();
+    await expect(box.getByTestId("env-row-blue")).toContainText("from GREEN");
     await expect.poll(async () => (await ids(page)).filter((i) => i.startsWith("env:"))).toEqual(["env:dev", "env:test", "env:qa", "env:green", "env:blue"]);
     await click(page, "env:green");
     await expect(page.getByTestId("env-fields")).toContainText("BLUE");
@@ -141,4 +143,95 @@ test("boxes, people, credentials and environments; then defaults a project inher
     await click(page, "environments");
     await expect(page.getByTestId("cfg-overlay-environments")).toContainText(`default of Acme ${stamp}`);
   });
+});
+
+test("an agent's prompt is built in layers: unchanged, wrapped, adjusted, replaced; the default is always shown", async ({ page, request, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://localhost:1431" });
+  const token = await sessionToken(request);
+  const headers = { authorization: `Bearer ${token}`, origin: "http://localhost:1431" };
+  const id = (await (await request.post("/api/projects", { headers, data: { name: `Prompts ${Date.now()}`, description: "x" } })).json()).id as string;
+  const layer = async (scope: string) => (await request.get(`/api/scopes/${scope}/agent-types/coding`, { headers })).json();
+  await page.addInitScript(([t, p]) => { localStorage.setItem("kodehub.session", t); localStorage.setItem("kodehub.project", p); }, [token, id]);
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await page.goto("/");
+  try {
+    // my own default for every project of mine, on the Admin tab
+    await page.getByTestId("tab-admin").click();
+    await expect.poll(() => ids(page)).toContain("agent:coding");
+    await click(page, "agent:coding");
+    const ed = page.getByTestId("prompt-editor");
+    await expect(ed.getByTestId("prompt-from")).toHaveText("Kodehub's own");
+    await expect(ed.getByTestId("agent-builtin-prompt")).toContainText("Role:");
+    await ed.getByTestId("prompt-mode-wrap").click();
+    await ed.getByTestId("prompt-suffix").fill("House rule: never use unwrap.");
+    await ed.getByTestId("prompt-save").click();
+    await expect.poll(async () => (await layer("user:demo")).own?.mode).toBe("wrap");
+    await page.getByTestId("agent-model-input").fill("claude-of-mine");
+    await page.getByTestId("agent-model-save").click();
+    await expect.poll(async () => (await layer(`project:${id}`)).runs_on.model?.value).toBe("claude-of-mine");
+
+    // the project inherits both, and says where from
+    await page.keyboard.press("Escape");
+    await page.getByTestId("tab-configuration").click();
+    await expect.poll(() => ids(page)).toContain("agent:coding");
+    await expect.poll(async () => (await ids(page)).some((i) => i.startsWith("user:"))).toBe(true);
+    await click(page, "agent:coding");
+    await expect(ed.getByTestId("prompt-from")).toContainText("wrapped by the default of demo");
+    await expect(ed.getByTestId("agent-builtin-prompt")).toContainText("never use unwrap");
+    await expect(page.getByTestId("agent-model-input")).toHaveAttribute("placeholder", /Inherited · claude-of-mine/);
+    await ed.getByTestId("prompt-copy").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe((await layer(`project:${id}`)).inherited);
+
+    // an exact adjustment says whether its text is there
+    await ed.getByTestId("prompt-mode-adjust").click();
+    await ed.getByTestId("prompt-find-0").fill("never use unwrap");
+    await expect(ed.getByTestId("prompt-found-0")).toHaveText("found 1 time");
+    await ed.getByTestId("prompt-replace-0").fill("unwrap only in tests");
+    await ed.getByTestId("prompt-edit-add").click();
+    await ed.getByTestId("prompt-find-1").fill("text that is nowhere");
+    await expect(ed.getByTestId("prompt-found-1")).toContainText("not in the current default");
+    await ed.getByTestId("prompt-result-toggle").click();
+    await expect(ed.getByTestId("prompt-result")).toContainText("unwrap only in tests");
+    await page.screenshot({ path: `${SHOTS}/prompt-adjust.png` });
+    await ed.getByTestId("prompt-save").click();
+    await expect.poll(async () => (await layer(`project:${id}`)).full).toContain("unwrap only in tests");
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __kodehubConfigCy: Cy }).__kodehubConfigCy.getElementById("agent:coding").data("text"))).toContain("no longer fits");
+
+    // replaced entirely, then back to the default
+    await ed.getByTestId("prompt-mode-replace").click();
+    await expect(ed.getByTestId("prompt-save")).toBeDisabled();
+    await ed.getByTestId("prompt-text").fill("Only this.");
+    await expect(ed.getByTestId("agent-builtin-prompt")).toBeVisible();
+    await ed.getByTestId("prompt-save").click();
+    await expect.poll(async () => (await layer(`project:${id}`)).full).toBe("Only this.");
+    await ed.getByTestId("prompt-mode-none").click();
+    await ed.getByTestId("prompt-save").click();
+    await expect.poll(async () => (await layer(`project:${id}`)).own).toBeNull();
+  } finally {
+    await request.put("/api/scopes/user:demo/agent-types/coding", { headers, data: { prompt: null, model: null } });
+  }
+});
+
+test("an external agent's access token is a node, tied to its person and its agent; its value is never shown", async ({ page, request }) => {
+  const token = await sessionToken(request);
+  const headers = { authorization: `Bearer ${token}`, origin: "http://localhost:1431" };
+  const id = (await (await request.post("/api/projects", { headers, data: { name: `Tokens ${Date.now()}`, description: "x" } })).json()).id as string;
+  const agent = await (await request.post("/api/agent-users", { headers, data: { name: `Laptop ${Date.now()}` } })).json();
+  const key = agent.key ?? agent.user?.key;
+  const made = await (await request.post("/api/tokens", { headers, data: { agent: key, name: "laptop", projects: [id], permission: "write" } })).json();
+  await page.addInitScript(([t, p]) => { localStorage.setItem("kodehub.session", t); localStorage.setItem("kodehub.project", p); localStorage.setItem("kodehub.screen", "configuration"); }, [token, id]);
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await page.goto("/");
+  await expect.poll(async () => (await ids(page)).some((i) => i.startsWith("token:"))).toBe(true);
+  await expect.poll(() => uses(page)).toContainEqual(expect.stringMatching(new RegExp(`^token:.*>external:${key}$`)));
+  const node = (await ids(page)).find((i) => i.startsWith("token:"))!;
+  const owned = () => page.evaluate(() => (window as unknown as { __kodehubConfigCy: Cy }).__kodehubConfigCy.edges(".e-owns").map((e) => `${e.source().id()}>${e.target().id()}`));
+  await expect.poll(owned).toContain(`user:users/demo>${node}`);
+  await page.screenshot({ path: `${SHOTS}/config-token.png` });
+  await click(page, node);
+  await expect(page.getByTestId("token-body")).toContainText("Laptop");
+  expect(await page.content()).not.toContain(made.token);
+  page.once("dialog", (d) => d.accept());
+  await page.getByTestId("token-revoke").click();
+  await expect.poll(() => ids(page)).not.toContain(node);
 });

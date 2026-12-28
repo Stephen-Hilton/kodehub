@@ -264,6 +264,8 @@ export const PROJECT_SETTINGS: SettingMeta[] = [
  *  Configuration graph (each with a help icon there), so they have no row on the project node. */
 export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
   agent_caps: "each agent type node (At most this many at once)",
+  agent_prompts: "each agent type node (Start-up prompt), here and on the Admin tab",
+  agent_defaults: "each agent type on the Admin tab (Model, Backend, Login)",
   agent_compute: "each agent type node (Compute)",
   hub_runs: "each agent type node (Who does this work): the roles this installation's own agents take; the Testing and Build parts are set by hosted-ops",
   test_cadence: "the project lightbox's Test schedule section (Default per level)",

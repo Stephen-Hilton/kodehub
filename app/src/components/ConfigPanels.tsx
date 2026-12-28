@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api, type Json } from "../lib/api";
 import { PERMISSION, SOURCE_KIND, type Person } from "../lib/configGraph";
 import { Help } from "./Help";
+import { When } from "./When";
 import { useToast } from "./Toasts";
 
 /** Who may use the project and what they may do. A project admin adds, changes and removes. */
@@ -51,48 +52,6 @@ export function PeopleBody({ project, people, all, orgs, editable, onChanged }: 
   );
 }
 
-type Env = { name: string; max_releases: number | null; requires_human_approval?: boolean };
-export const chainOf = (envs: Json[]): Env[] => envs.map((e) => ({ name: e.name, max_releases: e.max_releases ?? null, ...(e.requires_human_approval ? { requires_human_approval: true } : {}) }));
-
-/** The environments and their order: add, rename nothing, move, take out. */
-export function EnvironmentsBody({ envs, editable, own, onSave, onInherit }: {
-  envs: Json[]; editable: boolean; own: boolean; onSave: (next: Json[]) => void; onInherit: () => void;
-}) {
-  const [name, setName] = useState("");
-  const list = chainOf(envs);
-  const n = name.trim();
-  const bad = n && (!/^[a-z][a-z0-9-]{0,19}$/.test(n) ? "lower-case letters, digits and -, starting with a letter" : list.some((e) => e.name === n) ? "that environment exists" : null);
-  const move = (i: number, by: number) => { const next = [...list]; [next[i], next[i + by]] = [next[i + by], next[i]]; onSave(next); };
-  const remove = (i: number) => {
-    const runs = envs[i].running?.length ? " A release runs there now: taking it out of the list does not stop it." : "";
-    if (window.confirm(`Take ${list[i].name.toUpperCase()} out?${runs}`)) onSave(list.filter((_, j) => j !== i));
-  };
-  return (
-    <div className="pop-body" data-testid="environments-body">
-      <p className="faint" style={{ marginTop: 0 }}>A release moves down this list one environment at a time. Which release runs where, and deploying it, is on the Releases tab.</p>
-      {list.map((e, i) => (
-        <div key={e.name} className="row" data-testid={`env-row-${e.name}`}>
-          <span className="faint mono">{i + 1}</span><b>{e.name.toUpperCase()}</b>{e.requires_human_approval && <span className="chip">needs sign-off</span>}
-          <span className="spacer" />
-          {editable && <>
-            <button className="btn sm ghost-btn" disabled={i === 0} onClick={() => move(i, -1)} aria-label={`Move ${e.name} earlier`} data-testid={`env-up-${e.name}`}>↑</button>
-            <button className="btn sm ghost-btn" disabled={i === list.length - 1} onClick={() => move(i, 1)} aria-label={`Move ${e.name} later`} data-testid={`env-down-${e.name}`}>↓</button>
-            <button className="btn sm ghost-btn" disabled={list.length < 2} onClick={() => remove(i)} data-testid={`env-remove-${e.name}`}>Remove</button>
-          </>}
-        </div>
-      ))}
-      {editable && (
-        <form className="row" style={{ marginTop: 10 }} autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (n && !bad) { onSave([...list, { name: n, max_releases: null }]); setName(""); } }}>
-          <input className="input" placeholder="a new environment, e.g. staging" value={name} onChange={(e) => setName(e.target.value)} name="kh-env-add" autoComplete="off" data-testid="env-add-name" />
-          <button className="btn sm primary" disabled={!n || !!bad} data-testid="env-add-last">Add</button>
-        </form>
-      )}
-      {bad && <div className="field-error">{bad}</div>}
-      {own && editable && <button className="btn sm ghost-btn" style={{ marginTop: 8 }} onClick={onInherit} data-testid="env-inherit">Use the inherited list again</button>}
-    </div>
-  );
-}
-
 /** Where an environment's releases go: this cluster, or an address the customer names. */
 export function DeployerRow({ d, editable, onChanged }: { d: Json; editable: boolean; onChanged: () => void }) {
   const toast = useToast();
@@ -119,18 +78,35 @@ export function DeployerRow({ d, editable, onChanged }: { d: Json; editable: boo
 /** One stored credential: what it is, who uses it, and removing it. Never its value. */
 export function CredentialBody({ c, agents, onRemoved }: { c: Json; agents: Json[]; onRemoved: () => void }) {
   const toast = useToast();
-  const used = c.label ? agents.filter((a) => a.credential === c.label).map((a) => String(a.name).replace(/^custom:/, "")) : [];
+  const used = c.label ? agents.filter((a) => (a.runs_on?.credential?.value ?? a.credential) === c.label).map((a) => String(a.name).replace(/^custom:/, "")) : [];
   return (
     <div className="pop-body" data-testid="credential-body">
       <dl className="env-fields">
         <dt>Kind</dt><dd>{SOURCE_KIND[c.kind] ?? c.kind}</dd>
         <dt>Ends in</dt><dd className="mono">…{c.fingerprint}</dd>
         <dt>Kept on</dt><dd>{String(c.scope).startsWith("project:") ? "this project" : String(c.scope).startsWith("org:") ? "the organization" : "an account"}</dd>
-        <dt>Used by</dt><dd>{c.kind === "git_token" ? "the Git sync" : used.length ? used.join(", ") : "any agent that names no other"}</dd>
+        <dt>Used by</dt><dd>{c.kind === "git_token" ? "the Git sync" : c.kind === "deploy_key" ? `deployments (${String(c.provider).replace(/^deploy:/, "")})` : used.length ? used.join(", ") : "any agent that names no other"}</dd>
       </dl>
-      {c.kind !== "git_token" && <p className="faint">To give an agent a login of its own, open the agent and choose it by name under Login.</p>}
+      {["api_key", "subscription_token"].includes(c.kind) && <p className="faint">To give an agent a login of its own, open the agent and choose it by name under Login.</p>}
       <div className="row"><span className="spacer" /><button className="btn sm ghost-btn" data-testid="credential-remove"
         onClick={() => window.confirm("Remove this credential? It cannot be shown again.") && api.deleteCredential(c.id).then(() => { toast("success", "Removed"); onRemoved(); }).catch((e) => toast("error", (e as Error).message))}>Remove</button></div>
+    </div>
+  );
+}
+
+/** An external agent's access token: what it opens, until when, and taking it back. */
+export function TokenBody({ t, agent, onRevoked }: { t: Json; agent?: Json; onRevoked: () => void }) {
+  const toast = useToast();
+  return (
+    <div className="pop-body" data-testid="token-body">
+      <dl className="env-fields">
+        <dt>Used by</dt><dd>{agent?.display_name ?? t.user}</dd>
+        <dt>Starts with</dt><dd className="mono">{t.prefix}…</dd>
+        <dt>Opens</dt><dd>{t.scope?.projects == null ? "every project of its owner" : t.scope.projects.length === 1 ? "this project" : `${t.scope.projects.length} projects`}, {PERMISSION[t.scope?.permission] ?? t.scope?.permission ?? "as its owner allows"}</dd>
+        {t.expires_at && <><dt>Ends</dt><dd><When at={t.expires_at} /></dd></>}
+      </dl>
+      <div className="row"><span className="spacer" /><button className="btn sm ghost-btn" data-testid="token-revoke"
+        onClick={() => window.confirm("Revoke this token? The agent is signed out at once.") && api.revokeToken(t.id).then(() => { toast("success", "Revoked"); onRevoked(); }).catch((e) => toast("error", (e as Error).message))}>Revoke</button></div>
     </div>
   );
 }

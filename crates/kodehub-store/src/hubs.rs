@@ -722,13 +722,25 @@ impl Store {
             return Ok(own);
         }
         let agent = &chain[0].1;
+        // then the model an owner or this hub set for this very type (D-188)
+        let project = self.db.require_project()?;
+        let typed = self
+            .agent_layers(&format!("project:{project}"))
+            .await?
+            .runs_on(agent);
+        if text(&typed["model"]["value"]) {
+            return Ok(
+                json!({"property": "model", "value": typed["model"]["value"], "inherited": true,
+                             "source": "settings/agent_defaults", "via": "setting",
+                             "layer": typed["model"]["source"]}),
+            );
+        }
         let is_doc = agent["name"] == crate::docs::DOC_AGENT;
         let key = if is_doc {
             "documentation_model"
         } else {
             "agent_model"
         };
-        let project = self.db.require_project()?;
         let setting = self
             .resolve_settings(&project, None)
             .await?

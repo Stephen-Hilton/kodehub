@@ -519,3 +519,12 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
   the agents that use it. *Done (D-187).*
 - **19.4 Admin tab** — defaults for my projects, an organization's or this hub's; people;
   organizations. *Done (D-187).*
+
+## 20. Prompts, the story, and groups of environments
+
+- **20.1 Prompts and logins inherited** — per agent type, for a hub, a person, an organization or a project:
+  no changes, wrap, adjust or replace, with the current default always in view. *Done (D-188).*
+- **20.2 Credentials** — lines to their owner and to what uses them; access tokens of external agents. *Done (D-188).*
+- **20.3 What is Kodehub?** — ten slides at three levels of detail, and a glossary. *Done (D-189).*
+- **20.4 Environments** — any names, groups in groups, promotion with chosen checks, a group's order and what
+  must succeed, scripts in a container or on your own machine. *Done (D-190).*

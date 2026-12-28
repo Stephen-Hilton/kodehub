@@ -70,11 +70,11 @@ export function StatusBar({ environment, setEnvironment, environments, settings,
     <footer className="statusbar" data-testid="status-bar">
       {inProject && <>
       <div className="status-item">
-        <Hint tip="Which environment the code lightboxes run against: dev is the working state; the others show the release deployed there, so Run now uses that release's code. Promoting a release is done on the release itself."><span className="faint">Environment</span></Hint>
+        <Hint tip="Which environment the code lightboxes run against: where releases start, it is the open release as it is now; the others show the release deployed there, so Run now uses that release's code. Promoting a release is done on the release itself."><span className="faint">Environment</span></Hint>
         <select className="select" value={environment} onChange={(e) => setEnvironment(e.target.value)} data-testid="env-select">
-          {(environments.length ? environments : [{ name: "dev", order: 0 }]).map((e: Json) => (
+          {(environments.length ? environments.filter((e) => !e.group) : [{ name: environment, entry: true }]).map((e: Json) => (
             <option key={e.name} value={e.name}>
-              {e.name}{e.order === 0 ? " · working state" : e.running?.length ? ` · ${e.running.map((d: Json) => d.release_label ?? localKey(d.release)).join(", ")}` : " · nothing deployed"}
+              {e.name}{e.entry ? " · working state" : e.running?.length ? ` · ${e.running.map((d: Json) => d.release_label ?? localKey(d.release)).join(", ")}` : " · nothing deployed"}
             </option>
           ))}
         </select>

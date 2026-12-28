@@ -33,6 +33,7 @@ import { ProjectLightbox } from "./components/ProjectLightbox";
 import { withProjectNode } from "./lib/mapModel";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { RequirementsScreen } from "./screens/RequirementsScreen";
+import { StoryScreen } from "./screens/StoryScreen";
 import { AdminScreen } from "./screens/AdminScreen";
 import { ReleasesScreen } from "./screens/ReleasesScreen";
 import { WorkScreen } from "./screens/WorkScreen";
@@ -40,13 +41,14 @@ import { WorkScreen } from "./screens/WorkScreen";
 
 // Use cases live on the Design graph and releases on the Configuration graph (UI review 2.3–2.4)
 // The project page (its README) is the front page of a project, not a tab (build spec C6.1).
-type Screen = "page" | "map" | "requirements" | "work" | "releases" | "configuration" | "projects" | "admin";
+type Screen = "page" | "map" | "requirements" | "work" | "releases" | "configuration" | "projects" | "admin" | "story";
 
 /** Where the person was, kept across a reload (UI improvements 5.2): a document page when the
  *  address names one, else the last screen, else the Design graph of the open project. */
 const SCREEN_KEY = "kodehub.screen";
 function initialScreen(): Screen {
-  if (localStorage.getItem(SCREEN_KEY) === "admin") return "admin";
+  const last = localStorage.getItem(SCREEN_KEY);
+  if (last === "admin" || last === "story") return last;
   if (!session.project()) return "projects";
   if (parseDocHash(window.location.hash)) return "page";
   const kept = localStorage.getItem(SCREEN_KEY);
@@ -102,7 +104,7 @@ function Shell({ me }: { me: Json }) {
   const [screen, setScreen] = useState<Screen>(initialScreen);
   // the page title names the screen (11.1)
   useEffect(() => {
-    const t = TABS.find((x) => x.id === screen)?.label ?? (screen === "projects" ? "Projects" : screen === "admin" ? "Admin" : "");
+    const t = TABS.find((x) => x.id === screen)?.label ?? (screen === "projects" ? "Projects" : screen === "admin" ? "Admin" : screen === "story" ? "What is Kodehub?" : "");
     document.title = t ? `${t} · Kodehub` : "Kodehub";
   }, [screen]);
   useEffect(() => { if (screen !== "page") localStorage.setItem(SCREEN_KEY, screen); }, [screen]);
@@ -129,7 +131,7 @@ function Shell({ me }: { me: Json }) {
   const [selectedReq, setSelectedReq] = useState<string | null>(null);
   const [bugOpen, setBugOpen] = useState(false);
   const [editor, setEditor] = useState<{ key: string | null; edge: boolean; anchor?: EditorAnchor } | null>(null);
-  const [environment, setEnvironment] = useState("dev");
+  const [chosenEnv, setEnvironment] = useState("");
   const [showTests, setShowTests] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [testsRunning, setTestsRunning] = useState(false);
@@ -334,9 +336,13 @@ function Shell({ me }: { me: Json }) {
     setFocus((f) => ({ id, from, n: (f?.n ?? 0) + 1 }));
   };
 
+  // the environment code runs in: the one chosen, while the project has it, else where releases start
+  const environment = (data.environments.find((e) => e.name === chosenEnv) ?? data.environments.find((e) => e.entry && !e.group))?.name ?? "dev";
+
   return (
     <div className="app v01" style={{ gridTemplateRows: terminalOpen ? "auto auto minmax(0,1fr) auto auto auto" : undefined }}>
-      <AppHeader me={me} connected={data.connected} onAllProjects={() => { setScreen("projects"); setBadge(null); setSelected(null); }} />
+      <AppHeader me={me} connected={data.connected} story={screen === "story"} onStory={() => { setScreen("story"); setBadge(null); setSelected(null); }}
+        onAllProjects={() => { setScreen("projects"); setBadge(null); setSelected(null); }} />
       <TopNav screen={screen} setScreen={(s) => { setScreen(s); setBadge(null); setSelected(null); }} projects={projects}
         project={project} onProject={openProject} attention={attention}
         onProjectBox={() => { setScreen("map"); setProjectBox(true); }} onBug={() => setBugOpen(true)}
@@ -463,10 +469,11 @@ function Shell({ me }: { me: Json }) {
           focus={configFocus} onFocused={clearFocus} onReleases={() => setScreen("releases")} />}
         {screen === "releases" && project && <ReleasesScreen onOpenDocPage={openDocPage} versions={data.versions} environments={data.environments} me={me}
           onChanged={() => data.refresh(["versions", "environments", "timeline"])} />}
+        {screen === "story" && <StoryScreen />}
         {screen === "admin" && <AdminScreen me={me} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
-      {screen !== "projects" && screen !== "admin" && project && data.loaded.timeline && <TimeSlider events={data.timeline} history={data.history} at={at} compareAt={compareAt}
+      {screen !== "projects" && screen !== "admin" && screen !== "story" && project && data.loaded.timeline && <TimeSlider events={data.timeline} history={data.history} at={at} compareAt={compareAt}
         onPick={(t, cmp) => {
           const current = data.versions.find((v) => v.current)?._id;
           if (cmp && at) setCompareAt(t);

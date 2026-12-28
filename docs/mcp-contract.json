@@ -624,7 +624,7 @@
           "type": "object"
         },
         "environment": {
-          "description": "dev|test|qa|prod",
+          "description": "environment name; default: the open release as it is now",
           "type": "string"
         },
         "symbol": {
@@ -738,7 +738,7 @@
     "inputSchema": {
       "properties": {
         "environment": {
-          "description": "environment name",
+          "description": "environment or group name",
           "type": "string"
         },
         "reason": {
@@ -770,6 +770,62 @@
       "type": "object"
     },
     "name": "list_deployments"
+  },
+  {
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_environments"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "environment": {
+          "description": "environment or group name",
+          "type": "string"
+        },
+        "script": {
+          "description": "the script",
+          "type": "string"
+        },
+        "step": {
+          "enum": [
+            "before",
+            "deploy",
+            "after"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "environment",
+        "step",
+        "script"
+      ],
+      "type": "object"
+    },
+    "name": "propose_deploy_script"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "deployment": {
+          "description": "deployment key",
+          "type": "string"
+        },
+        "values": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "deployment",
+        "values"
+      ],
+      "type": "object"
+    },
+    "name": "report_deployment"
   },
   {
     "inputSchema": {

@@ -35,8 +35,9 @@ enum Cmd {
         symbol: String,
         #[arg(long, default_value = "{}")]
         args: String,
-        #[arg(long, default_value = "dev")]
-        env: String,
+        /// Default: the open release as it is now.
+        #[arg(long)]
+        env: Option<String>,
     },
     /// Run tests (all, or for one symbol/requirement).
     Test {
@@ -87,6 +88,17 @@ enum Cmd {
     /// Deploy a release into an environment (production waits for a human approval
     /// in the app).
     Deploy { release: String, env: String },
+    /// Run the deploy scripts that wait for a machine of yours: here, with your own logins.
+    /// Name the environment, so this machine never runs a script meant for another.
+    DeployHere {
+        env: String,
+        /// Keep waiting for the next one.
+        #[arg(long)]
+        watch: bool,
+        /// Show the scripts that would run, and run nothing.
+        #[arg(long)]
+        show: bool,
+    },
     /// Roll an environment back to the release it ran before.
     Rollback { env: String },
     /// Back up the whole hub (database and object store) to a folder or an S3-compatible
@@ -1154,6 +1166,9 @@ async fn real_main() -> anyhow::Result<()> {
             &c.tool("deploy", &json!({"release": release, "environment": env}))
                 .await?,
         ),
+        Cmd::DeployHere { env, watch, show } => {
+            kodehub_cli::deploy::here(&c, &env, watch, show).await?
+        }
         Cmd::Rollback { env } => pretty(&c.tool("rollback", &json!({"environment": env})).await?),
         Cmd::Sync { cmd } => match cmd {
             SyncCmd::Plan => {

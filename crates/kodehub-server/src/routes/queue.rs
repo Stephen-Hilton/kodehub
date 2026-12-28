@@ -54,8 +54,8 @@ pub async fn stats(
     Ok(Json(v))
 }
 
-/// The prompt an agent type actually starts with: the built-in role prompt with the project's
-/// start-up prompt added (UI review 13.2). Read-only.
+/// The prompt an agent type actually starts with in this project: what Kodehub ships, and the
+/// same after every layer's changes (D-188). Read-only.
 pub async fn agent_type_prompt(
     State(s): State<AppState>,
     Path(name): Path<String>,
@@ -63,9 +63,59 @@ pub async fn agent_type_prompt(
     let doc = s.store.agent(&name).await?;
     Ok(Json(json!({
         "name": name,
-        "builtin": kodehub_agents::roles::prompt_text(doc["prompt_file"].as_str().unwrap_or("custom")),
-        "full": kodehub_agents::roles::system_for(&doc),
+        "builtin": kodehub_agents::roles::base_of(&doc),
+        "full": kodehub_agents::roles::system_for(&s.store, &doc).await?,
     })))
+}
+
+/// One agent type at one scope (`app`, `user:…`, `org:…`, `project:…`): the prompt it is given
+/// (`inherited`), this scope's own change of it (`own`), the result, what each layer did, and
+/// the model, backend and login with the layer each comes from (D-188).
+pub async fn agent_layer(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path((scope, name)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    if !s.store.can_view_scope(&who, &scope).await? {
+        return Err(ApiError::forbidden("you may not see this scope"));
+    }
+    let doc = match scope.strip_prefix("project:") {
+        Some(p) => s.store.for_project(p).agent(&name).await?,
+        None => {
+            let b = kodehub_store::agents::BUILTIN
+                .iter()
+                .find(|b| b.name == name)
+                .ok_or_else(|| ApiError::not_found(format!("built-in agent type {name}")))?;
+            json!({"name": b.name, "builtin": true, "prompt_file": b.prompt,
+                   "description": b.description})
+        }
+    };
+    let base = kodehub_agents::roles::base_of(&doc);
+    let said = s.store.agent_layers(&scope).await?;
+    let runs_on = said.runs_on(&doc);
+    let layers = said.prompt(&doc);
+    let own = layers.last().filter(|(l, _)| *l == scope).cloned();
+    let above = &layers[..layers.len() - usize::from(own.is_some())];
+    let (inherited, _) = kodehub_store::agent_layers::compose_prompt(&base, above);
+    let (full, said) = kodehub_store::agent_layers::compose_prompt(&base, &layers);
+    Ok(Json(json!({
+        "name": name, "scope": scope, "description": doc["description"],
+        "inherited": inherited, "own": own.map(|(_, e)| e), "full": full, "layers": said,
+        "runs_on": runs_on,
+        "can_edit": s.store.can_manage_scope(&who, &scope).await?,
+    })))
+}
+
+/// Change what one scope says about a built-in agent type: `prompt` (a change, or null to use
+/// what it inherits), `model`, `backend`, `credential` (null: inherit).
+pub async fn put_agent_layer(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path((scope, name)): Path<(String, String)>,
+    Json(b): Json<Value>,
+) -> ApiResult<Value> {
+    s.store.set_agent_layer(&who, &scope, &name, &b).await?;
+    agent_layer(State(s), Extension(who), Path((scope, name))).await
 }
 
 #[derive(Deserialize)]
@@ -343,7 +393,17 @@ pub async fn unblock(
 /// The project's agent types (built-in and custom) with their permissions, and the catalogue
 /// of permissions an agent type can hold (D-062).
 pub async fn agent_types(State(s): State<AppState>) -> ApiResult<Value> {
-    let agents = s.store.list_agents().await?;
+    let mut agents = s.store.list_agents().await?;
+    // what each runs on and how its prompt is changed, from every layer (D-188)
+    if let Some(p) = s.store.project_id() {
+        let layers = s.store.agent_layers(&format!("project:{p}")).await?;
+        for a in &mut agents {
+            let base = kodehub_agents::roles::base_of(a);
+            let (_, said) = kodehub_store::agent_layers::compose_prompt(&base, &layers.prompt(a));
+            a["runs_on"] = layers.runs_on(a);
+            a["prompt_layers"] = json!(said);
+        }
+    }
     let catalogue: Vec<Value> = kodehub_store::agents::PERMISSIONS
         .iter()
         .map(|(n, d)| json!({"name": n, "description": d}))

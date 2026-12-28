@@ -586,12 +586,15 @@ node schedules schedule project | A recurring job: test cadence, backup.
   disabled_reason text sys +
   updated_at time sys +
 
-node environments environment project | A stage of the promotion ladder.
-  name text req | dev, test, qa, preprod, prod.
-  order integer req spec:rank | Order in the ladder.
-  requires_human_approval boolean fill =false spec:requires_approval | false, except the step into prod.
-  max_releases integer opt + | How many releases may run in it at once; 1 for pre-prod and prod (hard rule 5).
+node environments environment project | A place a release is deployed to, or a group of them that shares rules (D-190).
+  name text req | Any name, unique in the project.
+  order integer req spec:rank | Its place in the list; a group comes before what is in it.
+  requires_human_approval boolean fill =false spec:requires_approval | Whether a person signs off each deployment into it.
+  max_releases integer opt + | How many releases may run in it at once (hard rule 5). Of one environment, never of a group.
   config document opt +
+  group boolean opt + | It is a group: its members are what a release is deployed to.
+  setup document opt + | Its entry of the `environments` setting: its group, promotion edges, order, what must succeed, scripts.
+  proposed_scripts document opt + | Scripts an agent wrote, by step, until a person uses or discards them.
 
 node deploy_targets deploy_target project | A logical place code runs.
   name text req | For example aws.
@@ -609,7 +612,7 @@ node deployers deployer project | The setup for one deploy target in one environ
   address text opt + | For customer_target: where the release is delivered. The credential for it is a secret (kind deploy_key), never stored here.
 
 node deployments deployment project | One deployment of a release into an environment. Retryable.
-  state text fill ="pending" | pending, awaiting_approval, running, succeeded or failed.
+  state text fill ="pending" | pending, awaiting_approval, waiting_for_machine, running, succeeded or failed.
   attempts integer fill =0
   approved_by ref opt
   approved_at time opt
@@ -619,6 +622,9 @@ node deployments deployment project | One deployment of a release into an enviro
   release_label text opt +
   targets list opt +
   gate document opt + | The promotion gate's result.
+  group boolean opt + | It is the deployment of a group: its parts are deployments of its members.
+  part_of ref opt + | The group's deployment this one is a part of.
+  plan list opt + | Of a group: the members it goes to, in order, fixed when it starts.
   ordered boolean opt +
   reason text opt +
   requested_by text opt +

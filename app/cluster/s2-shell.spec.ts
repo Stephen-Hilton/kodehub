@@ -14,7 +14,7 @@ test("the logo and the name lead to all projects, where nothing belongs to one p
   await expect(page.getByTestId("project-switch")).toHaveValue("__all");
   // nothing project-specific: no philosophy, figures, tabs, environment, releases or history
   await expect(page.getByTestId("mission-banner")).toHaveCount(0);
-  await expect(page.locator("[data-testid^=tab-]:not([data-testid=tab-admin])")).toHaveCount(0);
+  await expect(page.locator("[data-testid^=tab-]:not([data-testid=tab-admin]):not([data-testid=tab-story])")).toHaveCount(0);
   await expect(page.getByTestId("tab-admin")).toBeVisible(); // what belongs to no single project (D-187)
   await expect(page.getByTestId("env-select")).toHaveCount(0);
   await expect(page.getByTestId("open-releases")).toHaveCount(0);

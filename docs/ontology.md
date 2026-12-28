@@ -576,7 +576,7 @@ the spec's tables do not list (D-083).
 | `test_log` | `test_logs` | project, immutable | `project` --1:M--> `test_log` | One test execution or ad-hoc run, and its result. |
 | `container_image` | `container_images` | project | `project` --1:M--> `container_image` | An image used to test, build or deploy. |
 | `schedule` | `schedules` | project | `project` --1:M--> `schedule` | A recurring job: test cadence, backup. |
-| `environment` | `environments` | project | `project` --1:M--> `environment` | A stage of the promotion ladder. |
+| `environment` | `environments` | project | `project` --1:M--> `environment` | A place a release is deployed to, or a group of them that shares rules (D-190). |
 | `deploy_target` | `deploy_targets` | project | `project` --1:M--> `deploy_target` | A logical place code runs. |
 | `deployer` | `deployers` | project | `project` --1:M--> `deployer` | The setup for one deploy target in one environment. |
 | `deployment` | `deployments` | project | `project` --1:M--> `deployment` | One deployment of a release into an environment. Retryable. |
@@ -1336,11 +1336,14 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
 | `created_at` | time | `sys` |  | When it was created (N-8). |
 | `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
-| `name` | text | `req` |  | dev, test, qa, preprod, prod. |
-| `order` | integer | `req` |  | A10.2 name: `rank`. Order in the ladder. |
-| `requires_human_approval` | boolean | `fill` | `false` | A10.2 name: `requires_approval`. false, except the step into prod. |
-| `max_releases` | integer | `opt` |  | added. How many releases may run in it at once; 1 for pre-prod and prod (hard rule 5). |
+| `name` | text | `req` |  | Any name, unique in the project. |
+| `order` | integer | `req` |  | A10.2 name: `rank`. Its place in the list; a group comes before what is in it. |
+| `requires_human_approval` | boolean | `fill` | `false` | A10.2 name: `requires_approval`. Whether a person signs off each deployment into it. |
+| `max_releases` | integer | `opt` |  | added. How many releases may run in it at once (hard rule 5). Of one environment, never of a group. |
 | `config` | document | `opt` |  | added |
+| `group` | boolean | `opt` |  | added. It is a group: its members are what a release is deployed to. |
+| `setup` | document | `opt` |  | added. Its entry of the `environments` setting: its group, promotion edges, order, what must succeed, scripts. |
+| `proposed_scripts` | document | `opt` |  | added. Scripts an agent wrote, by step, until a person uses or discards them. |
 
 #### `deploy_target` (collection `deploy_targets`)
 
@@ -1376,7 +1379,7 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `project` | ref projects | `sys` |  | The project it belongs to (N-8). |
 | `created_at` | time | `sys` |  | When it was created (N-8). |
 | `created_by` | ref | `sys` |  | Who created it: a user, remote agent or agent id, or `system` (N-8). |
-| `state` | text | `fill` | `"pending"` | pending, awaiting_approval, running, succeeded or failed. |
+| `state` | text | `fill` | `"pending"` | pending, awaiting_approval, waiting_for_machine, running, succeeded or failed. |
 | `attempts` | integer | `fill` | `0` |  |
 | `approved_by` | ref | `opt` |  |  |
 | `approved_at` | time | `opt` |  |  |
@@ -1386,6 +1389,9 @@ Rules: `req` required, `fill` saved default, `inh` inherited, `opt` optional, `s
 | `release_label` | text | `opt` |  | added |
 | `targets` | list | `opt` |  | added |
 | `gate` | document | `opt` |  | added. The promotion gate's result. |
+| `group` | boolean | `opt` |  | added. It is the deployment of a group: its parts are deployments of its members. |
+| `part_of` | ref | `opt` |  | added. The group's deployment this one is a part of. |
+| `plan` | list | `opt` |  | added. Of a group: the members it goes to, in order, fixed when it starts. |
 | `ordered` | boolean | `opt` |  | added |
 | `reason` | text | `opt` |  | added |
 | `requested_by` | text | `opt` |  | added |

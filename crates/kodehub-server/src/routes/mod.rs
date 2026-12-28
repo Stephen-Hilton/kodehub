@@ -133,6 +133,10 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/tokens/{id}", delete(identity::revoke_token))
         .route(
+            "/api/scopes/{scope}/agent-types/{name}",
+            get(queue::agent_layer).put(queue::put_agent_layer),
+        )
+        .route(
             "/api/scopes/{scope}/settings",
             get(identity::scope_settings),
         )
@@ -473,6 +477,17 @@ pub fn api() -> Router<AppState> {
         .route("/api/deployments/{key}", get(deploy::get_deployment))
         .route("/api/deployments/{key}/approve", post(deploy::approve))
         .route("/api/deployments/{key}/retry", post(deploy::retry))
+        .route("/api/deployments/{key}/take", post(deploy::take))
+        .route("/api/deployments/{key}/report", post(deploy::report))
+        .route("/api/deployments/{key}/cancel", post(deploy::cancel))
+        .route(
+            "/api/environments/{env}/scripts",
+            post(deploy::propose_script),
+        )
+        .route(
+            "/api/environments/{env}/scripts/{step}",
+            axum::routing::delete(deploy::discard_script),
+        )
         // whole-hub backup and restore (H-30): the administrator, through the API
         .route("/api/hub/dump", get(hub::dump_listing))
         .route(

@@ -21,6 +21,16 @@ describe("the Configuration graph (D-187)", () => {
     const uses = configGraph(base).edges.filter((e) => e.kind === "uses").map((e) => `${e.source}>${e.target}`);
     expect(uses).toEqual(["cred:1>agent:coding", "cred:2>agents", "cred:3>git"]);
   });
+  it("every login is tied to its owner and to what uses it, inherited choices too", () => {
+    const { nodes, edges } = configGraph({ ...base,
+      agents: [{ name: "coding", runs_on: { credential: { value: "Team", source: "org:x" } } }, { name: "review", prompt_layers: [{ missed: ["old text"] }] }],
+      external: [{ key: "ann-laptop", display_name: "Laptop", acts_for: "users/ann" }], tokens: [{ id: "t1", user: "ann-laptop", name: "mcp", prefix: "khp_ab" }],
+      credentials: [{ id: "1", kind: "api_key", provider: "anthropic", label: "Team", scope: "user:ann" }, { id: "2", kind: "deploy_key", provider: "deploy:blue-default", label: "", scope: "project:p" }] });
+    const of = (k: string) => edges.filter((e) => e.kind === k).map((e) => `${e.source}>${e.target}`).sort();
+    expect(of("uses")).toEqual(["cred:1>agent:coding", "cred:2>env:blue", "token:t1>external:ann-laptop"]);
+    expect(of("owns")).toEqual(["project>cred:2", "user:users/ann>cred:1", "user:users/ann>token:t1"]);
+    expect(nodes.find((n) => n.id === "agent:review")!.sub).toContain("no longer fits");
+  });
   it("environments are a chain in their order", () => {
     expect(configGraph(base).edges.filter((e) => e.kind === "next").map((e) => `${e.source}>${e.target}`)).toEqual(["env:dev>env:blue", "env:blue>env:green"]);
   });

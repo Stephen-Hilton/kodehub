@@ -2,8 +2,9 @@
 //! "Deploying").
 //!
 //! - A **release** is the release (`tree.rs`): open while work is accepted into it,
-//!   frozen on its first deployment beyond the lowest environment (or when someone freezes it).
-//! - **Environments** come from the project's `environments` setting (lowest first).
+//!   frozen on its first deployment beyond the environments releases start in (or when someone freezes it).
+//! - **Environments** and groups of them come from the project's `environments` setting
+//!   (`env_plan.rs`, D-190). A group's deployment has a part per member it goes to.
 //! - A **deploy target** is a logical place code runs (`default`, `aws`); cloud-specific
 //!   versions say `deployed_to` it, everything else uses `default`.
 //! - A **deployer** is exactly one (environment, deploy target) pair: the real setup (kind
@@ -19,7 +20,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kodehub_core::model::now_iso;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::store::{edge_key, key_of};
@@ -30,14 +30,8 @@ pub const DEFAULT_TARGET: &str = "default";
 /// The image that performs `k8s_namespace` deployments.
 pub const DEPLOY_IMAGE: &str = "deploy_k8s";
 
-/// One environment of a project.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EnvDef {
-    pub name: String,
-    pub order: usize,
-    pub max_releases: Option<u64>,
-    pub requires_human_approval: bool,
-}
+pub use crate::env_plan::EnvDef;
+use crate::env_plan::{env_key, EnvPlan, Part};
 
 const DEPLOY_WRITE: &[&str] = &[
     "deployments",
@@ -61,50 +55,96 @@ pub fn build_local_key(closure_hash: &str, target: &str, platform: Option<&str>)
 impl Store {
     // ------------------------------------------------------------------ setup
 
-    /// The project's environments, lowest first, synced from the `environments` setting,
-    /// with a deployer for every deploy target in each.
-    pub async fn env_defs(&self) -> Result<Vec<EnvDef>> {
+    /// The project's environments and groups (D-190), with their nodes in the graph kept in
+    /// step with the `environments` setting, and a deployer for every deploy target in each
+    /// environment.
+    pub async fn env_plan(&self) -> Result<EnvPlan> {
         let setting = match self.project_id() {
             Some(p) => self.setting(&p, "environments").await?,
             None => Value::Null,
         };
-        let list = setting.as_array().cloned().unwrap_or_else(|| {
+        let value = if setting.is_array() {
+            setting
+        } else {
             crate::settings::definition("environments")
                 .map(|d| (d.default)())
-                .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
-        });
-        let defs: Vec<EnvDef> = list
+        };
+        let plan = EnvPlan::parse(&value).map_err(StoreError::Invalid)?;
+        for (d, setup) in plan
+            .all
             .iter()
-            .enumerate()
-            .filter_map(|(i, e)| {
-                Some(EnvDef {
-                    name: e["name"].as_str()?.to_string(),
-                    order: i,
-                    max_releases: e["max_releases"].as_u64(),
-                    requires_human_approval: e["requires_human_approval"] == true,
-                })
-            })
-            .collect();
-        for d in &defs {
-            let key = self.db.pkey(&d.name)?;
-            let existing = self.db.get("environments", &key, None).await;
-            let doc = json!({"_key": key, "name": d.name, "order": d.order,
-                             "max_releases": d.max_releases,
-                             "requires_human_approval": d.requires_human_approval,
-                             "config": {"stubs_allowed": d.order == 0}});
-            match existing {
-                Ok(e)
-                    if e["order"] == doc["order"]
-                        && e["max_releases"] == doc["max_releases"]
-                        && e["requires_human_approval"] == doc["requires_human_approval"] => {}
-                _ => {
-                    self.db.upsert("environments", &doc, None).await?;
+            .zip(plan.to_setting().as_array().into_iter().flatten())
+        {
+            let key = self.db.pkey(&env_key(&d.name))?;
+            let existing = self.db.get("environments", &key, None).await.ok();
+            let mut doc = json!({"_key": key, "name": d.name, "order": d.order, "group": d.group,
+                             "requires_human_approval": plan.needs_approval(&d.name, false),
+                             "setup": setup,
+                             "config": {"stubs_allowed": plan.is_entry(&d.name)}});
+            if let Some(m) = d.max_releases {
+                doc["max_releases"] = json!(m);
+            }
+            let same = existing.as_ref().is_some_and(|e| {
+                [
+                    "name",
+                    "order",
+                    "group",
+                    "requires_human_approval",
+                    "setup",
+                    "config",
+                    "max_releases",
+                ]
+                .iter()
+                .all(|k| e[*k] == doc[*k])
+            });
+            if !same {
+                if let Some(p) = existing.map(|mut e| e["proposed_scripts"].take()) {
+                    if !p.is_null() {
+                        doc["proposed_scripts"] = p;
+                    }
                 }
+                self.db.upsert("environments", &doc, None).await?;
             }
         }
-        self.ensure_deploy_setup(&defs).await?;
-        Ok(defs)
+        self.ensure_deploy_setup(&plan.all).await?;
+        Ok(plan)
+    }
+
+    /// The project's environments and groups, groups before what is in them.
+    pub async fn env_defs(&self) -> Result<Vec<EnvDef>> {
+        Ok(self.env_plan().await?.all)
+    }
+
+    /// Keep a script an agent wrote for an environment or group until a person decides (D-190);
+    /// `None` takes it away.
+    pub async fn propose_script(
+        &self,
+        env: &str,
+        step: &str,
+        script: Option<&str>,
+        by: &str,
+    ) -> Result<()> {
+        if !crate::env_plan::STEPS.contains(&step) {
+            return Err(StoreError::Invalid(format!(
+                "`{step}` is not a script; the scripts are {}",
+                crate::env_plan::STEPS.join(", ")
+            )));
+        }
+        if script.is_some_and(|s| s.trim().is_empty() || s.len() > 64 * 1024) {
+            return Err(StoreError::Invalid(
+                "a script has some text, at most 64 KB".into(),
+            ));
+        }
+        self.env_def(env).await?;
+        let value = script.map(|s| json!({"text": s, "by": by, "at": now_iso()}));
+        self.db
+            .aql_raw(
+                "UPDATE @k WITH {proposed_scripts: {[@step]: @v}} IN environments OPTIONS {keepNull: false}",
+                json!({"k": self.db.pkey(&env_key(env))?, "step": step, "v": value}),
+            )
+            .await?;
+        Ok(())
     }
 
     async fn env_def(&self, name: &str) -> Result<EnvDef> {
@@ -154,11 +194,15 @@ impl Store {
             .aql("FOR t IN @@deploy_targets RETURN t", json!({}))
             .await?;
         for d in defs {
-            let env_id = self.db.pid("environments", &d.name)?;
+            let ekey = env_key(&d.name);
+            let env_id = self.db.pid("environments", &ekey)?;
             self.own(&env_id).await?;
+            if d.group {
+                continue; // a release is deployed to what is in it
+            }
             for t in &targets {
                 let tname = t["name"].as_str().unwrap_or(DEFAULT_TARGET);
-                let dkey = self.db.pkey(&format!("{}-{}", d.name, tname))?;
+                let dkey = self.db.pkey(&format!("{ekey}-{tname}"))?;
                 if self.db.get("deployers", &dkey, None).await.is_ok() {
                     continue;
                 }
@@ -169,7 +213,7 @@ impl Store {
                         "deployers",
                         &json!({"_key": dkey, "name": format!("{tname} in {}", d.name),
                                 "environment": d.name, "target": tname, "kind": "k8s_namespace",
-                                "namespace": format!("kodehub-{project}-{}", d.name).replace('_', "-"),
+                                "namespace": format!("kodehub-{project}-{ekey}").replace('_', "-"),
                                 "created_at": now_iso()}),
                         None,
                     )
@@ -198,12 +242,12 @@ impl Store {
 
     /// Environments with what runs in each now.
     pub async fn environments(&self) -> Result<Vec<Value>> {
-        let defs = self.env_defs().await?;
+        let plan = self.env_plan().await?;
         let mut out = Vec::new();
-        for d in defs {
+        for d in &plan.all {
             let env = self
                 .db
-                .get("environments", &self.db.pkey(&d.name)?, None)
+                .get("environments", &self.db.pkey(&env_key(&d.name))?, None)
                 .await?;
             let current = self.current_deployments(&d.name).await?;
             let deployers = self
@@ -215,6 +259,19 @@ impl Store {
             let mut v = env.clone();
             v["running"] = json!(current);
             v["deployers"] = json!(deployers);
+            v["entry"] = json!(plan.is_entry(&d.name));
+            v["from"] = json!(d.from);
+            v["in"] = json!(d.parent);
+            // what is in force here, and which entry sets it
+            v["scripts_in_force"] = crate::env_plan::STEPS
+                .iter()
+                .filter_map(|st| {
+                    let (_, by) = plan.script(&d.name, st)?;
+                    Some((st.to_string(), json!(by)))
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            v["run_on"] = json!(plan.run_on(&d.name));
             out.push(v);
         }
         Ok(out)
@@ -314,16 +371,41 @@ impl Store {
         reason: &str,
         ordered: bool,
     ) -> Result<Value> {
+        self.create_deployment_in(pv, env, by, reason, ordered, None)
+            .await
+    }
+
+    /// As `create_deployment`; `part_of`: the group's deployment this one is a part of. The
+    /// group's own gate and order were settled for it, so only edges inside the group count.
+    pub async fn create_deployment_in(
+        &self,
+        pv: &str,
+        env: &str,
+        by: &str,
+        reason: &str,
+        ordered: bool,
+        part_of: Option<&str>,
+    ) -> Result<Value> {
         let pv = self.release_id(pv)?;
         let pv_doc = self.get_node(&pv).await?;
-        let envs = self.env_defs().await?;
-        let def = envs
-            .iter()
-            .find(|e| e.name == env)
+        let plan = self.env_plan().await?;
+        let def = plan
+            .get(env)
             .cloned()
             .ok_or_else(|| StoreError::NotFound(format!("environment {env}")))?;
-        if ordered && def.order > 0 {
-            let below = &envs[def.order - 1].name;
+        let entry = plan.is_entry(env);
+        if ordered && part_of.is_none() && def.from.is_empty() && !entry {
+            return Err(StoreError::Invalid(format!(
+                "{env} is reached through {}; deploy the release to that",
+                def.parent.as_deref().unwrap_or("its group")
+            )));
+        }
+        for below in def
+            .from
+            .iter()
+            .map(|e| &e.from)
+            .filter(|_| ordered && part_of.is_none())
+        {
             let running_below = self
                 .current_deployments(below)
                 .await?
@@ -336,16 +418,16 @@ impl Store {
                 )));
             }
         }
-        // promotion (any environment above the lowest) waits for the results of the
+        // promotion (anywhere but where releases start) waits for the results of the
         // project's required worker, when it names one (build spec O-8)
-        if def.order > 0 {
+        if !entry {
             self.check_required_worker(&pv).await?;
         }
-        let env_id = self.db.pid("environments", env)?;
+        let env_id = self.db.pid("environments", &env_key(env))?;
         let targets = self.targets_of(&pv).await?;
         let mut deployers = Vec::new();
-        for t in &targets {
-            let dkey = self.db.pkey(&format!("{env}-{t}"))?;
+        for t in targets.iter().filter(|_| !def.group) {
+            let dkey = self.db.pkey(&format!("{}-{t}", env_key(env)))?;
             match self.db.get("deployers", &dkey, None).await {
                 Ok(d) => deployers.push(d["_id"].as_str().unwrap_or_default().to_string()),
                 Err(_) => {
@@ -355,7 +437,7 @@ impl Store {
                 }
             }
         }
-        let state = if def.requires_human_approval {
+        let state = if plan.needs_approval(env, part_of.is_some()) {
             "awaiting_approval"
         } else {
             "pending"
@@ -371,18 +453,18 @@ impl Store {
         let id = format!("deployments/{key}");
         let trx = self.db.begin(DEPLOY_WRITE, &[]).await?;
         let res: Result<Value> = async {
-            let d = self
-                .db
-                .insert(
-                    "deployments",
-                    &json!({"_key": key, "name": format!("d{n}"), "release": pv,
+            let mut doc = json!({"_key": key, "name": format!("d{n}"), "release": pv,
                             "release_label": pv_doc["label"], "environment": env,
                             "targets": targets, "state": state, "reason": reason,
                             "ordered": ordered, "attempts": 0, "requested_by": by,
-                            "created_at": now_iso(), "updated_at": now_iso()}),
-                    Some(&trx),
-                )
-                .await?;
+                            "created_at": now_iso(), "updated_at": now_iso()});
+            if def.group {
+                doc["group"] = json!(true);
+            }
+            if let Some(p) = part_of {
+                doc["part_of"] = json!(p);
+            }
+            let d = self.db.insert("deployments", &doc, Some(&trx)).await?;
             for from in [&pv, &env_id] {
                 self.db
                     .insert(
@@ -445,7 +527,131 @@ impl Store {
         let mut v = d;
         v["logs"] = json!(logs);
         v["deployers"] = json!(uses);
+        if v["group"] == true {
+            v["parts"] = json!(self.parts_of(v["_id"].as_str().unwrap_or_default()).await?);
+        }
         Ok(v)
+    }
+
+    /// The deployments of a group's members that belong to one deployment of the group.
+    pub async fn parts_of(&self, deployment: &str) -> Result<Vec<Value>> {
+        self.aql(
+            "FOR d IN @@deployments FILTER d.part_of == @d SORT d.created_at, LENGTH(d._key), d._key RETURN d",
+            json!({"d": deployment}),
+        )
+        .await
+    }
+
+    /// The state of everything a group's deployment has reached, at any depth, by name.
+    pub async fn part_states(&self, deployment: &str) -> Result<BTreeMap<String, Part>> {
+        let mut out = BTreeMap::new();
+        let mut open = vec![deployment.to_string()];
+        while let Some(id) = open.pop() {
+            for d in self.parts_of(&id).await? {
+                let part = match d["state"].as_str() {
+                    Some("succeeded") => Part::Succeeded,
+                    Some("failed") => Part::Failed,
+                    _ => Part::Open,
+                };
+                out.insert(d["environment"].as_str().unwrap_or_default().into(), part);
+                open.push(d["_id"].as_str().unwrap_or_default().into());
+            }
+        }
+        Ok(out)
+    }
+
+    /// The members a group's deployment goes to, in order: settled once, when it first runs,
+    /// so a retry goes to the same ones.
+    pub async fn plan_deployment(&self, key: &str) -> Result<Vec<String>> {
+        let key = key_of(key);
+        let d = self.db.get("deployments", key, None).await?;
+        if let Some(l) = d["plan"].as_array() {
+            return Ok(l
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect());
+        }
+        let last: BTreeMap<String, String> = self
+            .aql(
+                "FOR d IN @@deployments FILTER d.state == 'succeeded'
+                   COLLECT e = d.environment AGGREGATE at = MAX(d.finished_at) RETURN {e, at}",
+                json!({}),
+            )
+            .await?
+            .iter()
+            .filter_map(|r| Some((r["e"].as_str()?.into(), r["at"].as_str()?.into())))
+            .collect();
+        let plan = self
+            .env_plan()
+            .await?
+            .sequence_of(d["environment"].as_str().unwrap_or_default(), &last);
+        self.db
+            .patch(
+                "deployments",
+                key,
+                &json!({"plan": plan, "updated_at": now_iso()}),
+                None,
+            )
+            .await?;
+        self.deploy_log(key, "plan", "ok", json!({"goes_to": plan}))
+            .await?;
+        Ok(plan)
+    }
+
+    /// Move a deployment between `running` and `waiting_for_machine`: its gate passed, and the
+    /// scripts run on a machine of the customer's, which takes it and reports back. One
+    /// machine gets it: the change is made only from the state named.
+    pub async fn hand_over_deployment(&self, key: &str, from: &str, to: &str) -> Result<Value> {
+        let key = key_of(key);
+        let rows = self
+            .aql(
+                "FOR d IN @@deployments FILTER d._key == @k AND d.state == @from
+                   UPDATE d WITH {state: @to, updated_at: @now} IN @@deployments RETURN NEW",
+                json!({"k": key, "from": from, "to": to, "now": now_iso()}),
+            )
+            .await?;
+        match rows.into_iter().next() {
+            Some(d) => Ok(d),
+            None => {
+                let d = self.db.get("deployments", key, None).await?;
+                Err(StoreError::Conflict(format!(
+                    "deployment {key} is {}, not {from}",
+                    d["state"].as_str().unwrap_or("?")
+                )))
+            }
+        }
+    }
+
+    /// Give up on a deployment that has not ended (a script that hangs, a machine that never
+    /// answers): it has failed, and can be retried.
+    pub async fn cancel_deployment(&self, key: &str, by: &str) -> Result<Value> {
+        let key = key_of(key);
+        let d = self.db.get("deployments", key, None).await?;
+        if matches!(d["state"].as_str(), Some("succeeded") | Some("failed")) {
+            return Err(StoreError::Conflict(format!(
+                "deployment {key} has already {}",
+                d["state"].as_str().unwrap_or("ended")
+            )));
+        }
+        for p in self.parts_of(d["_id"].as_str().unwrap_or_default()).await? {
+            if !matches!(p["state"].as_str(), Some("succeeded") | Some("failed")) {
+                Box::pin(self.cancel_deployment(p["_key"].as_str().unwrap_or_default(), by))
+                    .await?;
+            }
+        }
+        let now = now_iso();
+        self.db
+            .patch(
+                "deployments",
+                key,
+                &json!({"state": "failed", "finished_at": now, "updated_at": now}),
+                None,
+            )
+            .await?;
+        self.deploy_log(key, "stopped", "failed", json!({"by": by}))
+            .await?;
+        self.get_deployment(key).await
     }
 
     pub async fn list_deployments(&self, env: Option<&str>) -> Result<Vec<Value>> {
@@ -526,10 +732,12 @@ impl Store {
             )));
         }
         if d["state"] == "failed" && d["approved_by"].is_null() {
-            let def = self
-                .env_def(d["environment"].as_str().unwrap_or(""))
-                .await?;
-            if def.requires_human_approval {
+            let env = d["environment"].as_str().unwrap_or("");
+            if self
+                .env_plan()
+                .await?
+                .needs_approval(env, !d["part_of"].is_null())
+            {
                 return Err(StoreError::Conflict(format!(
                     "deployment {key} needs a human approval"
                 )));
@@ -584,7 +792,11 @@ impl Store {
             return self.get_deployment(&key).await;
         }
         let env = d["environment"].as_str().unwrap_or_default().to_string();
-        let def = self.env_def(&env).await?;
+        let plan = self.env_plan().await?;
+        let def = plan
+            .get(&env)
+            .cloned()
+            .ok_or_else(|| StoreError::NotFound(format!("environment {env}")))?;
         let targets: BTreeSet<String> = d["targets"]
             .as_array()
             .map(|a| {
@@ -640,7 +852,7 @@ impl Store {
                 None,
             )
             .await?;
-        if def.order > 0 {
+        if !plan.is_entry(&env) {
             // a release is cut — immutable — on its first deployment beyond the lowest
             // environment (hard rule 4)
             self.freeze_release(

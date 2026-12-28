@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod backup;
 pub mod config;
+pub mod deploy;
 pub mod files;
 pub mod import;
 pub mod mcp;

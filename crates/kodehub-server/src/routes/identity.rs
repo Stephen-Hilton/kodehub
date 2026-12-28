@@ -973,6 +973,10 @@ pub async fn scope_settings(
     Ok(Json(json!({
         "scope": scope, "stored": stored, "resolved": resolved,
         "can_edit": s.store.can_manage_scope(&p, &scope).await?,
+        // the agent types every project has: what defaults can be set for (D-188)
+        "agent_types": kodehub_store::agents::BUILTIN.iter()
+            .map(|b| json!({"name": b.name, "description": b.description, "builtin": true}))
+            .collect::<Vec<_>>(),
     })))
 }
 

@@ -1,6 +1,6 @@
 // The application's own header (UI improvements 2.1, 2.3, 2.4, 3.x): the logo and name, which
 // lead to all projects; whether live updates are connected; and the signed-in person's menu.
-// Nothing about any one project is here.
+// Nothing about any one project is here. "What is Kodehub?" (D-189) is about none, so it is here.
 import { useEffect, useRef, useState } from "react";
 import { api, session, type Json } from "../lib/api";
 import { setTimeZone, timeZone, validTimeZone } from "../lib/health";
@@ -8,7 +8,7 @@ import { Logo } from "./icons";
 import { useToast } from "./Toasts";
 import { DELAY_STOPS, effectiveDelay, Hint, LbTitle, Modal, usePrefs } from "./ui";
 
-export function AppHeader({ me, connected, onAllProjects }: { me: Json; connected: boolean; onAllProjects: () => void }) {
+export function AppHeader({ me, connected, story, onStory, onAllProjects }: { me: Json; connected: boolean; story: boolean; onStory: () => void; onAllProjects: () => void }) {
   return (
     <header className="banner" data-testid="app-header" data-tauri-drag-region>
       <a className="brand" href="#" onClick={(e) => { e.preventDefault(); onAllProjects(); }} data-testid="brand" title="All projects">
@@ -27,6 +27,8 @@ export function AppHeader({ me, connected, onAllProjects }: { me: Json; connecte
         </span>
       </Hint>
       <span className="spacer" />
+      <Hint tip="How Kodehub works and why: the ideas behind it, how software is kept, and what people and agents each do.">
+        <button className={`btn sm ghost-btn story-btn ${story ? "on" : ""}`} aria-pressed={story} onClick={onStory} data-testid="tab-story">What is Kodehub?</button></Hint>
       <UserMenu me={me} />
     </header>
   );

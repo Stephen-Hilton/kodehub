@@ -7,6 +7,8 @@ import cytoscape, { type Core, type StylesheetJson } from "cytoscape";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Help, Hint } from "../components/Help";
 import { NodeIcon, nodeIconUrl } from "../components/icons";
+import { EnvironmentsBody, EnvPanel } from "../components/EnvPanel";
+import { envName } from "../lib/envs";
 import { AgentBody, AllAgentsBody, useAgentSettings } from "../components/AgentSettings";
 import { OntologyView } from "../components/OntologyView";
 import { DocBody, type OpenPage } from "../components/DocView";
@@ -18,21 +20,21 @@ import { api, apiBase, type DocStatus, type Json, type Release } from "../lib/ap
 import { agentTypeNameError, CONFIGURATION_LABEL } from "../lib/labels";
 import { relTime } from "../lib/health";
 import { EmbeddingSection } from "../components/EmbeddingSection";
-import { chainOf, CredentialBody, DeployerRow, EnvironmentsBody, PeopleBody } from "../components/ConfigPanels";
-import { agentsHere, configGraph, peopleOf, placeConfig, PURPOSE, sourceText, type CNode, type Kind, type Person } from "../lib/configGraph";
+import { CredentialBody, TokenBody, PeopleBody } from "../components/ConfigPanels";
+import { agentsHere, tokensHere, configGraph, peopleOf, placeConfig, PURPOSE, sourceText, type CNode, type Kind, type Person } from "../lib/configGraph";
 import { gitRemoteProblem, numberError, PROJECT_SETTINGS, type SettingMeta } from "../lib/settingsMeta";
 
 
 const VIOLET = "#a78bfa", SKY = "#38bdf8", ORANGE = "#fb923c", PINK = "#f472b6", GREEN = "#34d399", AMBER = "#facc15";
 const COLOR: Record<Kind, string> = {
   project: "#8b9bff", agents: VIOLET, agent: VIOLET, external: "#e879f9", mcp: "#e879f9", ephemeral: SKY, container: SKY,
-  data: ORANGE, backup: ORANGE, storage: ORANGE, git: ORANGE, credentials: PINK, credential: PINK, users: AMBER, user: AMBER, environments: GREEN, env: GREEN,
+  data: ORANGE, backup: ORANGE, storage: ORANGE, git: ORANGE, credentials: PINK, credential: PINK, token: PINK, users: AMBER, user: AMBER, environments: GREEN, env: GREEN, envgroup: GREEN,
 };
 
 /** What each kind of node is (12.1, 12.2): its icon and its legend entry. */
 const KIND_ICON: Record<Kind, string> = {
   project: "project", agents: "agent", agent: "agent", external: "access", mcp: "access", ephemeral: "ephemeral", container: "ephemeral",
-  data: "process", backup: "process", storage: "process", git: "process", credentials: "credentials", credential: "credentials", users: "user", user: "user", environments: "environment", env: "environment",
+  data: "process", backup: "process", storage: "process", git: "process", credentials: "credentials", credential: "credentials", token: "credentials", users: "user", user: "user", environments: "environment", env: "environment", envgroup: "environment",
 };
 const LEGEND: { kind: Kind; label: string; tip: string }[] = [
   { kind: "project", label: "project", tip: "The project itself: its settings." },
@@ -42,7 +44,7 @@ const LEGEND: { kind: Kind; label: string; tip: string }[] = [
   { kind: "env", label: "environments", tip: "Where releases run, in order. This is their setup; which release runs where is on the Releases tab." },
   { kind: "git", label: "data storage", tip: "Where the project is kept: the object store, backups, and a Git repository kept in step." },
   { kind: "user", label: "users", tip: "The people and organizations with access to this project, and what each may do." },
-  { kind: "credential", label: "credentials", tip: "Stored model and Git logins. A line shows which agents use each one." },
+  { kind: "credential", label: "credentials", tip: "Every login this hub holds: model, Git and deploy keys, and the access tokens of external agents. A dashed line goes to what uses it, a dotted one comes from its owner." },
 ];
 
 type CfgLayout = "td" | "lr" | "untangle";
@@ -135,6 +137,7 @@ function style(): StylesheetJson {
         "text-background-color": "#0b0f19", "text-background-opacity": 0.85, "text-background-padding": "2px", "text-rotation": "autorotate",
       },
     },
+    { selector: "edge.e-owns", style: { "line-style": "dotted", "line-color": "rgba(250,204,21,0.45)", "target-arrow-color": "rgba(250,204,21,0.7)" } },
     // drawn beneath the boxes: a line to a lower row passes behind the row above it
     { selector: "edge.e-has", style: { "z-compound-depth": "bottom" } as never },
     { selector: "edge.e-uses", style: { "line-style": "dashed", "line-color": "rgba(244,114,182,0.5)", "target-arrow-color": "rgba(244,114,182,0.8)" } },
@@ -209,6 +212,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
   const [objects, setObjects] = useState<{ chosen: Json; live: Json } | null>(null);
   const loadObjects = useCallback(() => api.objectStore().then(setObjects).catch(() => {}), []);
   const [external, setExternal] = useState<Json[]>([]);
+  const [tokens, setTokens] = useState<Json[]>([]);
   const [open, setOpen] = useState<{ id: string; x: number; y: number; nodeLeft: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   // a person has zoomed, panned or moved something: the view is theirs, and is not refitted
@@ -229,7 +233,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
   const loadCounts = useCallback(() => {
     const of = (x: string) => api.credentials(x).catch(() => [] as Json[]);
     if (defaults) { if (defaults.scope !== "app") of(defaults.scope).then(setCreds); return; }
-    Promise.all([api.agentUsers().catch(() => []), api.tokens().catch(() => [])]).then(([a, t]) => setExternal(agentsHere(a, t, project)));
+    Promise.all([api.agentUsers().catch(() => []), api.tokens().catch(() => [])]).then(([a, t]) => { const here = agentsHere(a, t, project); setExternal(here); setTokens(tokensHere(here, t, project)); });
     Promise.all([api.shares(project), api.users().catch(() => []), api.orgs().catch(() => [])]).then(async ([sh, us, os]) => {
       const owner = String(sh.owner ?? "");
       const org = owner.startsWith("orgs/") ? owner.slice(5) : null;
@@ -253,11 +257,13 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
   const envs = useMemo<Json[]>(() => (defaults ? chain ?? [] : [...environments].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))), [environments, chain, defaults?.scope]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the graph
+  // shared defaults: the agent types every project has, with what this scope chose for each
+  const shownAgents = useMemo<Json[]>(() => (defaults ? (s?.agent_types ?? []).map((a: Json) => ({ ...a, credential: s?.resolved?.agent_defaults?.value?.[a.name]?.credential })) : agents), [defaults?.scope, s, agents]); // eslint-disable-line react-hooks/exhaustive-deps
   const { nodes, edges } = useMemo(() => configGraph({
-    name: defaults?.name ?? projectName ?? project, defaults: !!defaults, agents: defaults ? [] : agents, caps, hard: s?.resolved?.agent_caps_hard_limit?.value,
-    external, containers: [...containers, ...BUILTIN_CONTAINERS], envs, people, credentials: defaults?.scope === "app" ? null : creds,
+    name: defaults?.name ?? projectName ?? project, defaults: !!defaults, agents: shownAgents, caps, hard: s?.resolved?.agent_caps_hard_limit?.value,
+    external, tokens, containers: [...containers, ...BUILTIN_CONTAINERS], envs, people, credentials: defaults?.scope === "app" ? null : creds,
     storage: objectStoreName(objects?.live?.store ?? objects?.chosen?.store), backupHours: backupH,
-  }), [s, agents, caps, containers, backupH, creds, external, people, envs, objects, project, projectName, defaults?.scope, defaults?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  }), [s, agents, caps, containers, backupH, creds, external, tokens, shownAgents, people, envs, objects, project, projectName, defaults?.scope, defaults?.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // create once; rebuild elements when the graph changes
   useEffect(() => {
@@ -280,8 +286,8 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
         const text = n.sub ? `${n.label}\n${n.sub}` : n.label;
         const line = n.parent || n.id === "project" ? 0 : (n.label.length + (n.sub ?? "").length + 5) * 7 + 40; // an empty box says it all on one line
         const w = Math.max(110, line, Math.min(190, Math.max(n.label.length, (n.sub ?? "").length) * 7 + 34));
-        const classes = [`k-${n.kind}`, n.id !== "project" && !n.parent ? "box" : "", open?.id === n.id ? "sel" : ""].filter(Boolean).join(" ");
-        return { group: "nodes" as const, data: { id: n.id, ...(n.parent ? { parent: n.parent } : {}), text: n.parent || n.id === "project" ? text : [n.label, n.sub].filter(Boolean).join("  ·  "), color: COLOR[n.kind], w: w + 22, h: n.kind === "project" ? 54 : 46, kind: n.kind, icon: nodeIconUrl(KIND_ICON[n.kind], COLOR[n.kind]) }, classes };
+        const classes = [`k-${n.kind}`, n.id !== "project" && (!n.parent || n.kind === "envgroup") ? "box" : "", open?.id === n.id ? "sel" : ""].filter(Boolean).join(" ");
+        return { group: "nodes" as const, data: { id: n.id, ...(n.parent ? { parent: n.parent } : {}), text: (n.parent && n.kind !== "envgroup") || n.id === "project" ? text : [n.label, n.sub].filter(Boolean).join("  ·  "), color: COLOR[n.kind], w: w + 22, h: n.kind === "project" ? 54 : 46, kind: n.kind, icon: nodeIconUrl(KIND_ICON[n.kind], COLOR[n.kind]) }, classes };
       }),
       ...edges.map((e, i) => ({ group: "edges" as const, data: { id: `e${i}:${e.source}>${e.target}`, source: e.source, target: e.target, label: e.label ?? "" }, classes: e.kind ? `e-${e.kind}` : "" })),
     ];
@@ -451,7 +457,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
         </Popover>
       )}
       {open && node && (
-        <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" || node.kind === "agents" || node.kind === "project" ? 520 : 440} onClose={close} testid={`cfg-overlay-${node.kind}`}>
+        <Popover x={open.x} y={open.y} nodeLeft={open.nodeLeft} width={node.kind === "agent" ? 640 : node.kind === "env" || node.kind === "envgroup" ? 560 : node.kind === "agents" || node.kind === "project" ? 520 : 440} onClose={close} testid={`cfg-overlay-${node.kind}`}>
           {node.kind === "project" && (
             <>
               <div className="pop-head"><CfgTitle kind="project" type={defaults ? "Defaults" : "Project"} name={defaults?.name ?? projectName ?? project} /><span className="faint">settings</span></div>
@@ -467,8 +473,8 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
               </div>
             </>
           )}
-          {node.kind === "agent" && <AgentBody a={agents.find((x) => x.name === node.ref.name) ?? node.ref} st={st} />}
-          {node.kind === "agents" && <AllAgentsBody st={defaults ? { ...st, agents: Object.keys(caps).map((name) => ({ name })) } : st} shared={!!defaults} />}
+          {node.kind === "agent" && <AgentBody key={node.id} a={shownAgents.find((x) => x.name === node.ref.name) ?? node.ref} st={st} />}
+          {node.kind === "agents" && <AllAgentsBody st={{ ...st, agents: shownAgents }} shared={!!defaults} />}
           {node.kind === "ephemeral" && <EphemeralBody defs={[...containers, ...BUILTIN_CONTAINERS]} limits={s?.resolved?.ephemeral_containers?.value} />}
           {node.kind === "container" && <ContainerBody c={node.ref} />}
           {node.kind === "backup" && s && <BackupBody v={s.resolved?.db_backup_hours} editable={editable} admin={!!me?.principal?.is_admin} shared={defaults?.scope} onSave={(v) => set("db_backup_hours", v)} />}
@@ -479,7 +485,13 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
           {node.kind === "credential" && (
             <>
               <div className="pop-head"><CfgTitle kind="credential" type="Credential" name={node.label} /><Help testid="help-credential"><span className="help-p">A stored login: a model key, a personal subscription, or a Git token. It is kept encrypted and handed to an agent only while it works. Its value is never shown again, only how it ends.</span></Help></div>
-              <CredentialBody c={node.ref} agents={agents} onRemoved={() => { close(); loadCounts(); }} />
+              <CredentialBody c={node.ref} agents={shownAgents} onRemoved={() => { close(); loadCounts(); }} />
+            </>
+          )}
+          {node.kind === "token" && (
+            <>
+              <div className="pop-head"><CfgTitle kind="token" type="Access token" name={node.label} /><Help testid="help-token"><span className="help-p">How an external agent signs in to this hub. The hub keeps only a hash, so the token was shown once and cannot be shown again. The agent's own model login (such as Claude Code's subscription) stays on the machine it runs on and never reaches the hub, so it cannot be drawn here.</span></Help></div>
+              <TokenBody t={node.ref} agent={external.find((a) => a.key === node.ref.user)} onRevoked={() => { close(); loadCounts(); }} />
             </>
           )}
           {node.kind === "data" && (
@@ -500,11 +512,17 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
           {(node.kind === "mcp" || node.kind === "external") && <AgentUsers project={project} onChange={loadCounts} required={s?.resolved?.required_worker} editable={editable} onRequired={(v) => set("required_worker", v)} />}
           {node.kind === "environments" && (
             <>
-              <div className="pop-head"><CfgTitle kind="environments" name="Environments" /><span className="faint">{sourceText(s?.resolved?.environments?.source, orgNames)}</span><Help testid="help-environments"><span className="help-p">The stages a release passes through, first to last. Default order: dev, test, qa, preprod, prod. Any number and any names, such as blue and green in place of preprod and prod: a release then goes to one and after it to the other. Kodehub does not switch traffic between two live environments.</span></Help></div>
-              <EnvironmentsBody envs={envs} editable={editable} own={s?.resolved?.environments?.source === scope} onSave={(v) => saveEnvs(v, "Saved")} onInherit={() => clear("environments").then(() => onReleasesChanged?.())} />
+              <div className="pop-head"><CfgTitle kind="environments" name="Environments" /><span className="faint">{sourceText(s?.resolved?.environments?.source, orgNames)}</span><Help testid="help-environments"><span className="help-p">Where releases go: one laptop folder, or many clouds. An arrow is a promotion: a release that runs in the first can go to the second once it passes the checks. A box in the box is a group.</span></Help></div>
+              <EnvironmentsBody envs={envs} editable={editable} own={s?.resolved?.environments?.source === scope} onSave={saveEnvs} onInherit={() => clear("environments").then(() => onReleasesChanged?.())} onOpen={(n) => open && setOpen({ ...open, id: `env:${n}` })} />
             </>
           )}
-          {node.kind === "env" && <EnvBody env={node.ref} envs={envs} versions={versions} editable={editable} shared={!!defaults} onSave={saveEnvs} onChanged={onReleasesChanged} onReleases={onReleases} />}
+          {(node.kind === "env" || node.kind === "envgroup") && (
+            <>
+              <div className="pop-head"><CfgTitle kind={node.kind} type={node.kind === "env" ? "Environment" : "Environments"} name={envName(node.ref.name)} /><span className="spacer" />
+                <Help testid="help-env"><span className="help-p">{node.kind === "env" ? "A place a release is deployed to. Which release runs here, and deploying or rolling back, is on the Releases tab." : "A group of environments: the rules and scripts they share. A release is deployed to the environments in it, never to the group itself."}</span></Help></div>
+              <EnvPanel name={node.ref.name} envs={envs} versions={versions} editable={editable} shared={!!defaults} onSave={saveEnvs} onChanged={() => { onReleasesChanged?.(); loadCounts(); }} onReleases={onReleases} />
+            </>
+          )}
         </Popover>
       )}
     </div>
@@ -1002,43 +1020,6 @@ function AgentUsers({ project, onChange, required, editable, onRequired }: { pro
   );
 }
 
-// ---------------------------------------------------------------- environments
-/** One environment's setup (D-187): where it lives and how a release gets into it. What runs
- *  there, and deploying, is on the Releases tab. */
-function EnvBody({ env, envs, versions, editable, shared, onSave, onChanged, onReleases }: {
-  env: Json; envs: Json[]; versions: Release[]; editable: boolean; shared: boolean; onSave: (next: Json[], what: string) => Promise<void>; onChanged?: () => void; onReleases?: () => void;
-}) {
-  const i = envs.findIndex((e) => e.name === env.name);
-  const live = envs[i] ?? env;
-  const [max, setMax] = useState(live.max_releases ? String(live.max_releases) : "");
-  useEffect(() => { setMax(live.max_releases ? String(live.max_releases) : ""); }, [live.max_releases, env.name]);
-  const badMax = max.trim() !== "" && !/^[1-9]\d*$/.test(max.trim());
-  const running = (live.running ?? []).map((d: Json) => versions.find((x) => x._id === d.release)?.label).filter(Boolean);
-  return (
-    <>
-      <div className="pop-head"><CfgTitle kind="env" type="Environment" name={String(env.name).toUpperCase()} /><span className="spacer" />
-        <Help testid="help-env"><span className="help-p">How this environment is set up. Releases reach it one environment at a time, and each deployment must pass its gate. Which release runs here, and deploying or rolling back, is on the Releases tab.</span></Help></div>
-      <div className="pop-body" data-testid={`env-${env.name}`}>
-        <dl className="env-fields" data-testid="env-fields">
-          <dt>Comes from</dt><dd>{i > 0 ? String(envs[i - 1].name).toUpperCase() : "the open release (the first environment)"}</dd>
-          <dt>Promotes to</dt><dd>{i < envs.length - 1 ? String(envs[i + 1].name).toUpperCase() : "nothing (the last environment)"}</dd>
-          {!shared && <><dt>Running now</dt><dd>{running.length ? running.join(", ") : "nothing yet"} · <button type="button" className="link-btn" onClick={onReleases} data-testid="env-to-releases">open Releases</button></dd></>}
-        </dl>
-        {(live.deployers ?? []).map((d: Json) => <DeployerRow key={d._key} d={d} editable={editable} onChanged={() => onChanged?.()} />)}
-        <div className="cfg-field">
-          <label className="cfg-label">Releases at once, at most <Help testid="help-env-max"><span className="help-p">How many releases this environment may hold at the same time. Empty: no limit. A new release still replaces the one before it on the same target.</span></Help></label>
-          <div className="row">
-            <input className={`input ${badMax ? "invalid" : ""}`} style={{ width: 80 }} inputMode="numeric" placeholder="no limit" value={max} disabled={!editable} onChange={(e) => setMax(e.target.value)} name="kh-env-max" autoComplete="off" data-testid="env-max" />
-            <button className="btn sm" disabled={!editable || badMax || max.trim() === (live.max_releases ? String(live.max_releases) : "")} data-testid="env-max-save"
-              onClick={() => onSave(chainOf(envs).map((x, j) => (j === i ? { ...x, max_releases: max.trim() ? Number(max) : null } : x)), "Saved")}>Save</button>
-          </div>
-        </div>
-        {editable && <EnvChain envs={envs} current={env.name} onSave={onSave} />}
-      </div>
-    </>
-  );
-}
-
 /** Every ephemeral container definition (12.6): what each is for, and how many may run. */
 function EphemeralBody({ defs, limits }: { defs: Json[]; limits?: Json }) {
   return (
@@ -1088,44 +1069,3 @@ function ContainerBody({ c }: { c: Json }) {
   );
 }
 
-/** The chain of environments, lowest first (12.8): what promotes to what. A person can take an
- *  environment out (a customer without pre-prod), add one after this one, and say which need a
- *  sign-off. It is the project's `environments` setting. */
-function EnvChain({ envs, current, onSave }: { envs: Json[]; current: string; onSave: (next: Json[], what: string) => Promise<void> }) {
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const list = chainOf(envs);
-  const i = list.findIndex((e) => e.name === current);
-  const save = async (next: Json[], what: string) => {
-    setBusy(true);
-    try { await onSave(next, what); } finally { setBusy(false); }
-  };
-  const bad = name.trim() && (!/^[a-z][a-z0-9-]{0,19}$/.test(name.trim()) ? "lower-case letters, digits and -, starting with a letter" : list.some((e) => e.name === name.trim()) ? "that environment exists" : null);
-  return (
-    <div className="env-chain" data-testid="env-chain">
-      <div className="cfg-section-title">Promotion chain <Help testid="help-env-chain"><span className="help-p">A release moves up this chain one environment at a time, left to right: each deployment passes that environment's gate, and one marked for sign-off also waits for a person. Any environment can be taken out (for example pre-prod, when there is none) except the lowest, and one can be added after any other.</span></Help></div>
-      <div className="chain-row">
-        {list.map((e, j) => (
-          <span key={e.name} className={`chain-step ${e.name === current ? "on" : ""}`}>{j > 0 && <span className="faint">→</span>}<span className="pill">{e.name.toUpperCase()}</span></span>
-        ))}
-      </div>
-      <div className="row wrap" style={{ gap: 6 }}>
-        <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-          <input type="checkbox" checked={!!list[i]?.requires_human_approval} disabled={busy} data-testid="env-signoff" name="kh-env-signoff"
-            onChange={(e) => save(list.map((x, j) => j === i ? { ...x, requires_human_approval: e.target.checked } : x), e.target.checked ? "Sign-off needed" : "No sign-off")} />
-          Needs a person's sign-off
-        </label>
-        <span className="spacer" />
-        {i > 0 && list.length > 2 && (
-          <button type="button" className="btn sm ghost-btn" disabled={busy} data-testid="env-remove"
-            onClick={() => window.confirm(`Take ${current.toUpperCase()} out of the chain? Releases then go from ${list[i - 1].name.toUpperCase()} straight to ${list[i + 1]?.name.toUpperCase() ?? "nowhere"}.`) && save(list.filter((_, j) => j !== i), `${current} taken out`)}>Take {current.toUpperCase()} out</button>
-        )}
-      </div>
-      <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim() && !bad) save([...list.slice(0, i + 1), { name: name.trim(), max_releases: null }, ...list.slice(i + 1)], `${name.trim()} added`).then(() => setName("")); }} autoComplete="off">
-        <input className="input" placeholder={`a new environment after ${current}`} value={name} onChange={(e) => setName(e.target.value)} name="kh-env-new" data-testid="env-new" autoComplete="off" />
-        <button className="btn sm" disabled={busy || !name.trim() || !!bad} data-testid="env-add">Add after {current.toUpperCase()}</button>
-      </form>
-      {bad && <div className="field-error">{bad}</div>}
-    </div>
-  );
-}

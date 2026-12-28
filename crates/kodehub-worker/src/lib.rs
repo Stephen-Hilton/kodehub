@@ -113,6 +113,9 @@ pub async fn transcribe(s: &StorageClient, input: &Value) -> Result<Value> {
 /// container's environment for this one run; it is sent to the target and nowhere else:
 /// not to storage, not to the output, not to the log.
 pub async fn deploy(s: &StorageClient, input: &Value) -> Result<Value> {
+    if input["script"].is_string() {
+        return deploy_script(s, input).await;
+    }
     let address = input["address"].as_str().context("address is required")?;
     let key = input["archive_key"]
         .as_str()
@@ -151,4 +154,43 @@ pub async fn deploy(s: &StorageClient, input: &Value) -> Result<Value> {
         anyhow::bail!("the target {address} answered {status}");
     }
     Ok(json!({"ok": true, "status": status.as_u16(), "bytes": bytes}))
+}
+
+/// Deploy container, with a script (D-190): the release's files are unpacked in an empty
+/// folder and the customer's script runs there. It sees its own variables and the deploy key,
+/// and nothing of this container's environment (which can read the object store).
+async fn deploy_script(s: &StorageClient, input: &Value) -> Result<Value> {
+    let key = input["archive_key"]
+        .as_str()
+        .context("archive_key is required")?;
+    let archive = s
+        .get(BUCKET, key)
+        .await?
+        .with_context(|| format!("release archive {key} not found"))?;
+    let script = input["script"].as_str().unwrap_or_default().to_string();
+    let mut vars: Vec<(String, String)> = input["vars"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+        .collect();
+    let secret = std::env::var("KODEHUB_DEPLOY_CREDENTIAL")
+        .ok()
+        .filter(|c| !c.is_empty());
+    if let Some(c) = &secret {
+        vars.push(("KODEHUB_DEPLOY_CREDENTIAL".into(), c.clone()));
+    }
+    let ran = tokio::task::spawn_blocking(move || -> Result<_> {
+        let top = tempfile::tempdir()?;
+        let dir = top.path().join("release");
+        std::fs::create_dir(&dir)?;
+        tar::Archive::new(&archive[..]).unpack(&dir)?;
+        Ok(kodehub_core::script::run(&dir, &script, &vars, false)?)
+    })
+    .await??;
+    let output = kodehub_core::script::kept(&ran.output, secret.as_deref());
+    Ok(
+        json!({"ok": ran.exit_code == Some(0), "exit_code": ran.exit_code,
+              "reported": kodehub_core::script::reported(&output), "output": output}),
+    )
 }

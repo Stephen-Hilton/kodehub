@@ -20,6 +20,18 @@ fn agent_err(e: kodehub_agents::AgentError) -> ApiError {
     }
 }
 
+/// Run the environment agent to its end even when the caller hangs up: a deployment that is
+/// left halfway would stay `running` for good.
+async fn to_the_end<F>(f: F) -> Result<Value, ApiError>
+where
+    F: std::future::Future<Output = kodehub_agents::Result<Value>> + Send + 'static,
+{
+    kodehub_store::spawn_scoped(f)
+        .await
+        .map_err(|e| ApiError::bad_request(format!("the deployment stopped: {e}")))?
+        .map_err(agent_err)
+}
+
 fn agent(s: &AppState) -> EnvironmentAgent<'_> {
     EnvironmentAgent {
         store: &s.store,
@@ -421,10 +433,13 @@ pub async fn deploy(
     let reason = b.reason.unwrap_or_else(|| "promote".into());
     let ordered = reason == "promote";
     let release = s.store.resolve_release(&b.release).await?;
-    let v = agent(&s)
-        .deploy(&release, &b.environment, &who.id(), &reason, ordered)
-        .await
-        .map_err(agent_err)?;
+    let (st, env, by) = (s.clone(), b.environment.clone(), who.id());
+    let v = to_the_end(async move {
+        agent(&st)
+            .deploy(&release, &env, &by, &reason, ordered)
+            .await
+    })
+    .await?;
     s.events.emit(
         "env.deployed",
         json!({"environment": b.environment, "release": b.release,
@@ -447,10 +462,8 @@ pub async fn approve(
             message: "production deployments are approved by a human in the app".into(),
         });
     }
-    let v = agent(&s)
-        .approve_and_run(&k, &who.id())
-        .await
-        .map_err(agent_err)?;
+    let (st, key, by) = (s.clone(), k.clone(), who.id());
+    let v = to_the_end(async move { agent(&st).approve_and_run(&key, &by).await }).await?;
     s.events.emit(
         "env.deployed",
         json!({"deployment": k, "deployed": v["deployed"]}),
@@ -464,12 +477,141 @@ pub async fn retry(
     Extension(who): Extension<Principal>,
     Path(k): Path<String>,
 ) -> ApiResult<Value> {
-    let v = agent(&s).run(&k, &who.id()).await.map_err(agent_err)?;
+    let (st, key, by) = (s.clone(), k.clone(), who.id());
+    let v = to_the_end(async move { agent(&st).run(&key, &by).await }).await?;
     s.events.emit(
         "env.deployed",
         json!({"deployment": k, "deployed": v["deployed"]}),
     );
     Ok(Json(v))
+}
+
+/// Running a deployment's scripts is for a person, or an agent user a person made a worker.
+async fn runs_scripts(s: &AppState, who: &Principal) -> Result<(), ApiError> {
+    if (who.is_human() && who.session.is_none()) || s.store.worker_identity(who).await?.is_some() {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "a deployment's scripts are run by a person, or by an agent user marked as a worker",
+    ))
+}
+
+/// A machine of the customer's takes a deployment that waits for one (D-190): the answer is
+/// the scripts to run there. It takes nothing else, and no stored credential.
+pub async fn take(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(k): Path<String>,
+) -> ApiResult<Value> {
+    runs_scripts(&s, &who).await?;
+    let v = agent(&s).take(&k, &who.id()).await.map_err(agent_err)?;
+    s.events.emit("env.deployed", json!({"deployment": k}));
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct ReportBody {
+    /// How a deployment this caller took ended. Left out: only values are added.
+    #[serde(default)]
+    pub ok: Option<bool>,
+    #[serde(default)]
+    pub steps: Vec<Value>,
+    /// Values measured elsewhere, such as a share of traffic. Kept with the deployment;
+    /// Kodehub does not act on them.
+    #[serde(default)]
+    pub values: serde_json::Map<String, Value>,
+}
+
+/// Report on a deployment: how the scripts on the customer's machine ended, or values someone
+/// measured.
+pub async fn report(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(k): Path<String>,
+    Json(b): Json<ReportBody>,
+) -> ApiResult<Value> {
+    let size = serde_json::to_string(&(&b.steps, &b.values)).map_or(0, |t| t.len());
+    if size > 256 * 1024 {
+        return Err(ApiError::bad_request("a report is at most 256 KB"));
+    }
+    if !b.values.is_empty() {
+        s.store
+            .deploy_log(
+                &k,
+                "reported",
+                "ok",
+                json!({"by": who.id(), "values": b.values}),
+            )
+            .await?;
+    }
+    let v = match b.ok {
+        Some(ok) => {
+            runs_scripts(&s, &who).await?;
+            let (st, key, by) = (s.clone(), k.clone(), who.id());
+            let detail = json!({"by": by, "steps": b.steps});
+            to_the_end(async move { agent(&st).report(&key, ok, detail, &by).await }).await?
+        }
+        None if b.values.is_empty() => {
+            return Err(ApiError::bad_request(
+                "a report says how the deployment ended (`ok`), or gives `values`",
+            ))
+        }
+        None => json!({"deployment": s.store.get_deployment(&k).await?}),
+    };
+    s.events.emit("env.deployed", json!({"deployment": k}));
+    Ok(Json(v))
+}
+
+/// A person gives up on a deployment that has not ended. What a script already did stays done.
+pub async fn cancel(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Extension(who): Extension<Principal>,
+    Path(k): Path<String>,
+) -> ApiResult<Value> {
+    crate::require_ui(&s, &headers)?;
+    let (st, key, by) = (s.clone(), k.clone(), who.id());
+    let v = to_the_end(async move { agent(&st).cancel(&key, &by).await }).await?;
+    s.events.emit("env.deployed", json!({"deployment": k}));
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct ScriptBody {
+    /// `before`, `deploy` or `after`.
+    pub step: String,
+    pub script: String,
+}
+
+/// An agent writes a deploy script (D-190). It runs only once a person who may change the
+/// environments has read it and put it to use, on the Configuration graph.
+pub async fn propose_script(
+    State(s): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(env): Path<String>,
+    Json(b): Json<ScriptBody>,
+) -> ApiResult<Value> {
+    s.store
+        .propose_script(&env, &b.step, Some(&b.script), &who.id())
+        .await?;
+    s.events.emit(
+        "env.deployed",
+        json!({"environment": env, "proposed": b.step}),
+    );
+    Ok(Json(json!({"proposed": b.step, "environment": env,
+               "next": "a person reads it on the Configuration graph and uses or discards it"})))
+}
+
+/// A person is done with a proposed script (it was put to use, or it is discarded).
+pub async fn discard_script(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Extension(who): Extension<Principal>,
+    Path((env, step)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    crate::require_ui(&s, &headers)?;
+    s.store.propose_script(&env, &step, None, &who.id()).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 /// Roll an environment back to the release it ran before (gated).
@@ -480,10 +622,8 @@ pub async fn rollback(
     Path(env): Path<String>,
 ) -> ApiResult<Value> {
     crate::require_ui(&s, &headers)?;
-    let v = agent(&s)
-        .rollback(&env, &who.id())
-        .await
-        .map_err(agent_err)?;
+    let (st, e, by) = (s.clone(), env.clone(), who.id());
+    let v = to_the_end(async move { agent(&st).rollback(&e, &by).await }).await?;
     s.events.emit(
         "env.deployed",
         json!({"environment": env, "rollback": true, "release": v["rolled_back_to"]}),

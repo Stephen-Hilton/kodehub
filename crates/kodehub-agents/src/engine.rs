@@ -116,14 +116,20 @@ impl Engine {
     /// else the agent default (the `agent_backend` setting and the default credential).
     async fn own_choice(&self, role: Option<&str>) -> (Option<String>, Option<String>) {
         let Some(r) = role else { return (None, None) };
-        if kodehub_store::request_project().is_none() {
-            return (None, None);
-        }
-        let Ok(doc) = self.store.agent(r).await else {
+        let Some(p) = kodehub_store::request_project() else {
             return (None, None);
         };
+        // the type's own, else what the project's owner or this hub set for it (D-188)
+        let scope = format!("project:{p}");
+        let (Ok(t), Ok(layers)) = (
+            self.store.agent(r).await,
+            self.store.agent_layers(&scope).await,
+        ) else {
+            return (None, None);
+        };
+        let doc = layers.runs_on(&t);
         let text = |k: &str| {
-            doc[k]
+            doc[k]["value"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -226,6 +232,20 @@ impl Engine {
         (self.emit)("proposal.updated", json!({"key": cs}));
     }
 
+    /// The start-up prompt of a role: its agent type's, with every layer's changes (D-188). A
+    /// role that is no agent type of its own (the tester, the environment manager) has only
+    /// the prompt Kodehub ships.
+    async fn system_of(&self, role: Role) -> Result<String> {
+        if kodehub_store::request_project().is_some() {
+            let t = crate::agent_type_of(role.as_str(), role);
+            let doc = crate::roles::agent_type(&self.store, &t).await?;
+            if doc["prompt_file"] == role.as_str() {
+                return Ok(crate::roles::system_for(&self.store, &doc).await?);
+            }
+        }
+        Ok(prompts::system_prompt(role))
+    }
+
     /// Run one agent task and keep its transcript on the proposal.
     async fn call(
         &self,
@@ -238,7 +258,7 @@ impl Engine {
         let model = self.config.read().await.model_for(role.as_str());
         let task = AgentTask {
             role,
-            system: prompts::system_prompt(role),
+            system: self.system_of(role).await?,
             input,
             schema,
             model,
@@ -682,7 +702,7 @@ impl Engine {
             .unwrap_or_else(|| "claude-sonnet-5-5".to_string());
         let task = AgentTask {
             role: crate::roles::tool_role(&doc),
-            system: crate::roles::system_for(&doc),
+            system: crate::roles::system_for(&self.store, &doc).await?,
             input,
             schema: crate::roles::actions_schema(),
             model,
@@ -791,7 +811,7 @@ impl Engine {
             .to_string();
         let task = AgentTask {
             role: Role::Documentation,
-            system: crate::roles::system_for(&doc),
+            system: crate::roles::system_for(&self.store, &doc).await?,
             input: text,
             schema: schemas::document(),
             model,

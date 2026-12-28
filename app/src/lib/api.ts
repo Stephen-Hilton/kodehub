@@ -213,6 +213,14 @@ export const localId = (id: string) => {
 };
 
 /** Base URL: same origin in the browser (Vite proxy / static serving); explicit in Tauri. */
+/** What one layer changes in a prompt (D-188). */
+export interface PromptChange { mode: "wrap" | "adjust" | "replace"; prefix?: string; suffix?: string; edits?: { find: string; replace: string }[]; text?: string }
+export interface AgentLayer {
+  name: string; scope: string; inherited: string; own: PromptChange | null; full: string; can_edit: boolean;
+  layers: { scope: string; mode: string; missed: string[] }[];
+  runs_on: Record<"model" | "backend" | "credential", { value: string; source: string } | undefined>;
+}
+
 export function apiBase(): string {
   const w = window as Json;
   const override = (() => {
@@ -391,6 +399,9 @@ export const api = {
     call<Json>("DELETE", `/api/edges/${collection}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   agentTypes: () => call<{ agents: Json[]; permissions: { name: string; description: string }[] }>("GET", "/api/agent-types"),
   putAgentType: (name: string, patch: Json) => call<Json>("PUT", `/api/agent-types/${encodeURIComponent(name)}`, patch),
+  /** One agent type at one scope: what it inherits, this scope's own change, and the result. */
+  agentLayer: (scope: string, name: string) => call<AgentLayer>("GET", `/api/scopes/${encodeURIComponent(scope)}/agent-types/${encodeURIComponent(name)}`),
+  putAgentLayer: (scope: string, name: string, patch: Json) => call<AgentLayer>("PUT", `/api/scopes/${encodeURIComponent(scope)}/agent-types/${encodeURIComponent(name)}`, patch),
   agentTypePrompt: (name: string) => call<{ name: string; builtin: string; full: string }>("GET", `/api/agent-types/${encodeURIComponent(name)}/prompt`),
   // layered settings, credentials, agent users and tokens
   scopeSettings: (scope: string) => call<Json>("GET", `/api/scopes/${scope}/settings`),
@@ -521,12 +532,16 @@ export const api = {
   hotfix: (id: string, name?: string) => call<Release>("POST", `/api/releases/${releaseKey(id)}/hotfix`, { name }),
   diff: (a: string, b: string) => call<Json>("GET", `/api/releases/${releaseKey(a)}/diff/${releaseKey(b)}`),
   environments: () => call<Json[]>("GET", "/api/environments"),
-  deployments: (environment?: string) => call<Json[]>("GET", `/api/deployments${environment ? `?environment=${environment}` : ""}`),
+  deployments: (environment?: string) => call<Json[]>("GET", `/api/deployments${environment ? `?environment=${encodeURIComponent(environment)}` : ""}`),
+  deployment: (key: string) => call<Json>("GET", `/api/deployments/${key}`),
+  /** Give up on a deployment that has not ended. */
+  cancelDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/cancel`),
+  discardScript: (env: string, step: string) => call<Json>("DELETE", `/api/environments/${encodeURIComponent(env)}/scripts/${step}`),
   deploy: (release: string, environment: string, reason = "promote") =>
     call<Json>("POST", "/api/deployments", { release, environment, reason }),
   approveDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/approve`),
   retryDeployment: (key: string) => call<Json>("POST", `/api/deployments/${key}/retry`),
-  rollback: (env: string) => call<Json>("POST", `/api/environments/${env}/rollback`),
+  rollback: (env: string) => call<Json>("POST", `/api/environments/${encodeURIComponent(env)}/rollback`),
   mcpCommand: () => call<{ command: string; registered?: boolean }>("GET", "/api/terminal/mcp-command"),
   // documentation (build spec A11, C6)
   /** The project page: one document, read by key, with its cached HTML. Nothing else. */

@@ -72,16 +72,23 @@ pub struct RunBody {
     pub token: Option<String>,
 }
 
-/// The code graph an environment runs: the lowest environment (dev) = the current project
-/// version; others = the release most recently deployed there.
+/// The code graph an environment runs: where releases start = the open release as it is now;
+/// others = the release most recently deployed there.
 pub async fn graph_for_env(
     s: &AppState,
     env: &str,
 ) -> Result<(CodeGraph, Option<String>), ApiError> {
-    let lowest = s.store.env_defs().await?.first().map(|e| e.name.clone());
-    if lowest.as_deref() == Some(env) || env == "dev" {
-        return Ok((s.store.load_code_graph().await?, None));
-    }
+    let plan = s.store.env_plan().await?;
+    let known = Some(env).filter(|e| plan.get(e).is_some());
+    let Some(env) = known.filter(|e| !plan.is_entry(e)) else {
+        // clients of before D-190 name `dev` without looking
+        return match Some(env).filter(|e| known.is_none() && *e != "dev") {
+            Some(e) => Err(ApiError::bad_request(format!(
+                "there is no environment `{e}`"
+            ))),
+            None => Ok((s.store.load_code_graph().await?, None)),
+        };
+    };
     match s.store.current_deployments(env).await?.first() {
         Some(d) => {
             let pv = d["release"].as_str().unwrap_or_default().to_string();
@@ -94,8 +101,12 @@ pub async fn graph_for_env(
 }
 
 pub async fn run_now(State(s): State<AppState>, Json(b): Json<RunBody>) -> ApiResult<Value> {
-    let env = b.environment.unwrap_or_else(|| "dev".into());
     let key = crate::routes::graph::resolve_symbol(&s, &b.symbol).await?;
+    let env = match b.environment {
+        Some(e) => e,
+        // where releases start: the open release as it is now
+        None => (s.store.env_plan().await?.first()).map_or("dev".into(), |e| e.name.clone()),
+    };
     let (g, release) = graph_for_env(&s, &env).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<kodehub_runner::OutputLine>();
     let ev = s.events.clone();

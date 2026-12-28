@@ -64,7 +64,6 @@ test("an agent of the team opens its settings: backend, login, model, size besid
   const size = (await box.getByTestId("agent-compute-select").boundingBox())!;
   expect(Math.abs(cap.y - size.y)).toBeLessThan(40);
   await fieldsClear(box);
-  await box.getByTestId("agent-show-builtin").click();
   await expect(box.getByTestId("agent-builtin-prompt")).toContainText("Role:");
   await shot(page, "s13-agent.png");
   // a model on the type, then back to the default

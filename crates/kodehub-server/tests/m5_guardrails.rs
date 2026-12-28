@@ -6,8 +6,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use kodehub_agents::{EngineOptions, RecordedBackend};
+use kodehub_agents::{AgentBackend, AgentOutput, AgentTask, EngineOptions, RecordedBackend};
 use serde_json::{json, Value};
+
+/// The recorded answers, noting the prompt each role was started with.
+struct Noting(
+    Arc<RecordedBackend>,
+    std::sync::Mutex<Vec<(String, String)>>,
+);
+
+#[async_trait::async_trait]
+impl AgentBackend for Noting {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    async fn run(&self, task: &AgentTask) -> kodehub_agents::Result<AgentOutput> {
+        let role = task.role.as_str().to_string();
+        self.1.lock().unwrap().push((role, task.system.clone()));
+        self.0.run(task).await
+    }
+}
 
 const VC_BODY: &str = "match store.find_user(username) {\n    Some(user) if verify_password(password, &user.password_hash) => {\n        AuthResult::Authenticated {\n            username: user.username,\n        }\n    }\n    _ => AuthResult::InvalidCredentials,\n}";
 
@@ -56,7 +74,8 @@ async fn coder_cannot_touch_tests_and_out_of_plan_changes_need_reapproval() {
         {"role": "reviewer", "output": {"verdict": "approve", "summary": "ok", "findings": []}}
     ]});
     let backend = Arc::new(RecordedBackend::from_value(&rec).unwrap());
-    let b2 = backend.clone();
+    let noting = Arc::new(Noting(backend.clone(), Default::default()));
+    let b2 = noting.clone();
     let t = TestServer::start_with("guard", move |st, _| {
         kodehub_server::install_agents(st, "http://127.0.0.1:1", EngineOptions::default());
         let e = Arc::try_unwrap(st.engine.take().unwrap()).ok().unwrap();
@@ -68,6 +87,13 @@ async fn coder_cannot_touch_tests_and_out_of_plan_changes_need_reapproval() {
     t.ok("POST", "/api/seed", Some(json!({"path": seed_path()})))
         .await;
     t.ok("POST", "/api/tests/run", None).await;
+    // what a project tells its coding agents reaches them (D-188)
+    t.uok(
+        "PUT",
+        "/api/agent-types/coding",
+        Some(json!({"prompt": "Never use unwrap."})),
+    )
+    .await;
     t.uok("POST", "/api/requirements/r1-generic-failure/edge_cases", Some(json!({"description": "whitespace username", "input": {"username": " "}, "expected": "invalid_credentials"}))).await;
     let mut k = String::new();
     for _ in 0..80 {
@@ -100,6 +126,13 @@ async fn coder_cannot_touch_tests_and_out_of_plan_changes_need_reapproval() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    let told = noting.1.lock().unwrap().clone();
+    assert!(told
+        .iter()
+        .any(|(r, p)| r == "coder" && p.ends_with("Never use unwrap.")));
+    assert!(told
+        .iter()
+        .all(|(r, p)| r == "coder" || !p.contains("Never use unwrap.")));
     let cs = state_of(&t, &k).await;
     assert_eq!(cs["state"], "planned", "{}", cs["activity"]);
     assert!(cs["plan"]["changes"]
