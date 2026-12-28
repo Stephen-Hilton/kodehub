@@ -345,22 +345,24 @@ test("every documentable node has a documentation button that opens its document
   await expect(overlay.getByTestId("doc-html")).toContainText("Authentication");
   await page.keyboard.press("Escape");
 
-  // -- the Configuration graph: the project node and each release node --
+  // -- the Configuration graph: the project node; a release has its document in its own dialog --
   await page.getByTestId("tab-configuration").click();
   await expect(page.getByTestId("config-graph")).toBeVisible();
   const projectDoc = page.getByTestId("cfg-doc-project");
   await expect(projectDoc).toHaveAttribute("data-doc-state", "current");
-  await expect(page.getByTestId("cfg-doc-0.1.0")).toHaveAttribute("data-doc-state", "current");
   await projectDoc.click();
   const cfgOverlay = page.getByTestId("cfg-overlay-doc");
   await expect(cfgOverlay.getByTestId("doc-html").locator("h1")).toBeVisible();
   await expect(cfgOverlay.getByTestId("doc-html")).toContainText("Philosophy");
   await page.keyboard.press("Escape");
-  await page.getByTestId("cfg-doc-0.1.0").click();
-  await expect(cfgOverlay.getByTestId("doc-not-final")).toBeVisible();
-  await expect(cfgOverlay.getByTestId("doc-html").locator("h1")).toContainText("0.1.0");
+  await page.getByTestId("tab-releases").click();
+  await page.getByTestId("releases-row-0.1.0").click();
+  const release = page.getByTestId("release-lightbox");
+  await release.getByTestId("release-doc").click();
+  await expect(release.getByTestId("doc-not-final")).toBeVisible();
+  await expect(release.getByTestId("doc-html").locator("h1")).toContainText("0.1.0");
   // from an overlay, the same document as its own page
-  await cfgOverlay.locator('[data-testid^="doc-open-page-contexts/"]').first().click();
+  await release.locator('[data-testid^="doc-open-page-contexts/"]').first().click();
   await expect(page.getByTestId("doc-page")).toBeVisible();
   await expect(page.getByTestId("doc-page").locator(".doc-title")).toHaveText("Authentication");
 });

@@ -1,6 +1,6 @@
 // UI improvements, sections 11 and 13: the Work queue, and the agents' settings.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { shot, signIn } from "./session";
+import { shot, signIn, token } from "./session";
 
 test.beforeEach(async ({ page }) => {
   await signIn(page);
@@ -27,16 +27,28 @@ async function fieldsClear(box: Locator) {
 const hover = async (page: Page, l: Locator) => { await l.hover(); await page.waitForTimeout(2300); };
 
 test("the tab, its heading and the page title say Work queue; the empty state explains itself", async ({ page }) => {
-  await expect(page.getByTestId("tab-work")).toHaveText("Work queue");
-  await expect(page.getByTestId("work-screen").locator("h2")).toHaveText("Work queue");
-  await expect(page).toHaveTitle(/^Work queue · Kodehub/);
-  await expect(page.getByTestId("live-agents-empty")).toContainText("kodehub agent start");
-  await expect(page.getByTestId("work-login")).toBeVisible();
-  // each tab of the agent team says what it holds
-  await expect(page.getByTestId("tab-about")).toContainText("Changes the agents propose");
-  await page.getByTestId("tab-decisions").click();
-  await expect(page.getByTestId("tab-about")).toContainText("Choices agents and people made");
-  await shot(page, "s11-work.png");
+  // a queue nothing has ever been in: the shared test project keeps settled overlaps of other tests
+  const headers = { authorization: `Bearer ${token}` };
+  const made = await page.request.post("/api/projects", { headers, data: { name: `Empty queue ${Date.now()}` } });
+  expect(made.ok(), await made.text()).toBe(true);
+  const id = (await made.json()).id as string;
+  try {
+    await page.addInitScript((p) => localStorage.setItem("kodehub.project", p), id);
+    await page.reload();
+    await expect(page.getByTestId("work-screen")).toBeVisible();
+    await expect(page.getByTestId("tab-work")).toHaveText("Work queue");
+    await expect(page.getByTestId("work-screen").locator("h2")).toHaveText("Work queue");
+    await expect(page).toHaveTitle(/^Work queue · Kodehub/);
+    await expect(page.getByTestId("live-agents-empty")).toContainText("kodehub agent start");
+    await expect(page.getByTestId("work-login")).toBeVisible();
+    // each tab of the agent team says what it holds
+    await expect(page.getByTestId("tab-about")).toContainText("Changes the agents propose");
+    await page.getByTestId("tab-decisions").click();
+    await expect(page.getByTestId("tab-about")).toContainText("Choices agents and people made");
+    await shot(page, "s11-work.png");
+  } finally {
+    expect((await page.request.delete(`/api/projects/${id}`, { headers })).ok()).toBe(true);
+  }
 });
 
 test("an agent of the team opens its settings: backend, login, model, size beside how many, the built-in prompt", async ({ page }) => {

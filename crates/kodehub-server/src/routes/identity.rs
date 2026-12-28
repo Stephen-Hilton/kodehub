@@ -59,11 +59,7 @@ pub async fn status(State(s): State<AppState>) -> ApiResult<Value> {
     ))
 }
 
-pub async fn register(State(s): State<AppState>, Json(b): Json<Register>) -> ApiResult<Value> {
-    let st = status(State(s.clone())).await?.0;
-    if st["open_registration"] != true {
-        return Err(forbid("registration is closed; ask an admin"));
-    }
+async fn create_account(s: &AppState, b: &Register) -> Result<Value, ApiError> {
     let email = b.email.as_deref().map(str::trim).filter(|e| !e.is_empty());
     if let Some(e) = email {
         if !kodehub_store::identity::valid_email(e) {
@@ -84,6 +80,15 @@ pub async fn register(State(s): State<AppState>, Json(b): Json<Register>) -> Api
         let key = user["key"].as_str().unwrap_or_default().to_string();
         user = s.store.set_user_email(&key, email).await?;
     }
+    Ok(user)
+}
+
+pub async fn register(State(s): State<AppState>, Json(b): Json<Register>) -> ApiResult<Value> {
+    let st = status(State(s.clone())).await?.0;
+    if st["open_registration"] != true {
+        return Err(forbid("registration is closed; ask an admin"));
+    }
+    let user = create_account(&s, &b).await?;
     let (token, _) = s.store.login(&b.username, &b.password).await?;
     Ok(Json(json!({"token": token, "user": user})))
 }
@@ -230,11 +235,33 @@ pub async fn delete_me(
     Ok(Json(json!({"deleted": p.id()})))
 }
 
+#[derive(Deserialize)]
+pub struct UsersQ {
+    /// `all=true`: every account with whether it is an admin or blocked (a system admin only).
+    #[serde(default)]
+    pub all: bool,
+}
+
 pub async fn users(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
+    Query(q): Query<UsersQ>,
 ) -> ApiResult<Value> {
     human(&p)?;
+    if q.all {
+        system_admin(&p)?;
+        let rows = s
+            .store
+            .db
+            .aql_raw(
+                "FOR u IN users FILTER u.kind == 'human' SORT u.username
+                   RETURN {key: u._key, display_name: u.display_name, created_at: u.created_at,
+                           is_admin: u.is_admin == true, disabled: u.disabled == true}",
+                json!({}),
+            )
+            .await?;
+        return Ok(Json(json!(rows)));
+    }
     let rows = s
         .store
         .db
@@ -245,6 +272,43 @@ pub async fn users(
         )
         .await?;
     Ok(Json(json!(rows)))
+}
+
+fn system_admin(p: &Principal) -> Result<(), ApiError> {
+    if p.is_human() && p.is_admin {
+        return Ok(());
+    }
+    Err(forbid(
+        "only a system admin, signed in as a person, manages accounts",
+    ))
+}
+
+/// A system admin adds an account for someone, also when sign-up is closed (D-187). The person
+/// changes the first password under Security.
+pub async fn add_user(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<Register>,
+) -> ApiResult<Value> {
+    system_admin(&p)?;
+    Ok(Json(create_account(&s, &b).await?))
+}
+
+/// Block an account or let it in again (a system admin only). Nothing it made is removed.
+pub async fn set_disabled(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(user): Path<String>,
+    Json(b): Json<Disable>,
+) -> ApiResult<Value> {
+    system_admin(&p)?;
+    let user = user.trim().to_ascii_lowercase();
+    if user == p.user && b.disabled {
+        return Err(ApiError::conflict("you cannot block your own account"));
+    }
+    s.store.get_user(&user).await?;
+    s.store.set_user_disabled(&p, &user, b.disabled).await?;
+    Ok(Json(json!({"user": user, "disabled": b.disabled})))
 }
 
 #[derive(Deserialize)]

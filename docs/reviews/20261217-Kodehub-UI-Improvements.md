@@ -508,3 +508,14 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
   Releases are yellow lines (faint for patches), changes are ticks. Replaces *Undo expiry* from a
   past release (18.3), which did not work in a project with a single release. Requirements and
   test results are still shown as they are today. *Done (D-186).*
+
+## 19. Configuration in boxes, and Admin
+
+- **19.1 Boxes** — Agents, Ephemeral containers, Environments, Data storage, Users and Credentials
+  are boxes with their nodes inside. *Done (D-187).*
+- **19.2 Environments are setup only** — no release nodes; add, order and remove environments.
+  Everything done to a release or a deployment is on the Releases tab. *Done (D-187).*
+- **19.3 Users and credentials** — who has access and as what; one node per credential with lines to
+  the agents that use it. *Done (D-187).*
+- **19.4 Admin tab** — defaults for my projects, an organization's or this hub's; people;
+  organizations. *Done (D-187).*

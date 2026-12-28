@@ -88,7 +88,9 @@ test("pause all work stops new claims, clearing it resumes; a release is downloa
     a.action === "set_claiming" && a.params.scope === `project:${project}` && a.params.claiming === "resumed")).toBeTruthy();
 
   // a release is handed back as a download, from its node
-  await openCfg(page, "0.1.0");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("tab-releases").click();
+  await page.getByTestId("releases-row-0.1.0").click();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     page.getByTestId("download-0.1.0").click(),

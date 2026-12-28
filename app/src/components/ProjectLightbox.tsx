@@ -27,8 +27,9 @@ export function ProjectLightbox({ project, name, mission, onClose, onConfigurati
   const openPage: OpenPage = useCallback((node, release) => { onClose(); onOpenPage(node, release); }, [onClose, onOpenPage]);
   const current = releases?.find((r) => r.current);
   const settings: { id: string; title: string; what: string }[] = [
-    { id: "project", title: "Project settings", what: "Who can see and change the project, blind review, negotiation rounds, the agent backend, pausing all work." },
-    { id: "releases", title: "Releases and environments", what: "Every release, where each is deployed, and promotion between environments." },
+    { id: "project", title: "Project settings", what: "Blind review, negotiation rounds, the agent backend, pausing all work." },
+    { id: "users", title: "Users", what: "Who can see and change the project, and what each may do." },
+    { id: "environments", title: "Environments", what: "Where releases run, in which order, and which need a person's sign-off." },
     { id: "git", title: "Git sync", what: "Whether and how often the project is written to a Git repository." },
   ];
   return (

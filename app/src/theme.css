@@ -884,3 +884,12 @@ button.onto-cluster { background: transparent; color: inherit; font: inherit; fo
 .tpl-dup { font-size: 12.5px; color: #fdba74; background: rgba(251,146,60,0.08); border: 1px solid rgba(251,146,60,0.35); border-radius: 8px; padding: 6px 8px; }
 .tpl-warn { padding: 6px 8px; border-radius: 8px; background: rgba(45,212,191,0.07); border: 1px solid rgba(45,212,191,0.35); }
 .tpl-sec { gap: 10px; }
+
+/* Admin tab and the shared-defaults graph (D-187) */
+.topnav .admin-btn { margin-left: 4px; border-left: 1px solid var(--line); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding-left: 14px; }
+.topnav .admin-btn.on { color: var(--text); background: var(--accent-soft); border-radius: var(--radius-sm); }
+.admin-screen .chip { cursor: pointer; height: 26px; padding: 0 12px; }
+.admin-screen .chip.on { background: var(--accent-soft); color: var(--text); border-color: var(--accent); }
+.config-screen.embedded { padding: 0; min-height: 460px; overflow: visible; }
+.release-doc { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.release-doc summary { cursor: pointer; font-weight: 600; }

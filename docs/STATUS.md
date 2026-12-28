@@ -8,7 +8,16 @@ This file says what is built and what shows it. The governing documents are the 
 first, D-076 onwards for the build spec). The v0.1 pilot underneath is described further
 down, as it was written then.
 
-## Latest: the timeline (D-186), 2026-12-26
+## Latest: Configuration in boxes, and the Admin tab (D-187), 2026-12-28
+
+Green: format, lint, terms, packaging, layers, no-model, unit tests, 89 web unit tests, and the
+server's suite (113). In `app/e2e`, the tests of this change pass, and so do those it moved from
+the graph to the Releases tab. 24 older Playwright tests still fail, all of which failed before
+it. Deployed to the hub: its smoke test passes, and its 55 browser tests (`app/cluster`) pass, two
+of them after the tests were corrected. Not run: the suites through the two gateways, the MCP
+drift check and the Kind cluster check.
+
+## Before that: the timeline (D-186), 2026-12-26
 
 Every suite of `make check` was run (in parallel, not as one `make check`) on this change. Green:
 format, lint, terms, packaging, layers, no-model, MCP drift, 200 unit tests, 80 web unit tests,

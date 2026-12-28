@@ -4,7 +4,9 @@
 // once its approver approves it, it is released (and frozen).
 import { useEffect, useMemo, useState } from "react";
 import { api, type BugTest, type Json, type Release, type Requirement } from "../lib/api";
-import { compareReleases } from "../lib/releases";
+import { compareReleases, parseLabel } from "../lib/releases";
+import { DocBody, type OpenPage } from "../components/DocView";
+import { EnvDeployments, ReleaseActions } from "../components/ReleaseActions";
 import { useToast } from "../components/Toasts";
 import { Help } from "../components/Help";
 import { LbTitle, Modal, Pill, type Tone } from "../components/ui";
@@ -41,10 +43,11 @@ export function bumped(all: { major: number; minor: number; patch: number; prere
   return { major: top.major, minor: top.minor, patch: top.patch + 1 };
 }
 
-export function ReleasesScreen({ versions, environments, me, onChanged }: { versions: Release[]; environments: Json[]; me: Json | null; onChanged: () => void }) {
+export function ReleasesScreen({ versions, environments, me, onChanged, onOpenDocPage }: { versions: Release[]; environments: Json[]; me: Json | null; onChanged: () => void; onOpenDocPage?: OpenPage }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [env, setEnv] = useState<string | null>(null);
   const shown = useMemo(() => {
     const list = [...versions].sort((a, b) => compareReleases(b, a) || b.number - a.number);
     if (filter === "running") return list.filter((r) => r.running_in?.length);
@@ -52,7 +55,9 @@ export function ReleasesScreen({ versions, environments, me, onChanged }: { vers
     if (filter === "frozen") return list.filter((r) => r.state === "frozen");
     return list;
   }, [versions, filter]);
-  const envOrder = environments.map((e) => String(e.name ?? e._key));
+  const envs = useMemo(() => [...environments].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), [environments]);
+  const envOrder = envs.map((e) => String(e.name ?? e._key));
+  const openEnv = envs.find((e) => e.name === env);
   return (
     <div className="screen releases-screen" data-testid="releases-screen">
       <div className="screen-head">
@@ -72,7 +77,7 @@ export function ReleasesScreen({ versions, environments, me, onChanged }: { vers
           const r = versions.find((v) => v.running_in?.includes(e));
           return (
             <div key={e} className="env-cell" data-testid={`releases-env-${e}`}>
-              <span className="faint">{e.toUpperCase()}</span>
+              <button type="button" className="link-btn" title={`Deployments into ${e.toUpperCase()}: promote, approve, roll back`} onClick={() => setEnv(e)} data-testid={`releases-env-open-${e}`}>{e.toUpperCase()}</button>
               {r ? <button type="button" className="link-btn mono" onClick={() => setOpen(r._id)}>{r.label}</button> : <span className="faint">nothing yet</span>}
             </div>
           );
@@ -97,8 +102,13 @@ export function ReleasesScreen({ versions, environments, me, onChanged }: { vers
         </tbody>
       </table>
       <BugTests />
-      <p className="faint releases-note">The {CONFIGURATION_LABEL} graph shows the releases as one node with each release below it. With hundreds of releases that will not scale: the graph shape is to be revisited (UI review 15.3).</p>
-      {open && <ReleaseLightbox id={open} me={me} onClose={() => setOpen(null)} onChanged={onChanged} />}
+      {open && <ReleaseLightbox id={open} me={me} onOpenDocPage={onOpenDocPage} versions={versions} envs={envs} onClose={() => setOpen(null)} onChanged={onChanged} />}
+      {openEnv && (
+        <Modal onClose={() => setEnv(null)} width={560} testid="env-lightbox" title={<LbTitle icon="environment" type="Environment" name={env!.toUpperCase()}
+          sub={`What runs here, and deployments into it. How it is set up is on the ${CONFIGURATION_LABEL} graph.`} />}>
+          <EnvDeployments env={openEnv} envs={envs} versions={versions} onChanged={onChanged} />
+        </Modal>
+      )}
       {creating && <NewReleaseLightbox versions={versions} onClose={() => setCreating(false)} onCreated={(r) => { setCreating(false); onChanged(); setOpen(r._id); }} />}
     </div>
   );
@@ -179,7 +189,8 @@ const addrText = (a: string, reqs: Requirement[]) => {
 
 function NewReleaseLightbox({ versions, onClose, onCreated }: { versions: Release[]; onClose: () => void; onCreated: (r: Release) => void }) {
   const toast = useToast();
-  const [bump, setBump] = useState<Bump>("minor");
+  const [bump, setBump] = useState<Bump | "other">("minor");
+  const [typed, setTyped] = useState("");
   const [name, setName] = useState("");
   const [addr, setAddr] = useState<string[]>([]);
   const [runs, setRuns] = useState(3);
@@ -188,8 +199,10 @@ function NewReleaseLightbox({ versions, onClose, onCreated }: { versions: Releas
   const [busy, setBusy] = useState(false);
   const { reqs, bugs } = useAddressable();
   useEffect(() => { api.users().then(setUsers).catch(() => setUsers([])); }, []);
-  const n = bumped(versions, bump);
-  const label = `${n.major}.${n.minor}.${n.patch}`;
+  const own = bump === "other" ? parseLabel(typed) : null;
+  const n = bump === "other" ? own ?? bumped(versions, "minor") : bumped(versions, bump);
+  const label = bump === "other" ? (own ? typed.trim() : "…") : `${n.major}.${n.minor}.${n.patch}`;
+  const taken = versions.some((v) => v.label.split("+")[0] === label.split("+")[0]);
   const cur = versions.find((v) => v.current && v.state === "open");
   const toggle = (a: string) => setAddr((l) => (l.includes(a) ? l.filter((x) => x !== a) : [...l, a]));
   const create = async () => {
@@ -206,7 +219,7 @@ function NewReleaseLightbox({ versions, onClose, onCreated }: { versions: Releas
     <Modal onClose={onClose} width={720} testid="release-create" title={<LbTitle icon="release" type="New release" name={<span className="mono" data-testid="release-create-label">{label}</span>} />}
       foot={<><span className="faint" style={{ flex: 1 }}>Opening it freezes {cur ? cur.label : "the open release"} and moves its unfinished work into {label}.</span>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn primary" disabled={busy} data-testid="release-create-go" onClick={create}>Open {label}</button></>}>
+        <button type="button" className="btn primary" disabled={busy || taken || (bump === "other" && !own)} data-testid="release-create-go" onClick={create}>Open {label}</button></>}>
       <div className="release-steps">
         <section>
           <div className="cfg-section-title">1 · What kind of release</div>
@@ -222,6 +235,14 @@ function NewReleaseLightbox({ versions, onClose, onCreated }: { versions: Releas
               );
             })}
           </div>
+          <label className="check-row" style={{ marginTop: 8 }}><input type="radio" name="kh-release-bump" checked={bump === "other"} onChange={() => setBump("other")} data-testid="release-bump-other" />
+            <span>Another number, such as a pre-release</span></label>
+          {bump === "other" && (
+            <div className="row" style={{ marginTop: 6 }}>
+              <input className={`input mono ${typed && (!own || taken) ? "invalid" : ""}`} style={{ width: 240 }} autoFocus placeholder="1.2.3 or 1.2.3-beta.1" value={typed} onChange={(e) => setTyped(e.target.value)} data-testid="release-create-other" name="kh-release-other" autoComplete="off" />
+              {typed && (!own || taken) && <span className="field-error" data-testid="release-other-error">{taken ? "already used" : "major.minor.patch, then optionally -beta.1 and +build"}</span>}
+            </div>
+          )}
         </section>
         <section>
           <div className="cfg-section-title">2 · Name <span className="faint">(optional)</span></div>
@@ -261,7 +282,7 @@ function NewReleaseLightbox({ versions, onClose, onCreated }: { versions: Releas
   );
 }
 
-function ReleaseLightbox({ id, me, onClose, onChanged }: { id: string; me: Json | null; onClose: () => void; onChanged: () => void }) {
+function ReleaseLightbox({ id, me, versions, envs, onClose, onChanged, onOpenDocPage }: { onOpenDocPage?: OpenPage; id: string; me: Json | null; versions: Release[]; envs: Json[]; onClose: () => void; onChanged: () => void }) {
   const toast = useToast();
   const [d, setD] = useState<Detail | null>(null);
   const { reqs } = useAddressable();
@@ -269,6 +290,7 @@ function ReleaseLightbox({ id, me, onClose, onChanged }: { id: string; me: Json 
   const load = () => api.release(id).then((r) => setD(r as Detail)).catch((e) => toast("error", String(e)));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [id]);
+  const [docs, setDocs] = useState(false);
   const stage: Stage = d?.stage ?? (d ? listStage(d) : "open");
   const approver = d?.promotion?.approver;
   const mine = !approver || approver === me?._key || approver === me?.key;
@@ -287,7 +309,7 @@ function ReleaseLightbox({ id, me, onClose, onChanged }: { id: string; me: Json 
             <dt>Tests</dt><dd>{d.tests ?? 0} · {d.tests_passed ? "all passing" : `${d.tests_not_passed?.length ?? 0} not passing`}</dd>
             <dt>Opened</dt><dd><When at={d.created_at} /></dd>
             {d.frozen_at && <><dt>Frozen</dt><dd><When at={d.frozen_at} /></dd></>}
-            <dt>Root hash</dt><dd className="mono faint">{d.root_hash?.slice(0, 16)}…</dd>
+            <dt>Root hash</dt><dd className="mono faint" title={d.root_hash} data-testid="release-root-hash">{d.root_hash?.slice(0, 16)}…</dd>
           </dl>
           <div className="cfg-section-title" style={{ marginTop: 12 }}>To address</div>
           {d.addresses?.length ? (
@@ -299,6 +321,11 @@ function ReleaseLightbox({ id, me, onClose, onChanged }: { id: string; me: Json 
             </ul>
           ) : <p className="faint">Nothing chosen: it is released on its promotion rule alone.</p>}
           {d.state === "open" && <PromotionEdit d={d} onSaved={load} />}
+          <ReleaseActions v={d} versions={versions} envs={envs} onChanged={() => { onChanged(); load(); }} />
+          <details className="release-doc" onToggle={(e) => setDocs(e.currentTarget.open)}>
+            <summary data-testid="release-doc">Document</summary>
+            {docs && <DocBody key={id} node={id} heading onOpenPage={onOpenDocPage} />}
+          </details>
         </div>
       )}
     </Modal>

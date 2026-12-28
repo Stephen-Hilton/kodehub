@@ -273,7 +273,7 @@ export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
   db_backup_hours: "the Backups node",
   backup_destination: "the Backups node (Where whole-hub backups go)",
   required_worker: "the External agents node (Required worker)",
-  environments: "the environment nodes beside the releases",
+  environments: "the Environments box",
   git_sync_granularity: "the Git sync node (Sync to Git)",
   git_sync_timer_minutes: "the Git sync node (Every (minutes), shown with the timer)",
   git_sync_remote: "the Git sync node (Repository)",
@@ -286,7 +286,7 @@ export const SHOWN_ON_OTHER_NODES: Record<string, string> = {
 export const NOT_SHOWN: Record<string, string> = {
   session_ttl_hours: "belongs to a person's account, not to a project",
   token_max_lifetime_days: "belongs to a person's account, not to a project",
-  open_registration: "applies to the whole installation (app scope only)",
+  open_registration: "applies to the whole installation: on the Admin tab, under People",
   lease_secs: "registered, but no code reads it yet (workers pass their own lease length)",
   test_levels_up: "registered, but no code reads it yet",
   agent_model: "the model for every agent role without one of its own; the model of a role is set on its agent type",

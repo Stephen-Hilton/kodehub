@@ -148,7 +148,7 @@ async function openConfiguration(page: Page) {
   await page.getByTestId("tab-configuration").click();
   await expect(page.getByTestId("config-graph")).toBeVisible();
   await expect.poll(async () => (await nodeIds(page, "__kodehubConfigCy", ".k-agent")).length).toBeGreaterThanOrEqual(8);
-  await expect.poll(async () => (await nodeIds(page, "__kodehubConfigCy", ".k-release")).length).toBeGreaterThanOrEqual(1);
+  await expect.poll(async () => (await nodeIds(page, "__kodehubConfigCy", ".k-env")).length).toBeGreaterThanOrEqual(1);
   await settled(page, "__kodehubConfigCy");
 }
 
@@ -589,47 +589,16 @@ test("C2.1 C2.2 Configuration is a labeled property graph around the project nod
   await expect.poll(() => page.evaluate(() => (window as Json).__kodehubConfigCy.getElementById("backup").data("text"))).toBe("Backups\nevery 6 h");
 });
 
-test("C2.3 releases are nodes on the Configuration graph; there is no Releases tab", async ({ page, request }) => {
+test("C2.3 releases are on the Releases tab, not on the Configuration graph (D-187)", async ({ page, request }) => {
   const c = await newProject(request, "C23", {}, true);
   await openApp(page, c);
   await expect(page.locator(".tabs .tab")).toHaveText(TABS);
-  await expect(page.getByTestId("tab-releases")).toHaveCount(0);
   await openConfiguration(page);
-  const releaseTexts = () => page.evaluate(() => ((window as Json).__kodehubConfigCy.nodes(".k-release") as Json).map((n: Json) => n.data("text") as string).sort());
-  expect(await releaseTexts()).toEqual(["0.1.0\nopen · current"]);
-  // a second and a third release, made on the graph: one project has many releases
-  const rel = await openConfigNode(page, "releases");
-  await expect(rel.getByTestId("next-release-label")).toHaveText("0.1.1");
-  await rel.getByTestId("cut-release").click();
-  // (one stream: the release before the new one is frozen, D-142)
-  await expect.poll(releaseTexts).toEqual(["0.1.0\nfrozen", "0.1.1\nopen · current"]);
-  await rel.getByTestId("release-minor").fill("2");
-  await rel.getByTestId("release-patch").fill("0");
-  await expect(rel.getByTestId("next-release-label")).toHaveText("0.2.0");
-  await rel.getByTestId("cut-release").click();
-  await expect.poll(releaseTexts).toEqual(["0.1.0\nfrozen", "0.1.1\nfrozen", "0.2.0\nopen · current"]);
-  await page.keyboard.press("Escape");
-  // they are the server's releases, by label, each attached under the Releases node of the project
-  const releases: Json[] = await get(request, c, "/api/releases");
-  expect(releases.map((r) => r.label).sort()).toEqual(["0.1.0", "0.1.1", "0.2.0"]);
-  const tree = await page.evaluate(() => {
-    const cy = (window as Json).__kodehubConfigCy;
-    const up = (id: string): string[] => { const e = cy.edges().filter((x: Json) => x.target().id() === id && x.data("label") !== "runs in")[0]; return e ? [e.source().id(), ...up(e.source().id())] : []; };
-    return { ofReleases: cy.edges().filter((x: Json) => x.source().id() === "project" && x.target().id() === "releases").length,
-      chains: (cy.nodes(".k-release") as Json).map((n: Json) => up(n.id())) as string[][] };
-  });
-  expect(tree.ofReleases).toBe(1);
-  for (const chain of tree.chains) expect(chain.slice(-2)).toEqual(["releases", "project"]);
-  // a release node opens that release, with its root hash (Part B)
-  await settled(page, "__kodehubConfigCy");
-  const one = await openConfigNode(page, releases.find((r) => r.label === "0.1.1")!._id);
-  await expect(one.getByTestId("release-state-0.1.1")).toHaveText("frozen");
-  await expect(one.getByTestId("release-root-hash")).toHaveText(/^[0-9a-f]{16}…$/);
-  await page.keyboard.press("Escape");
+  expect((await nodeIds(page, "__kodehubConfigCy")).filter((i) => i.startsWith("releases"))).toEqual([]);
   // the status bar's Releases button opens the Releases tab (UI review 15.1, D-176)
   await page.getByTestId("tab-map").click();
   await page.getByTestId("open-releases").click();
-  await expect(page.getByTestId("releases-screen")).toBeVisible();
+  await expect(page.getByTestId("releases-row-0.1.0")).toBeVisible();
   await expect(page.locator(".tabs .tab.on")).toHaveText("Releases");
 });
 
@@ -1172,34 +1141,15 @@ async function still(l: Locator) {
   return (await l.boundingBox())!;
 }
 
-test("C6.8 with many releases every release node and the project node keep their documentation button", async ({ page, request }) => {
+test("C6.8 the project node keeps its documentation button on the Configuration graph", async ({ page, request }) => {
   const c = await newProject(request, "DocButtons", { contexts: ["Web System"] });
-  for (let i = 0; i < 11; i++) {
-    const r = await request.post("/api/releases", { headers: c.headers, data: {} });
-    expect(r.ok(), await r.text()).toBeTruthy();
-  }
-  const labels: string[] = ((await get(request, c, "/api/releases")) as Json[]).map((r) => r.label);
-  expect(labels.length).toBeGreaterThanOrEqual(12);
   await openApp(page, c);
   await openConfiguration(page);
-  await expect.poll(async () => (await nodeIds(page, "__kodehubConfigCy", ".k-release")).length).toBe(labels.length);
-  await settled(page, "__kodehubConfigCy");
-  // one button per release and one for the project, whatever size the nodes are drawn at
-  await expect(page.getByTestId("cfg-doc-project")).toHaveCount(1);
-  for (const label of labels) await expect(page.getByTestId(`cfg-doc-${label}`), `release ${label}`).toHaveCount(1);
-  await expect(page.locator(".cfg-doc-layer .nb")).toHaveCount(labels.length + 1);
-  // and each sits on its own node: reading a document is one click from the graph
-  for (const label of [labels[0], labels[labels.length - 1]]) {
-    const id = ((await get(request, c, "/api/releases")) as Json[]).find((r) => r.label === label)._id as string;
-    const node = await nodeRect(page, "__kodehubConfigCy", id);
-    const b = (await page.getByTestId(`cfg-doc-${label}`).boundingBox())!;
-    // the button ends at the node's top right corner, centred on its top edge
-    expect(Math.abs(b.x + b.width - (node.x2 - 4)), `the button of ${label} is at its node's corner`).toBeLessThanOrEqual(3);
-    expect(Math.abs(b.y + b.height / 2 - (node.y1 + 2))).toBeLessThanOrEqual(3);
-  }
-  await page.getByTestId(`cfg-doc-${labels[labels.length - 1]}`).click();
-  await expect(page.getByTestId("cfg-overlay-doc").getByTestId("doc-html").locator("h1")).toContainText(labels[labels.length - 1]);
-  await page.keyboard.press("Escape");
+  await expect(page.locator(".cfg-doc-layer .nb")).toHaveCount(1);
+  const node = await nodeRect(page, "__kodehubConfigCy", "project");
+  const b = (await page.getByTestId("cfg-doc-project").boundingBox())!;
+  expect(Math.abs(b.x + b.width - (node.x2 - 4)), "the button is at its node's corner").toBeLessThanOrEqual(3);
+  expect(Math.abs(b.y + b.height / 2 - (node.y1 + 2))).toBeLessThanOrEqual(3);
   await page.getByTestId("cfg-doc-project").click();
   await expect(page.getByTestId("cfg-overlay-doc")).toBeVisible();
 });
@@ -1557,29 +1507,22 @@ test("H-17 a release takes a pre-release suffix and build metadata in the UI, an
   const c = await newProject(request, "Suffix", { contexts: ["Web System"] });
   const labels = async () => ((await get(request, c, "/api/releases")) as Json[]).map((r) => r.label).sort();
   await openApp(page, c);
-  await openConfiguration(page);
-  const all = await openConfigNode(page, "releases");
-  await all.getByTestId("release-major").fill("1");
-  await all.getByTestId("release-minor").fill("2");
-  await all.getByTestId("release-patch").fill("3");
-  await all.getByTestId("release-prerelease").fill("beta 1");
-  await expect(all.getByTestId("release-suffix-error")).toBeVisible();
-  await expect(all.getByTestId("cut-release")).toBeDisabled();
-  await all.getByTestId("release-prerelease").fill("beta.1");
-  await all.getByTestId("release-build").fill("win64");
-  await expect(all.getByTestId("release-suffix-error")).toHaveCount(0);
-  await expect(all.getByTestId("next-release-label")).toHaveText("1.2.3-beta.1+win64");
-  await all.getByTestId("cut-release").click();
+  await page.getByTestId("tab-releases").click();
+  await page.getByTestId("release-new").click();
+  await page.getByTestId("release-bump-other").click();
+  await page.getByTestId("release-create-other").fill("1.2.3-beta 1");
+  await expect(page.getByTestId("release-other-error")).toBeVisible();
+  await expect(page.getByTestId("release-create-go")).toBeDisabled();
+  await page.getByTestId("release-create-other").fill("1.2.3-beta.1+win64");
+  await expect(page.getByTestId("release-other-error")).toHaveCount(0);
+  await page.getByTestId("release-create-go").click();
   await expect(page.locator(".toast", { hasText: "Opened release 1.2.3-beta.1+win64" })).toBeVisible();
   await expect.poll(labels).toContain("1.2.3-beta.1+win64");
   const made: Json = ((await get(request, c, "/api/releases")) as Json[]).find((r) => r.label === "1.2.3-beta.1+win64");
   expect(made).toMatchObject({ major: 1, minor: 2, patch: 3, prerelease: "beta.1", build_metadata: "win64" });
-  await page.keyboard.press("Escape");
 
   // relabel the open release with the short form: 1.2.3a is the pre-release `a`
-  await expect.poll(async () => (await nodeIds(page, "__kodehubConfigCy")).includes(made._id)).toBe(true);
-  await settled(page, "__kodehubConfigCy");
-  const one = await openConfigNode(page, made._id);
+  const one = page.getByTestId("release-lightbox");
   await one.getByTestId("relabel-1.2.3-beta.1+win64").click();
   await expect(one.getByTestId("relabel-input")).toHaveValue("1.2.3-beta.1+win64");
   await one.getByTestId("relabel-input").fill("1.2.3a");

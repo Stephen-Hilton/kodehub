@@ -31,7 +31,7 @@ test.beforeEach(async ({ page }) => {
   }
   await signIn(page);
   await page.goto("/");
-  await page.evaluate((p) => { localStorage.removeItem(`kodehub.layout.config.${p}`); localStorage.setItem("kodehub.screen", "configuration"); }, project);
+  await page.evaluate((p) => { localStorage.removeItem(`kodehub.layout.config.${p}.boxes`); localStorage.setItem("kodehub.screen", "configuration"); }, project);
   await page.reload();
   await expect(page.getByTestId("config-graph")).toBeVisible();
   await expect.poll(async () => (await cfg(page)).length).toBeGreaterThan(10);
@@ -44,17 +44,19 @@ test("the graph: project by name, Agents and Ephemeral containers parents, no te
   expect(ids).toContain("ephemeral");
   expect(ids).toContain("ctr:rust");
   expect(ids).toContain("ctr:build");
+  for (const g of ["environments", "data", "users", "credentials"]) expect(ids).toContain(g);
+  expect(ids.some((i) => i.startsWith("releases"))).toBe(false);
   expect(ids.some((i) => i === "schedules" || i.startsWith("sched"))).toBe(false);
   await expect(page.getByTestId("cfg-project")).toHaveText("Project");
   const legend = page.getByTestId("config-legend");
-  for (const t of ["project", "agents", "ephemeral containers", "processes", "access", "releases", "environments"]) await expect(legend).toContainText(t);
+  for (const t of ["project", "agents", "ephemeral containers", "external agents", "environments", "data storage", "users", "credentials"]) await expect(legend).toContainText(t);
   expect(await legend.evaluate((e) => parseFloat(getComputedStyle(e).fontSize))).toBeGreaterThanOrEqual(12);
   await shot(page, "s12-graph.png");
 });
 
 test("every lightbox names its type with an icon, and nothing in it overlaps", async ({ page }) => {
-  for (const [id, title] of [["git", "Process: Git sync"], ["backup", "Process: Backups"], ["storage", "Process: Object store"], ["mcp", "Access: External agents"],
-    ["credentials", "Access: Credentials"], ["ctr:rust", "Ephemeral container: rust"], ["env:dev", "Environment: DEV"], ["project", "Project: "]] as const) {
+  for (const [id, title] of [["git", "Data storage: Git sync"], ["backup", "Data storage: Backups"], ["storage", "Data storage: Object store"], ["mcp", "Agents: External agents"],
+    ["credentials", "Credentials"], ["users", "Users"], ["environments", "Environments"], ["ctr:rust", "Ephemeral container: rust"], ["env:dev", "Environment: DEV"], ["project", "Project: "]] as const) {
     await open(page, id);
     const box = page.locator(".popover").last();
     await expect(box.getByTestId("cfg-title")).toContainText(title);
@@ -70,7 +72,7 @@ test("every lightbox names its type with an icon, and nothing in it overlaps", a
       await shot(page, "s12-git.png");
     }
     if (id === "env:dev") {
-      await expect(box.getByTestId("env-fields")).toContainText("Last deployed");
+      await expect(box.getByTestId("env-fields")).toContainText("Running now");
       await expect(box.getByTestId("env-fields")).toContainText("Promotes to");
       await expect(box.getByTestId("env-chain")).toContainText("TEST");
       await shot(page, "s12-env.png");

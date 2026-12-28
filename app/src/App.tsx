@@ -33,18 +33,20 @@ import { ProjectLightbox } from "./components/ProjectLightbox";
 import { withProjectNode } from "./lib/mapModel";
 import { ProjectsScreen } from "./screens/ProjectsScreen";
 import { RequirementsScreen } from "./screens/RequirementsScreen";
+import { AdminScreen } from "./screens/AdminScreen";
 import { ReleasesScreen } from "./screens/ReleasesScreen";
 import { WorkScreen } from "./screens/WorkScreen";
 
 
 // Use cases live on the Design graph and releases on the Configuration graph (UI review 2.3–2.4)
 // The project page (its README) is the front page of a project, not a tab (build spec C6.1).
-type Screen = "page" | "map" | "requirements" | "work" | "releases" | "configuration" | "projects";
+type Screen = "page" | "map" | "requirements" | "work" | "releases" | "configuration" | "projects" | "admin";
 
 /** Where the person was, kept across a reload (UI improvements 5.2): a document page when the
  *  address names one, else the last screen, else the Design graph of the open project. */
 const SCREEN_KEY = "kodehub.screen";
 function initialScreen(): Screen {
+  if (localStorage.getItem(SCREEN_KEY) === "admin") return "admin";
   if (!session.project()) return "projects";
   if (parseDocHash(window.location.hash)) return "page";
   const kept = localStorage.getItem(SCREEN_KEY);
@@ -87,6 +89,8 @@ function TopNav({ screen, setScreen, projects, project, onProject, attention, st
       {!all && <Hint tip="Report a bug or paste an error message: the test author agent turns it into a test that stays in every later release, and a coding agent fixes it.">
         <button className="btn sm ghost-btn bug-btn" onClick={onBug} data-testid="report-bug"><BugIcon size={14} /> Report a bug</button></Hint>}
       {!all ? status : <span className="spacer" />}
+      <Hint tip="Admin: what belongs to no single project. Defaults every project starts from, people and organizations.">
+        <button className={`btn sm ghost-btn admin-btn ${screen === "admin" ? "on" : ""}`} onClick={() => setScreen("admin")} data-testid="tab-admin">Admin</button></Hint>
     </nav>
   );
 }
@@ -98,7 +102,7 @@ function Shell({ me }: { me: Json }) {
   const [screen, setScreen] = useState<Screen>(initialScreen);
   // the page title names the screen (11.1)
   useEffect(() => {
-    const t = TABS.find((x) => x.id === screen)?.label ?? (screen === "projects" ? "Projects" : "");
+    const t = TABS.find((x) => x.id === screen)?.label ?? (screen === "projects" ? "Projects" : screen === "admin" ? "Admin" : "");
     document.title = t ? `${t} · Kodehub` : "Kodehub";
   }, [screen]);
   useEffect(() => { if (screen !== "page") localStorage.setItem(SCREEN_KEY, screen); }, [screen]);
@@ -456,12 +460,13 @@ function Shell({ me }: { me: Json }) {
         {screen === "work" && project && <WorkScreen project={project} me={me} agents={data.agents} proposals={data.proposals} reqTitle={reqTitle} />}
         {screen === "configuration" && project && <ConfigurationScreen project={project} projectName={projectName} me={me} versions={data.versions} environments={data.environments}
           onReleasesChanged={() => data.refresh(["versions", "environments", "timeline"])} onOpenDocPage={openDocPage}
-          focus={configFocus} onFocused={clearFocus} />}
-        {screen === "releases" && project && <ReleasesScreen versions={data.versions} environments={data.environments} me={me}
+          focus={configFocus} onFocused={clearFocus} onReleases={() => setScreen("releases")} />}
+        {screen === "releases" && project && <ReleasesScreen onOpenDocPage={openDocPage} versions={data.versions} environments={data.environments} me={me}
           onChanged={() => data.refresh(["versions", "environments", "timeline"])} />}
+        {screen === "admin" && <AdminScreen me={me} />}
         {screen === "projects" && <ProjectsScreen current={project} onOpen={openProject} />}
       </div>
-      {screen !== "projects" && project && data.loaded.timeline && <TimeSlider events={data.timeline} history={data.history} at={at} compareAt={compareAt}
+      {screen !== "projects" && screen !== "admin" && project && data.loaded.timeline && <TimeSlider events={data.timeline} history={data.history} at={at} compareAt={compareAt}
         onPick={(t, cmp) => {
           const current = data.versions.find((v) => v.current)?._id;
           if (cmp && at) setCompareAt(t);

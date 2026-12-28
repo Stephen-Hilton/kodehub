@@ -4,6 +4,38 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-187 The Configuration graph in boxes; the Admin tab holds the defaults projects inherit
+- **Context:** The Configuration graph mixed how a project is built with what has been built (a
+  node per release), lined up unrelated things side by side, and showed neither people nor
+  single credentials. Settings already fell back from project to owner to hub, but no screen
+  could change an owner's or the hub's values. The owner asked for boxes as on the Design graph,
+  configuration only, and one place for an administrator.
+- **Decision** (replaces C2.3 of the build spec, "Fold Releases into the Configuration graph"):
+  - **Six boxes** under the project: Agents, Ephemeral containers, Environments, Data storage,
+    Users, Credentials. A box is drawn as a Cytoscape compound node; dragging it moves what is in it.
+  - **No releases on it.** What can be done to a release (deploy, freeze, hotfix, relabel,
+    compare, verify, download, its document) and to a deployment (promote, approve, retry, roll
+    back) is on the Releases tab. An environment node is setup only: where it lives, its limit,
+    sign-off and place in the order.
+  - **Environments are still one chain.** Any number, any names; so "blue" and "green" can replace
+    pre-prod and prod as two stages. Switching traffic between two live environments is a
+    deployment strategy Kodehub does not have.
+  - **Users:** the owner, an organization's members and those it is shared with, with what each may
+    do (view, edit, admin). There are no custom roles.
+  - **Credentials:** one node each, with a line to the agent types that name it, else to the
+    Agents box; a Git token to Git sync.
+  - **External agents** are agents: identities with their own token that act for a person. They sit in
+    the Agents box in their own colour. They bring their own model login, so no credential points at
+    them. An agent shows only to the person who added it.
+  - **Admin tab**, not a pseudo-project: *Defaults* (mine, each organization's, this hub's) is the same
+    graph with a settings scope in place of a project; *People* (system admins) and
+    *Organizations*. Agent types' prompts and models stay per project; their limits, compute,
+    model and backend are inherited.
+  - **API:** `POST /api/users` and `PUT /api/users/{user}/disabled` (system admin), and
+    `GET /api/users?all=true`. Nobody can block their own account.
+- **Consequence:** Saved layouts of the old graph are not used. A project follows its owner's
+  defaults until it sets a value itself, so changing a default changes existing projects too.
+
 ## D-186 The timeline shows any point in time, and anything on it can be restored
 - **Context:** D-182 undid an expiry only from an earlier release that held the node. A project
   with one open release has none, so a node expired there could not come back, and the time

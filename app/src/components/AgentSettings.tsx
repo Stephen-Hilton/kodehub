@@ -24,9 +24,10 @@ const BACKENDS = [
 const backendName = (b?: string) => BACKENDS.find((x) => x.value === b)?.label.replace(/ \(.*/, "") ?? b ?? "";
 
 /** A project's settings and agent types, with the calls that change them. */
-export function useAgentSettings(project: string, me: Json) {
+export function useAgentSettings(project: string, me: Json, shared?: string) {
   const toast = useToast();
-  const scope = `project:${project}`;
+  // `shared`: the settings an owner's projects inherit, instead of one project's (D-187)
+  const scope = shared ?? `project:${project}`;
   const [s, setS] = useState<Json>(null);
   const [agents, setAgents] = useState<Json[]>([]);
   const [catalogue, setCatalogue] = useState<{ name: string; description: string }[]>([]);
@@ -38,7 +39,7 @@ export function useAgentSettings(project: string, me: Json) {
     Promise.all([api.credentials(scope).catch(() => []), user ? api.credentials(`user:${user}`).catch(() => []) : Promise.resolve([])])
       .then(([a, b]) => setLogins([...a, ...b].filter((c: Json) => c.provider === "anthropic")));
   }, [scope, me]);
-  useEffect(() => { loadSettings(); loadAgents(); loadLogins(); }, [loadSettings, loadAgents, loadLogins]);
+  useEffect(() => { loadSettings(); if (!shared) { loadAgents(); loadLogins(); } }, [loadSettings, loadAgents, loadLogins, shared]);
   const set = (key: string, value: Json) =>
     api.setSetting(scope, key, value).then((v) => { setS(v); toast("success", "Saved"); }).catch((e) => toast("error", e.message));
   const clear = (key: string) => api.clearSetting(scope, key).then(setS).catch((e) => toast("error", e.message));
@@ -184,7 +185,7 @@ export function AgentBody({ a, st }: { a: Json; st: AgentSettings }) {
 
 /** Every agent together (11.6): how many of each type, a cap on all of them at once, and the
  *  defaults a type uses when it has no setting of its own. */
-export function AllAgentsBody({ st }: { st: AgentSettings }) {
+export function AllAgentsBody({ st, shared }: { st: AgentSettings; shared?: boolean }) {
   const { s, set, clear, editable, agents } = st;
   const caps: Record<string, number> = s?.resolved?.agent_caps?.value ?? {};
   const hard = s?.resolved?.agent_caps_hard_limit?.value;
@@ -201,7 +202,7 @@ export function AllAgentsBody({ st }: { st: AgentSettings }) {
   return (
     <div className="agent-body" data-testid="all-agents">
       <LbTitle icon="agent" type="Agent team" name="All agents" pills={<Pill tip="The sum of every type's cap: the most that could run if nothing else limited it.">{total} by type</Pill>}
-        sub="Settings for every agent of this project. A type's own setting wins over the default here; the cap on all agents applies on top of the caps per type." />
+        sub={shared ? "What every project of this owner starts from. A project, or one of its agent types, that sets its own value keeps it." : "Settings for every agent of this project. A type's own setting wins over the default here; the cap on all agents applies on top of the caps per type."} />
       <div className="cfg-section-title">At most, at once</div>
       <div className="cap-table" data-testid="all-agents-caps">
         {agents.map((a) => (
@@ -254,7 +255,7 @@ export function AllAgentsBody({ st }: { st: AgentSettings }) {
           <button className="btn sm" disabled={!editable || !model.trim() || model === (s?.resolved?.agent_model?.value ?? "")} onClick={() => set("agent_model", model.trim())} data-testid="default-model-save">Save</button>
         </div>
       </div>
-      <p className="faint small">These settings belong to this project. Another project that has an agent type of the same name has its own settings for it.</p>
+      {!shared && <p className="faint small">These settings belong to this project. Another project that has an agent type of the same name has its own settings for it.</p>}
     </div>
   );
 }

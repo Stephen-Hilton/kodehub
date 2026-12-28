@@ -47,3 +47,9 @@ export function nextLabel(existing: Label[], given: LabelNumbers = {}): string {
 
 /** How a release is shown: its label, and its human name when it has one. */
 export const releaseTitle = (r: Pick<Release, "label" | "name">) => (r.name ? `${r.label} · ${r.name}` : r.label);
+
+/** A whole label as typed: major.minor.patch, with an optional pre-release suffix and build. */
+export function parseLabel(text: string): { major: number; minor: number; patch: number; prerelease?: string; build_metadata?: string } | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(text.trim());
+  return m && { major: +m[1], minor: +m[2], patch: +m[3], ...(m[4] ? { prerelease: m[4] } : {}), ...(m[5] ? { build_metadata: m[5] } : {}) };
+}

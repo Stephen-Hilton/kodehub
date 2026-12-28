@@ -312,6 +312,16 @@ export const api = {
   commonContexts: () => call<{ name: string; description: string }[]>("GET", "/api/projects/contexts"),
   users: () => call<{ key: string; display_name: string }[]>("GET", "/api/users"),
   orgs: () => call<Json[]>("GET", "/api/orgs"),
+  /** Every account, with who is an admin and who is blocked (a system admin only). */
+  allUsers: () => call<{ key: string; display_name: string; is_admin: boolean; disabled: boolean; created_at: string }[]>("GET", "/api/users?all=true"),
+  addUser: (b: { username: string; password: string; display_name: string }) => call<Json>("POST", "/api/users", b),
+  setUserAdmin: (user: string, admin: boolean) => call<Json>("PUT", `/api/users/${encodeURIComponent(user)}/admin`, { admin }),
+  setUserDisabled: (user: string, disabled: boolean) => call<Json>("PUT", `/api/users/${encodeURIComponent(user)}/disabled`, { disabled }),
+  orgMembers: (org: string) => call<{ members: Json[] }>("GET", `/api/orgs/${encodeURIComponent(org)}/members`).then((r) => r.members),
+  setOrgMember: (org: string, user: string, role: string) => call<Json>("PUT", `/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(user)}`, { role }),
+  removeOrgMember: (org: string, user: string) => call<Json>("DELETE", `/api/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(user)}`),
+  /** Where an environment's releases are delivered. */
+  putDeployer: (key: string, b: { kind: string; address?: string }) => call<Json>("PUT", `/api/deployers/${encodeURIComponent(key)}`, b),
   createOrg: (name: string) => call<Json>("POST", "/api/orgs", { name }),
   shares: (id: string) => call<Json>("GET", `/api/projects/${id}/shares`),
   share: (id: string, grantee: string, permission: string | null) => call<Json>("PUT", `/api/projects/${id}/shares`, { grantee, permission }),
