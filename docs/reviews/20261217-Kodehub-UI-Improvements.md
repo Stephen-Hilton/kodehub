@@ -532,3 +532,7 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
 ## 21. New project from a Git repository
 
 - **21.1** — New project → From a Git repository: address, proposed layout to change, create. *Done (D-191).*
+
+## 22. Star layout
+
+- **22.1** — A layout with the central item in the middle and the rest around it; the default of the Configuration page. *Done (D-192).*

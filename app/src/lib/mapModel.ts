@@ -1,5 +1,6 @@
 // Turns map data into Cytoscape elements with semantic zoom (doc 05): levels
 // Context → Container → Component → Symbol. Pure (unit tested).
+import { star } from "./star";
 import type { MapData, MapNode } from "./api";
 
 export const LEVELS = ["context", "container", "component", "symbol"] as const;
@@ -168,7 +169,7 @@ const COL_GAP = 46;
 const BOX_GAP = 90;
 
 /** How siblings are arranged (UI improvements 8.4). */
-export type LayoutMode = "auto" | "lr" | "td" | "grid";
+export type LayoutMode = "auto" | "lr" | "td" | "grid" | "star";
 /** A sibling's place in its parent's grid (8.2: nodes snap to cells, never overlap). */
 export interface Cell { r: number; c: number }
 /** Cells by grid: a parent's id (or `ROOT`) for its boxes, with `#code` for its code. */
@@ -277,6 +278,39 @@ export function layoutGraph(data: MapData, showTests: boolean, opts: LayoutOptio
     };
   };
 
+  /** Star (D-192): the middle one, and the rest around it in their order. It has no cells: a node
+   *  a person moves stays where it is put. That is kept as a distance from here, so the star does
+   *  not follow the canvas: its shape is the same in a window of any size. */
+  const starBox = (centre: { id: string; box: Box }, around: { id: string; box: Box }[], gap: number): Box => {
+    const s = star(centre.box, around.map((a) => a.box), 1.6, gap);
+    const all = [{ box: centre.box, at: { x: 0, y: 0 } }, ...around.map((a, i) => ({ box: a.box, at: s.at[i] }))];
+    const x1 = Math.min(...all.map((a) => a.at.x - a.box.w / 2)), x2 = Math.max(...all.map((a) => a.at.x + a.box.w / 2));
+    const y1 = Math.min(...all.map((a) => a.at.y - a.box.h / 2)), y2 = Math.max(...all.map((a) => a.at.y + a.box.h / 2));
+    return { w: x2 - x1, h: y2 - y1, place: (x, y) => all.forEach((a) => a.box.place(x + a.at.x - x1 - a.box.w / 2, y + a.at.y - y1 - a.box.h / 2)) };
+  };
+  /** Siblings as a star: the one most lines go to or come from is the middle, then what it is
+   *  connected to, then what those are. */
+  const siblings = (items: { id: string; box: Box }[], gap: number): Box => {
+    const owner = new Map<string, string>();
+    const walk = (id: string, top: string) => { owner.set(id, top); (children.get(id) ?? []).forEach((k) => walk(k.id, top)); };
+    items.forEach((i) => walk(i.id, i.id));
+    const near = new Map(items.map((i) => [i.id, new Set<string>()]));
+    for (const e of edges) {
+      const a = owner.get(e.source), b = owner.get(e.target);
+      if (a && b && a !== b) { near.get(a)!.add(b); near.get(b)!.add(a); }
+    }
+    // equals by name: the data comes in no particular order, and the picture must not change with it
+    const by = [...items].sort((a, b) => near.get(b.id)!.size - near.get(a.id)!.size || a.id.localeCompare(b.id));
+    const order: string[] = [], seen = new Set<string>();
+    for (const start of by) {
+      if (seen.has(start.id)) continue;
+      seen.add(start.id); order.push(start.id);
+      for (let i = order.length - 1; i < order.length; i++) for (const o of by) if (!seen.has(o.id) && near.get(order[i])!.has(o.id)) { seen.add(o.id); order.push(o.id); }
+    }
+    const box = new Map(items.map((i) => [i.id, i]));
+    return starBox(box.get(order[0])!, order.slice(1).map((id) => box.get(id)!), gap);
+  };
+
   /** Code of one parent: a column per dependency depth (callers left, types right), one band of
    *  rows per language (Rust above Python); top-down turns columns into rows. */
   const codeCells = (leaves: MapNode[]): Record<string, Cell> => {
@@ -365,6 +399,7 @@ export function layoutGraph(data: MapData, showTests: boolean, opts: LayoutOptio
   /** The code of a parent as one grid. */
   const codeGrid = (key: string, leaves: MapNode[]): Box => {
     const items = leaves.map((l) => ({ id: l.id, box: leafBox(l) }));
+    if (mode === "star") return siblings(items, COL_GAP);
     return gridBox(key, items, merge(key, items, codeCells(leaves)), COL_GAP, ROW - CODE_H);
   };
 
@@ -403,7 +438,7 @@ export function layoutGraph(data: MapData, showTests: boolean, opts: LayoutOptio
       const sorted = [...compounds].sort((a, b) => score(a) - score(b) || a.label.localeCompare(b.label));
       const sub = sorted.map((c) => ({ id: c.id, box: boxFor(c) }));
       const gap = visible && sub.length > 4 && mode === "auto" ? 46 : BOX_GAP;
-      parts.push(gridBox(n.id, sub, merge(n.id, sub, boxCells(sub, n.level)), gap, gap));
+      parts.push(mode === "star" ? siblings(sub, BOX_GAP) : gridBox(n.id, sub, merge(n.id, sub, boxCells(sub, n.level)), gap, gap));
     }
     const w = Math.max(...parts.map((p) => p.w)) + PAD * 2;
     const h = parts.reduce((a, p) => a + p.h, 0) + gaps.slice(0, parts.length - 1).reduce((a, b) => a + b, 0) + PAD * 2;
@@ -425,7 +460,9 @@ export function layoutGraph(data: MapData, showTests: boolean, opts: LayoutOptio
   const top = rootBoxes.filter((r) => r.level === "project");
   const boxes = rootBoxes.filter((r) => r.level !== "symbol" && r.level !== "use_case" && r.level !== "project");
   const sub = boxes.map((b) => ({ id: b.id, box: boxFor(b) }));
-  const main = sub.length ? gridBox(ROOT, sub, merge(ROOT, sub, boxCells(sub, null)), BOX_GAP * 1.5, BOX_GAP) : null;
+  // a star has the project itself in the middle
+  const middle = mode === "star" && sub.length && top.length === 1 ? top[0] : null;
+  const main = middle ? starBox({ id: middle.id, box: leafBox(middle) }, sub, BOX_GAP) : sub.length && mode === "star" ? siblings(sub, BOX_GAP) : sub.length ? gridBox(ROOT, sub, merge(ROOT, sub, boxCells(sub, null)), BOX_GAP * 1.5, BOX_GAP) : null;
   // symbols outside any component (orphans): their own block to the right
   const orphans = loose.length ? codeGrid(`${ROOT}#code`, loose) : null;
   if (main) main.place(0, 0);
@@ -435,7 +472,7 @@ export function layoutGraph(data: MapData, showTests: boolean, opts: LayoutOptio
   if (above) above.place(0, -ROW * 2);
   // the project: centred above everything, clear of the row of loose use cases
   const span = (main?.w ?? 0);
-  for (const p of top) out.set(p.id, { x: span / 2, y: -ROW * (above ? 3.4 : 1.8) });
+  for (const p of top) if (p !== middle) out.set(p.id, { x: span / 2, y: -ROW * (above ? 3.4 : 1.8) });
   return { pos: out, grids };
 }
 

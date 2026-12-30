@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { api, localKey, type Json } from "../lib/api";
+import { relTime } from "../lib/health";
 import { CONFIGURATION_LABEL } from "../lib/labels";
 import { PROJECT_SETTINGS } from "../lib/settingsMeta";
 import { Help, Hint } from "./Help";
 import { Bot, Rocket, TerminalIcon } from "./icons";
 
-/** Shown while no new work is claimed: paused by the setting, or stopped at the budget. */
+/** When this hub's worker last asked for work (D-193), and, while no new work is claimed, why:
+ *  paused by the setting, or stopped at the budget. */
 function ClaimingBadge() {
   const [st, setSt] = useState<Json>(null);
   useEffect(() => {
@@ -17,12 +19,14 @@ function ClaimingBadge() {
   }, []);
   const paused = st?.paused?.app || st?.project?.paused;
   const stopped = st?.project?.claiming === "stopped";
-  if (!paused && !stopped) return null;
-  return (
-    <span className="badge risk" data-testid="work-paused" title={st?.project?.why ?? "No new work is claimed until the setting Pause all work is cleared"}>
+  const checked = st?.worker_checked_at as string | undefined;
+  return (<>
+    {checked && <Hint tip="The last time this hub's worker asked whether there are tests to run. It asks every few seconds, except while it is running some. Only a check that finds work is written to the audit log.">
+      <span className="faint" style={{ fontSize: 11.5 }} data-testid="worker-checked">Worker checked {relTime(checked)}</span></Hint>}
+    {(paused || stopped) && <span className="badge risk" data-testid="work-paused" title={st?.project?.why ?? "No new work is claimed until the setting Pause all work is cleared"}>
       {paused ? "Work paused" : "No new work: budget reached"}
-    </span>
-  );
+    </span>}
+  </>);
 }
 
 /** The agent backend new work in this project runs on, as the engine decides it: the

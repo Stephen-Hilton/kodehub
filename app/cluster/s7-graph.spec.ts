@@ -111,6 +111,29 @@ test("a dragged node snaps into a cell; the arrangement survives a reload; the L
   await expect(page.locator(".toast, [data-testid^=toast]").first()).toBeVisible();
 });
 
+test("Star: the project in the middle, the rest around it, kept after a reload (D-192)", async ({ page }) => {
+  const look = () => cyEval(page, (c) => {
+    const leaves = c.nodes(":childless").filter((n) => n.visible());
+    const box = (n: import("cytoscape").NodeSingular) => { const b = n.boundingBox({ includeLabels: false, includeOverlays: false } as never); return [b.x1, b.y1, b.x2, b.y2]; };
+    let hits = 0;
+    const bs = leaves.map((n) => box(n as never));
+    bs.forEach((a, i) => bs.forEach((b, j) => { if (i < j && a[0] < b[2] - 1 && b[0] < a[2] - 1 && a[1] < b[3] - 1 && b[1] < a[3] - 1) hits++; }));
+    return { hits, at: leaves.map((n) => ({ id: n.id(), x: Math.round(n.position("x")), y: Math.round(n.position("y")) })) };
+  });
+  await page.getByTestId("layout-menu").click();
+  await page.getByTestId("layout-star").click();
+  await page.waitForTimeout(900);
+  await page.getByTestId("layout-menu").click();
+  const star = await look();
+  expect(star.hits).toBe(0);
+  await shot(page, "s7-star.png");
+  await page.reload();
+  await expect.poll(async () => { try { return (await look()).at; } catch { return null; /* not drawn yet */ } }).toEqual(star.at);
+  await page.getByTestId("layout-menu").click();
+  await expect(page.getByTestId("layout-star")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("layout-auto").click();
+});
+
 test("Best fit, then Minimize line crossings: no line between code runs underneath other code", async ({ page }) => {
   // every line between two code nodes that passes under a third, as drawn
   const under = () => cyEval(page, (c) => {

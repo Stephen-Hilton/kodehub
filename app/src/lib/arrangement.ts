@@ -15,7 +15,7 @@ export function loadArrangement(graph: string | undefined): Arrangement {
     const v = JSON.parse(localStorage.getItem(key(graph)) ?? "null");
     if (!v || typeof v !== "object") return DEFAULT_ARRANGEMENT;
     return {
-      mode: ["auto", "lr", "td", "grid"].includes(v.mode) ? v.mode : "auto",
+      mode: ["auto", "lr", "td", "grid", "star"].includes(v.mode) ? v.mode : "auto",
       save: v.save !== false,
       cells: v.save !== false && v.cells && typeof v.cells === "object" ? v.cells : {},
       offsets: v.save !== false && v.offsets && typeof v.offsets === "object" ? v.offsets : {},

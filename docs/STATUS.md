@@ -8,7 +8,15 @@ This file says what is built and what shows it. The governing documents are the 
 first, D-076 onwards for the build spec). The v0.1 pilot underneath is described further
 down, as it was written then.
 
-## Latest: a new project from a Git repository (D-191), 2026-12-29
+## Latest: a Star layout, and an audit log without empty requests (D-192, D-193), 2026-12-30
+
+Green: format, lint, terms, packaging, layers, no-model, MCP drift, 105 web unit tests, `s7_worker`,
+`s9_orchestration_agent`, `s2_http_auth`, `s5_gateway`, `s10_system`, `gaps_api`, `a10_ontology_api`,
+the store's `s2_identity`, and both crates' unit tests. Deployed to khk8s: the smoke test and all 60
+browser tests (`app/cluster`) pass. 572,476 empty worker requests were deleted there with their edges.
+Not run: the rest of the server's and store's suites, and `app/e2e`.
+
+## Before that: a new project from a Git repository (D-191), 2026-12-29
 
 New project → From a Git repository. Green: format, lint, terms, packaging, layers, no-model, MCP
 drift, web unit tests, the suites it touches (`s9_git`, `s8_git_sync`, `m7_deployments`, `admin_api`;
@@ -17,7 +25,7 @@ all 57 browser tests (`app/cluster`) pass, one of them (it imports a public GitH
 after the test was corrected. Not run
 for this change: the rest of the server's suite and of `app/e2e`, the gateways' suites, the Kind check.
 
-## Before that: layered prompts, "What is Kodehub?", and groups of environments (D-188 to D-190), 2026-12-28
+## Earlier: layered prompts, "What is Kodehub?", and groups of environments (D-188 to D-190), 2026-12-28
 
 Green: format, lint, terms, packaging, layers, no-model, MCP drift, web unit tests, the server's
 suite (135), and the browser tests of this change. Deployed to the hub: its smoke test passes, and

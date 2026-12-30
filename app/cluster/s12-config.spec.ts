@@ -35,6 +35,7 @@ test.beforeEach(async ({ page }) => {
   await page.reload();
   await expect(page.getByTestId("config-graph")).toBeVisible();
   await expect.poll(async () => (await cfg(page)).length).toBeGreaterThan(10);
+  await expect.poll(async () => (await cfg(page)).map((n) => n.id)).toContain("env:preprod");
 });
 
 test("the graph: project by name, Agents and Ephemeral containers parents, no test schedule node, a full legend", async ({ page }) => {
@@ -96,6 +97,39 @@ test("the environment chain can lose pre-prod and get it back", async ({ page })
   await expect.poll(async () => (await cfg(page)).map((n) => n.id)).toContain("env:preprod");
   const envs = (await cfg(page)).filter((n) => n.id.startsWith("env:")).map((n) => n.id);
   expect(envs).toEqual(["env:dev", "env:test", "env:qa", "env:preprod", "env:prod"]);
+});
+
+test("the layout is a star: the project in the middle, every box around it, and nothing overlaps (D-192)", async ({ page }) => {
+  await page.getByTestId("cfg-layout-menu").click();
+  await expect(page.getByTestId("cfg-layout-star")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("cfg-layout-menu").click();
+  const look = () => page.evaluate(() => {
+    const c = (window as unknown as { __kodehubConfigCy: Cy }).__kodehubConfigCy;
+    const box = (n: import("cytoscape").NodeSingular) => { const b = n.renderedBoundingBox({ includeOverlays: false }); return { id: n.id(), x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 }; };
+    return { w: c.width(), h: c.height(), tops: c.nodes().filter((n) => n.parent().empty()).map((n) => box(n as never)) };
+  });
+  const star = async () => {
+    const { w, h, tops } = await look();
+    const p = tops.find((t) => t.id === "project")!, mid = { x: (p.x1 + p.x2) / 2, y: (p.y1 + p.y2) / 2 };
+    // in the middle of the canvas, give or take
+    expect(Math.abs(mid.x - w / 2)).toBeLessThan(w * 0.15); expect(Math.abs(mid.y - h / 2)).toBeLessThan(h * 0.15);
+    const at = tops.filter((t) => t.id !== "project").map((t) => ({ x: (t.x1 + t.x2) / 2 - mid.x, y: (t.y1 + t.y2) / 2 - mid.y }));
+    expect(at.some((a) => a.x < 0) && at.some((a) => a.x > 0) && at.some((a) => a.y < 0) && at.some((a) => a.y > 0)).toBe(true);
+    for (const a of tops) for (const b of tops) if (a.id < b.id) expect(a.x2 <= b.x1 || b.x2 <= a.x1 || a.y2 <= b.y1 || b.y2 <= a.y1, `${a.id} ${b.id}`).toBe(true);
+  };
+  await star();
+  // no box is under the buttons at the top right
+  const tools = (await page.locator(".config-tools").boundingBox())!, canvas = (await page.locator(".config-canvas").boundingBox())!;
+  for (const t of (await look()).tops) expect(canvas.x + t.x2 <= tools.x || canvas.y + t.y1 >= tools.y + tools.height, t.id).toBe(true);
+  await shot(page, "s12-star.png");
+  // another layout and back
+  await page.getByTestId("cfg-layout-menu").click();
+  await page.getByTestId("cfg-layout-td").click();
+  await page.waitForTimeout(800);
+  expect((await cfg(page)).find((n) => n.id === "agents")!.y).toBeGreaterThan((await cfg(page)).find((n) => n.id === "project")!.y);
+  await page.getByTestId("cfg-layout-star").click();
+  await page.waitForTimeout(800);
+  await star();
 });
 
 test("layout: left to right, a moved node keeps its place after a change, saved positions come back", async ({ page }) => {

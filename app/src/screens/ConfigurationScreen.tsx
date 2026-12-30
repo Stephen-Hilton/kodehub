@@ -21,7 +21,7 @@ import { agentTypeNameError, CONFIGURATION_LABEL } from "../lib/labels";
 import { relTime } from "../lib/health";
 import { EmbeddingSection } from "../components/EmbeddingSection";
 import { CredentialBody, TokenBody, PeopleBody } from "../components/ConfigPanels";
-import { agentsHere, tokensHere, configGraph, peopleOf, placeConfig, PURPOSE, sourceText, type CNode, type Kind, type Person } from "../lib/configGraph";
+import { agentsHere, cfgArrangement, tokensHere, configGraph, peopleOf, placeConfig, PURPOSE, sourceText, type CfgArrangement, type CfgLayout, type CNode, type Kind, type Person } from "../lib/configGraph";
 import { gitRemoteProblem, numberError, PROJECT_SETTINGS, type SettingMeta } from "../lib/settingsMeta";
 
 
@@ -47,17 +47,18 @@ const LEGEND: { kind: Kind; label: string; tip: string }[] = [
   { kind: "credential", label: "credentials", tip: "Every login this hub holds: model, Git and deploy keys, and the access tokens of external agents. A dashed line goes to what uses it, a dotted one comes from its owner." },
 ];
 
-type CfgLayout = "td" | "lr" | "untangle";
-interface CfgArrangement { mode: CfgLayout; save: boolean; pos: Record<string, { x: number; y: number }> }
 function loadCfgArrangement(key: string): CfgArrangement {
-  try {
-    const v = JSON.parse(localStorage.getItem(key) ?? "null");
-    if (v && ["td", "lr", "untangle"].includes(v.mode)) return { mode: v.mode, save: !!v.save, pos: v.pos ?? {} };
-  } catch { /* nothing saved */ }
-  return { mode: "td", save: false, pos: {} };
+  try { return cfgArrangement(JSON.parse(localStorage.getItem(key) ?? "null")); } catch { return cfgArrangement(null); }
 }
 function saveCfgArrangement(key: string, a: CfgArrangement) {
-  try { localStorage.setItem(key, JSON.stringify(a)); } catch { /* private mode */ }
+  try { localStorage.setItem(key, JSON.stringify({ ...a, v: 2 })); } catch { /* private mode */ }
+}
+/** The view that shows the whole graph; a star has boxes in its corners, so it stays clear of the
+ *  buttons at the top right. */
+function wholeView(c: Core, mode: CfgLayout) {
+  const pad = 30, top = mode === "star" ? 58 : pad, b = c.elements().boundingBox();
+  const zoom = Math.max(c.minZoom(), Math.min(c.maxZoom(), (c.width() - 2 * pad) / b.w, (c.height() - top - pad) / b.h));
+  return { zoom, pan: { x: c.width() / 2 - (zoom * (b.x1 + b.x2)) / 2, y: (top + c.height() - pad) / 2 - (zoom * (b.y1 + b.y2)) / 2 } };
 }
 /** Lay the graph out (12.7, D-187). */
 function arrange(c: Core, nodes: CNode[], mode: CfgLayout, animate: boolean) {
@@ -65,9 +66,9 @@ function arrange(c: Core, nodes: CNode[], mode: CfgLayout, animate: boolean) {
     c.layout({ name: "cose", animate, animationDuration: 450, padding: 30, nodeRepulsion: () => 9000, idealEdgeLength: () => 90, nestingFactor: 1.2, fit: true, randomize: false } as never).run();
     return;
   }
-  const pos = placeConfig(nodes, mode, { w: Math.max(400, c.width() - 60), h: Math.max(300, c.height() - 60) });
+  const pos = placeConfig(nodes, mode, { w: Math.max(400, c.width() - 60), h: Math.max(300, c.height() - (mode === "star" ? 88 : 60)) });
   c.nodes(":childless").forEach((n) => { const p = pos[n.id()]; if (!p) return; if (animate) n.animate({ position: p } as never, { duration: 350 } as never); else n.position(p); });
-  if (animate) window.setTimeout(() => c.animate({ fit: { eles: c.elements(), padding: 30 } } as never, { duration: 250 } as never), 360);
+  if (animate) window.setTimeout(() => c.animate(wholeView(c, mode) as never, { duration: 250 } as never), 360);
 }
 function placeSaved(c: Core, pos: Record<string, { x: number; y: number }>) {
   for (const [id, p] of Object.entries(pos)) { const n = c.getElementById(id); if (n.nonempty() && n.isChildless()) n.position(p); }
@@ -272,7 +273,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
     cy.current = c;
     setGraph(c);
     (window as unknown as { __kodehubConfigCy: Core }).__kodehubConfigCy = c;
-    const ro = new ResizeObserver(() => { c.resize(); if (!touched.current && c.elements().nonempty()) c.fit(undefined, 30); });
+    const ro = new ResizeObserver(() => { c.resize(); if (!touched.current && c.elements().nonempty()) c.viewport(wholeView(c, arrRef.current.mode)); });
     ro.observe(ref.current);
     return () => { ro.disconnect(); setGraph(null); c.destroy(); };
   }, []);
@@ -302,7 +303,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
     // boxes keep their tidy grids; every node a person placed stays where they put it (12.7)
     arrange(c, nodes, arrRef.current.mode, false);
     placeSaved(c, { ...(arrRef.current.save ? arrRef.current.pos : {}), ...movedRef.current });
-    if (first || !touched.current) c.fit(undefined, 30);
+    if (first || !touched.current) c.viewport(wholeView(c, arrRef.current.mode));
   }, [nodes, edges, shape, open]);
 
   // the arrangement of this graph, per project (12.7): how it is laid out, and where a person
@@ -340,7 +341,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
     movedRef.current = {};
     touched.current = false;
     arrange(c, nodes, mode, animate);
-    if (!animate && mode !== "untangle") c.fit(undefined, 30);
+    if (!animate && mode !== "untangle") c.viewport(wholeView(c, mode));
   };
 
   useEffect(() => {
@@ -404,6 +405,7 @@ export function ConfigurationScreen({ project, projectName, me, versions, enviro
               <div className="menu glass layout-menu" role="menu" data-testid="cfg-layout-list" onMouseLeave={() => setLayoutOpen(false)}>
                 <div className="menu-label">Arrange</div>
                 {([
+                  ["star", "Star", "The project in the middle, and everything that belongs to it around it."],
                   ["td", "Top to bottom", "The project at the top, each level of nodes in a row below the one it belongs to."],
                   ["lr", "Left to right", "The project at the left, each level of nodes in a column to the right of the one it belongs to."],
                   ["untangle", "Minimize overlap", "Lets the nodes push each other apart and pulls connected ones together, so lines cross and overlap less."],

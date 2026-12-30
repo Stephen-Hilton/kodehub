@@ -452,7 +452,8 @@ time is metered under its module), `module`, `kind` and `compute_secs` on a `usa
 (metering by module: `testing`, `build_release`, `agents`, `core`), `address` on a deployer
 and the deployer kind `customer_target` (a place the customer names, F-7), and the secret
 kind `deploy_key`. What the orchestration agent has in effect (claiming paused for a scope,
-limits on ephemeral containers by type) is the document `meta/ops`.
+limits on ephemeral containers by type) is the document `meta/ops`. When the
+installation's worker last asked for work is `meta/worker_check` (D-193).
 
 Step S7 of the build spec also added properties to existing types: `worker`, `worker_name`,
 `external` and an always-set `platform` on `test_logs`, and `worker` on `builds` (who ran or

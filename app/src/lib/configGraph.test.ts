@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseLabel } from "./releases";
-import { agentsHere, configGraph, peopleOf, placeConfig, sourceText, type CfgData } from "./configGraph";
+import { agentsHere, cfgArrangement, configGraph, peopleOf, placeConfig, sourceText, type CfgData } from "./configGraph";
 
 const base: CfgData = {
   name: "Shop", agents: [{ name: "coding", builtin: true, credential: "Client A" }, { name: "review", builtin: true }, { name: "custom:policy" }], caps: { coding: 3 },
@@ -40,12 +40,31 @@ describe("the Configuration graph (D-187)", () => {
   });
   it("no two nodes overlap, in either direction and any canvas", () => {
     const { nodes } = configGraph(base);
-    for (const mode of ["td", "lr"] as const) for (const canvas of [{ w: 1400, h: 700 }, { w: 500, h: 900 }]) {
+    for (const mode of ["star", "td", "lr"] as const) for (const canvas of [{ w: 1400, h: 700 }, { w: 500, h: 900 }]) {
       const pos = placeConfig(nodes, mode, canvas);
       const leaves = nodes.filter((n) => !nodes.some((k) => k.parent === n.id));
       for (const n of leaves) expect(pos[n.id], n.id).toBeDefined();
       for (const a of leaves) for (const b of leaves) if (a.id < b.id) expect(Math.abs(pos[a.id].x - pos[b.id].x) >= 200 || Math.abs(pos[a.id].y - pos[b.id].y) >= 55, `${mode} ${a.id} ${b.id}`).toBe(true);
     }
+  });
+});
+
+describe("the Star layout (D-192)", () => {
+  it("the project is in the middle and the boxes are all around it", () => {
+    const { nodes } = configGraph(base);
+    for (const canvas of [{ w: 1400, h: 700 }, { w: 500, h: 900 }]) {
+      const pos = placeConfig(nodes, "star", canvas);
+      expect(pos.project).toEqual({ x: 0, y: 0 });
+      const all = Object.values(pos);
+      for (const side of [all.some((p) => p.x < -100), all.some((p) => p.x > 100), all.some((p) => p.y < -60), all.some((p) => p.y > 60)]) expect(side).toBe(true);
+    }
+  });
+  it("is what a person sees who never chose, and never replaces what they did", () => {
+    expect(cfgArrangement(null)).toEqual({ mode: "star", save: false, pos: {} });
+    expect(cfgArrangement({ mode: "td", save: false, pos: {} }).mode).toBe("star"); // the old default, stored
+    expect(cfgArrangement({ mode: "td", save: false, pos: {}, v: 2 }).mode).toBe("td");
+    expect(cfgArrangement({ mode: "td", save: true, pos: { git: { x: 1, y: 2 } } })).toEqual({ mode: "td", save: true, pos: { git: { x: 1, y: 2 } } });
+    expect(cfgArrangement({ mode: "lr", save: false }).mode).toBe("lr");
   });
 });
 

@@ -547,6 +547,11 @@ fn from_gateway(secret: &str, headers: &axum::http::HeaderMap) -> bool {
     crate::constant_eq(presented.as_bytes(), secret.as_bytes())
 }
 
+/// Put on a response when the call changed nothing and found nothing, so it is not written to the
+/// audit log (D-193): a worker that asked for work when there was none.
+#[derive(Clone)]
+pub struct NothingHappened;
+
 pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
@@ -632,7 +637,7 @@ pub async fn auth_guard(State(s): State<AppState>, mut req: Request, next: Next)
         }
         None => kodehub_store::with_actor(actor, next.run(req)).await,
     };
-    if method != Method::GET {
+    if method != Method::GET && resp.extensions().get::<NothingHappened>().is_none() {
         let _ = s
             .store
             .audit(

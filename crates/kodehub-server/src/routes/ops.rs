@@ -131,6 +131,7 @@ pub async fn status(
     let mut out = json!({
         "claiming": if app.is_null() { "open" } else { "paused" },
         "paused": {"app": !app.is_null(), "since": app["since"]},
+        "worker_checked_at": s.store.worker_checked_at().await?,
     });
     if let Some(p) = q.project.filter(|p| !p.is_empty()) {
         if !is_orchestration_agent(&who) && s.store.project_permission(&who, &p).await?.is_none() {

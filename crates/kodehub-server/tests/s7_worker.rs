@@ -625,6 +625,48 @@ async fn the_installations_own_worker_token_opens_the_worker_routes_and_nothing_
         )
         .await;
     assert_eq!(s, 401);
+    // D-193: asking and finding nothing is not an audit entry, however often; one record says when
+    let asked = || async {
+        t.store
+            .aql(
+                "FOR a IN audit_log FILTER a.action == 'POST /api/worker/claim' RETURN a",
+                json!({}),
+            )
+            .await
+            .unwrap()
+            .len()
+    };
+    let before = asked().await;
+    let mut last = String::new();
+    for _ in 0..3 {
+        let (s, v) = t
+            .req_as(Some(secret), "POST", "/api/worker/claim", Some(json!({})))
+            .await;
+        assert_eq!((s, &v["work"]), (200, &Value::Null), "{v}");
+        let at = t.uok("GET", "/api/ops/status", None).await["worker_checked_at"]
+            .as_str()
+            .expect("the time of the last check")
+            .to_string();
+        assert!(at > last, "{at} after {last}");
+        last = at;
+    }
+    assert_eq!(asked().await, before);
+    let records = t
+        .store
+        .aql(
+            "FOR m IN meta FILTER m._key == 'worker_check' RETURN m",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    // a check that finds work is an entry
+    queue_test_run(&t).await;
+    let (_, v) = t
+        .req_as(Some(secret), "POST", "/api/worker/claim", Some(json!({})))
+        .await;
+    assert!(v["work"]["work_item"].is_string(), "{v}");
+    assert_eq!(asked().await, before + 1);
     std::env::remove_var("KODEHUB_WORKER_TOKEN");
     t.stop().await;
 }

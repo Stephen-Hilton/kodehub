@@ -12,6 +12,7 @@
 //! hash (O-8). A project may require results from one named worker before a release is
 //! promoted (`required_worker`).
 
+use kodehub_core::model::now_iso;
 use serde_json::{json, Value};
 
 use crate::identity::{AuthVia, Permission, Principal, UserKind, REMOTE_AGENTS};
@@ -19,6 +20,9 @@ use crate::{key_of, Result, Store, StoreError};
 
 /// The name of the installation's own worker (`internal/core-worker`).
 pub const CORE_WORKER: &str = "core-worker";
+
+/// Where the last time the installation's worker asked for work is kept: `meta/worker_check`.
+const WORKER_CHECK: &str = "worker_check";
 
 /// The principal of the installation's own worker.
 pub fn core_worker_principal() -> Principal {
@@ -63,6 +67,28 @@ impl Store {
                     a["display_name"].as_str().unwrap_or(&p.user).to_string(),
                 )
             }))
+    }
+
+    /// The installation's worker has just asked for work (D-193): one record, written over each
+    /// time. A remote worker has its own `last_seen_at`.
+    pub async fn worker_checked(&self, by: &Principal) -> Result<()> {
+        if !is_core_worker(by) {
+            return Ok(());
+        }
+        self.g_aql(
+            "UPSERT {_key: @k} INSERT {_key: @k, at: @now} UPDATE {at: @now} IN @@m",
+            json!({"@m": crate::schema::META, "k": WORKER_CHECK, "now": now_iso()}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// When the installation's worker last asked for work, if it ever did.
+    pub async fn worker_checked_at(&self) -> Result<Option<String>> {
+        Ok(self
+            .g_get(crate::schema::META, WORKER_CHECK)
+            .await?
+            .and_then(|d| d["at"].as_str().map(str::to_string)))
     }
 
     /// Claim the next test run for a worker, among the projects it may write.

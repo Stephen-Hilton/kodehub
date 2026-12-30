@@ -4,6 +4,40 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-193 The audit log says what happened, not that nothing did
+- **Context:** The worker asks for work every two seconds and each request was an audit entry with its
+  `has_member` edge: 572,038 of the 574,350 entries on khk8s after two weeks. The owner: log only when
+  something happens, and keep one record of the last time work was checked.
+- **Decision:**
+  - A `POST /api/worker/claim` that finds no work is not written to `audit_log`. One that finds work, or
+    that fails, is.
+  - `meta/worker_check` holds when the installation's own worker last asked. It is one document, written
+    over each time, outside the append-only log. `GET /api/ops/status` returns it as `worker_checked_at`
+    and the status bar shows it. A remote worker has its own `last_seen_at`.
+  - The empty requests already logged on khk8s are deleted once, with their edges; every other entry is
+    kept, and so is each request that picked up work.
+- **Consequence:** The hub's error rate, which counts audit entries, is no longer diluted by empty
+  requests: the alert needs 20 calls in ten minutes and 20% failed, now of calls that did something.
+
+## D-192 A Star layout, and the Configuration graph starts with it
+- **Context:** The owner asked for a layout with the central item, usually the project, in the middle and
+  the rest radiating from it, and for the Configuration page to start with it.
+- **Decision:**
+  - `app/src/lib/star.ts` places boxes of any size around one in the middle. Up to eight make one ring,
+    more make further rings. It tries several ovals and starting angles and takes the one drawn largest
+    in which no line from the middle runs under a box. Nothing overlaps, and the same graph always gives
+    the same picture.
+  - **Configuration** (a project's, and the defaults on the Admin tab): the project in the middle, the
+    boxes around it. Star is the default. A layout stored earlier as "Top to bottom" without placed nodes
+    was the old default, so it follows the new one; any other choice and every placed node is kept.
+  - **Design** has Star in its Layout menu; Automatic stays its default. The project is in the middle of
+    its contexts. Inside a box there is no project, so the part with the most connections is the middle.
+    Star has no cells: a moved node stays where it is put, and two nodes do not trade places. Its
+    shape does not follow the window or the order of the data, so moved nodes stay where they were.
+- **Consequence:** A project with one context has nothing to put around it: the context is below the
+  project or to its right. Tested in `star.test.ts`, `configGraph.test.ts`, and on the hub in
+  `cluster/s12-config.spec.ts` and `s7-graph.spec.ts`.
+
 ## D-191 A new project from a Git repository, in the web application
 - **Context:** Bringing in existing code took the CLI, a password typed in a terminal and a layout written
   by hand. The owner: "this is not the experience I want users to go thru", and agreed that a short-lived

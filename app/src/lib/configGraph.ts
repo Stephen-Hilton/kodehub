@@ -1,6 +1,7 @@
 // The Configuration graph as data (D-187): six boxes under the project (agents, ephemeral
 // containers, environments, data storage, users, credentials), what is in each, and the lines
 // between them. Releases are not here: they are data, and live on the Releases tab.
+import { star } from "./star";
 import { envKey, envName, envsOf, orderText, requiredText, treeOf } from "./envs";
 import type { Json } from "./api";
 
@@ -151,10 +152,43 @@ function nested(nodes: CNode[], id: string, max: number): { w: number; h: number
   }
   return { w: wide + PAD / 2, h: y + tall + PAD / 2, at };
 }
+/** How the Configuration graph can be laid out; the last is left to the nodes themselves (12.7). */
+export type CfgLayout = "star" | "td" | "lr" | "untangle";
+export interface CfgArrangement { mode: CfgLayout; save: boolean; pos: Record<string, Box> }
+/** A stored arrangement as it is used. Star is the default since D-192. What was stored before it
+ *  (no `v`) says "td" also for a person who only ticked a box: that follows the default. */
+export function cfgArrangement(v: (Partial<CfgArrangement> & { v?: number }) | null): CfgArrangement {
+  const pos = v?.pos ?? {};
+  const mode = v && ["star", "td", "lr", "untangle"].includes(v.mode as string) ? v.mode! : "star";
+  return { mode: mode === "td" && v?.v !== 2 && !Object.keys(pos).length ? "star" : mode, save: !!v?.save, pos };
+}
+/** Star: the project in the middle and every box around it, clockwise in their order (D-192). */
+function placeStar(nodes: CNode[], canvas: { w: number; h: number }): Record<string, Box> {
+  const W = 206, H = 62, PAD = 64;
+  let best: { zoom: number; pos: Record<string, Box> } | null = null;
+  // narrow boxes or wide ones, whichever draws the whole larger; environments stay in one row
+  for (const wide of [1, 2, 3, 4, 5]) {
+    const groups = nodes.filter((n) => n.id !== "project" && !n.parent).map((g) => {
+      const kids = nodes.filter((n) => n.parent === g.id);
+      if (nodes.some((n) => n.parent && kids.some((k) => k.id === n.parent))) return nested(nodes, g.id, Math.max(2, wide) * W);
+      const n = Math.max(1, kids.length), cols = g.id === "environments" ? Math.min(n, 5) : Math.min(n, wide, Math.max(1, Math.ceil(Math.sqrt(n) * 1.1)));
+      const at = Object.fromEntries((kids.length ? kids : [g]).map((k, i) => [k.id, { x: PAD / 2 + ((i % cols) + 0.5) * W, y: PAD / 2 + (Math.floor(i / cols) + 0.5) * H }]));
+      return { w: cols * W + PAD, h: Math.ceil(n / cols) * H + PAD, at };
+    });
+    const s = star({ w: 230, h: 60 }, groups, canvas.w / canvas.h, 56);
+    if (best && s.zoom <= best.zoom * 1.001) continue;
+    const pos: Record<string, Box> = { project: { x: 0, y: 0 } };
+    groups.forEach((g, i) => { for (const [k, p] of Object.entries(g.at)) pos[k] = { x: s.at[i].x - g.w / 2 + p.x, y: s.at[i].y - g.h / 2 + p.y }; });
+    best = { zoom: s.zoom, pos };
+  }
+  return best!.pos;
+}
+
 /** Where each node goes: every box's nodes in a small grid (environments in one row, in their
  *  order), and the boxes in rows under the project (or columns beside it), however many per
  *  row draws the whole graph largest in this canvas. */
-export function placeConfig(nodes: CNode[], mode: "td" | "lr", canvas: { w: number; h: number }): Record<string, Box> {
+export function placeConfig(nodes: CNode[], mode: "star" | "td" | "lr", canvas: { w: number; h: number }): Record<string, Box> {
+  if (mode === "star") return placeStar(nodes, canvas);
   const W = 206, H = 62, PAD = 64, GAP = 30;
   const groups = nodes.filter((n) => n.id !== "project" && !n.parent).map((g) => {
     const kids = nodes.filter((n) => n.parent === g.id).map((n) => n.id);

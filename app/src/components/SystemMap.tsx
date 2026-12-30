@@ -808,6 +808,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
               <div className="menu-label">Arrange</div>
               {([
                 ["auto", "Automatic", "Callers left of what they call; containers stacked, components side by side or below, whichever fits the screen."],
+                ["star", "Star", "The project in the middle, everything else around it. Inside a box, the part with the most connections is in the middle."],
                 ["lr", "Left to right", "Every set of siblings in one row."],
                 ["td", "Top down", "Every set of siblings in one column; code flows downwards."],
                 ["grid", "Best fit", "Siblings wrap into a grid shaped like the screen."],
@@ -831,7 +832,7 @@ export function SystemMap({ data, selected, highlight, onSelect, showTests, setS
                 <input type="checkbox" checked={arr.save} onChange={(e) => changeArr({ ...arr, save: e.target.checked })} />
                 Save positions I place nodes in
               </label>
-              <div className="menu-note">Drag a node to move it: it stays where you let go. Drop it on a sibling and the two trade places.</div>
+              <div className="menu-note">Drag a node to move it: it stays where you let go.{arr.mode === "star" ? "" : " Drop it on a sibling and the two trade places."}</div>
             </div>
           )}
         </div>

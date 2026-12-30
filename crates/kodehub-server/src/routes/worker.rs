@@ -84,7 +84,11 @@ pub async fn claim(
     State(s): State<AppState>,
     Extension(who): Extension<Principal>,
     body: Option<Json<Claim>>,
-) -> ApiResult<Value> {
+) -> Result<Response, ApiError> {
+    // the one record of when work was last looked for; losing it must not stop the work
+    if let Err(e) = s.store.worker_checked(&who).await {
+        tracing::warn!("the time of the worker's check was not written: {e}");
+    }
     let b = body.map(|b| b.0).unwrap_or_default();
     let platform = if b.platform.trim().is_empty() {
         crate::orchestrator::hub_platform()
@@ -95,6 +99,7 @@ pub async fn claim(
     let owner = owner_of(&who);
     // A run whose plan cannot be made (its project is gone, say) is failed and the next one
     // is taken: one bad item never stops a worker.
+    let mut failed = false;
     for _ in 0..20 {
         let Some(w) = s.store.claim_for_worker(&who, &owner, lease).await? else {
             break;
@@ -112,6 +117,7 @@ pub async fn claim(
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!("test run {key} cannot be planned: {e:#}");
+                failed = true;
                 let _ = s
                     .store
                     .fail_work_item(&key, &owner, &format!("{e:#}"), json!({}))
@@ -130,9 +136,14 @@ pub async fn claim(
         return Ok(Json(json!({"work": {
             "work_item": key, "project": project, "target": target, "platform": platform,
             "lease_secs": lease, "tests": plan.tests, "bundles": plan.bundles, "graph": plan.graph,
-        }})));
+        }}))
+        .into_response());
     }
-    Ok(Json(json!({"work": null})))
+    let mut none = Json(json!({"work": null})).into_response();
+    if !failed {
+        none.extensions_mut().insert(crate::auth::NothingHappened);
+    }
+    Ok(none)
 }
 
 #[derive(Deserialize)]
