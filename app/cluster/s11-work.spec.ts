@@ -65,6 +65,8 @@ test("an agent of the team opens its settings: backend, login, model, size besid
   expect(Math.abs(cap.y - size.y)).toBeLessThan(40);
   await fieldsClear(box);
   await expect(box.getByTestId("agent-builtin-prompt")).toContainText("Role:");
+  // a paragraph is one line, so it wraps to the box
+  expect(await box.getByTestId("agent-builtin-prompt").textContent()).toMatch(/^You write and change code versions .* make their tests pass\.$/m);
   await shot(page, "s13-agent.png");
   // a model on the type, then back to the default
   await box.getByTestId("agent-model-input").fill("claude-haiku-5-5");
