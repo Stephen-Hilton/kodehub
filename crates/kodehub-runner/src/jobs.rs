@@ -1,5 +1,6 @@
-//! Container jobs (spec §3.1, §5.3–5.4): build and test containers. Nothing here touches
-//! Git: the Git sync and the one-time import are run by the CLI (build spec C-19).
+//! Container jobs (spec §3.1, §5.3–5.4): build and test containers. The hub itself never
+//! touches Git: the CLI runs the sync (build spec C-19), and a `repository` job, a container of
+//! its own, reads a repository once for a new project (D-191).
 //!
 //! The orchestrator never runs that work in its own process: it writes the job input to the
 //! storage service, starts `kodehub-worker <kind> --input <key> --output <key>` in a container,
@@ -25,7 +26,7 @@ use crate::{Result, RunnerError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
-    /// `build` | `test` | `agent` | `transcribe` | `deploy`
+    /// `build` | `test` | `agent` | `transcribe` | `deploy` | `repository`
     pub kind: String,
     /// Test container type (`rust`, `python`, `browser`) for test jobs. For an `agent` job:
     /// the role the agent runs as.

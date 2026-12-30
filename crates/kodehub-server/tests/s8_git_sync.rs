@@ -453,7 +453,8 @@ async fn granularity_is_one_layered_setting_with_six_levels_and_a_fifteen_minute
 
 #[tokio::test]
 async fn the_hub_never_runs_git() {
-    // no hub crate starts `git`, and none links a Git library
+    // no hub crate starts `git`, and none links a Git library. A `repository` job reads one for
+    // a new project in a container of its own, with the CLI's reader (D-191)
     let hub = [
         "kodehub-server",
         "kodehub-store",

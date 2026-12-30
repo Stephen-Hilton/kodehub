@@ -72,6 +72,22 @@ pub async fn test(s: &StorageClient, runner: &Runner, input: &TestInput) -> Resu
     Ok(json!({"ok": true, "results": results}))
 }
 
+/// Clone and read the repository a person wants to make a project of (D-191). Input: `{url,
+/// ref}`, and an access token in the environment for a private one. Nothing of it is run.
+pub async fn repository(input: Value) -> anyhow::Result<Value> {
+    let token = std::env::var("KODEHUB_GIT_TOKEN").ok();
+    let mut out = tokio::task::spawn_blocking(move || {
+        kodehub_cli::import::read_remote(
+            input["url"].as_str().unwrap_or_default(),
+            input["ref"].as_str(),
+            token.as_deref(),
+        )
+    })
+    .await??;
+    out["ok"] = json!(true);
+    Ok(out)
+}
+
 /// Transcription container: run the local Whisper model over one audio file (spec §14.1).
 /// `KODEHUB_TRANSCRIBE_CMD` is the command (the image sets `python3 /app/transcribe.py`); it gets
 /// the audio file path as its last argument and prints the text.

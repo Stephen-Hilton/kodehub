@@ -1357,6 +1357,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "kodehub-cli",
  "kodehub-core",
  "kodehub-runner",
  "kodehub-storage",

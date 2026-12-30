@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { DESIGN_LABEL } from "../lib/labels";
 import { api, session, type Json } from "../lib/api";
 import { relTime } from "../lib/health";
+import { FromRepository } from "../components/FromRepository";
 import { Recorder } from "../components/Recorder";
 import { useToast } from "../components/Toasts";
 
@@ -11,6 +12,7 @@ export function ProjectsScreen({ current, onOpen }: { current: string | null; on
   const toast = useToast();
   const [projects, setProjects] = useState<Json[] | null>(null);
   const [creating, setCreating] = useState(false);
+  const [from, setFrom] = useState<"scratch" | "git">("scratch");
   const load = () => api.projects().then(setProjects).catch((e) => toast("error", e.message));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
@@ -20,7 +22,14 @@ export function ProjectsScreen({ current, onOpen }: { current: string | null; on
         <span className="spacer" />
         <button className="btn primary" onClick={() => setCreating(true)} data-testid="new-project">New project</button>
       </div>
-      {creating && <CreateProject projects={projects ?? []} onCancel={() => setCreating(false)} onCreated={(id) => { setCreating(false); load(); onOpen(id); }} />}
+      {creating && (
+        <div className="seg" style={{ alignSelf: "flex-start" }} role="group" aria-label="How to start">
+          <button type="button" className={from === "scratch" ? "on" : ""} aria-pressed={from === "scratch"} onClick={() => setFrom("scratch")} data-testid="new-from-scratch">Start new</button>
+          <button type="button" className={from === "git" ? "on" : ""} aria-pressed={from === "git"} onClick={() => setFrom("git")} data-testid="new-from-git">From a Git repository</button>
+        </div>
+      )}
+      {creating && from === "git" && <FromRepository onCancel={() => setCreating(false)} onCreated={(id) => { setCreating(false); load(); onOpen(id); }} />}
+      {creating && from === "scratch" && <CreateProject projects={projects ?? []} onCancel={() => setCreating(false)} onCreated={(id) => { setCreating(false); load(); onOpen(id); }} />}
       <div className="card list">
         {projects?.length === 0 && <div className="empty">No projects yet — create one.</div>}
         {projects?.map((p) => (

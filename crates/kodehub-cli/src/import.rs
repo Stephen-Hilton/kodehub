@@ -69,6 +69,74 @@ pub fn scan(source: &str, reference: Option<&str>) -> Result<Value> {
     )
 }
 
+/// Clone a repository into a temporary folder, read it into code units and propose a layout:
+/// the job of the hub's one-off `repository` container (D-191). Only files are read: no code
+/// of the repository runs, no hook, no submodule, and a link is not followed. `url` is
+/// `https` (or `file`, on a hub set up to allow it); a token goes to Git through the
+/// environment, never on a command line or in the answer.
+pub fn read_remote(url: &str, reference: Option<&str>, token: Option<&str>) -> Result<Value> {
+    let scheme = url.split("://").next().unwrap_or_default();
+    if !matches!(scheme, "https" | "file") {
+        bail!("only https addresses are read");
+    }
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("repo");
+    let mut c = crate::sync::git_cmd(tmp.path());
+    c.env("GIT_ALLOW_PROTOCOL", scheme)
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .args(["-c", "core.symlinks=false", "-c", "credential.helper="]);
+    if let Some(t) = token.filter(|t| !t.is_empty()) {
+        c.env("KODEHUB_GIT_TOKEN", t).args([
+            "-c",
+            "credential.helper=!f() { echo username=x-access-token; echo \"password=$KODEHUB_GIT_TOKEN\"; }; f",
+        ]);
+    }
+    c.args(["clone", "--depth", "1", "--no-tags", "--quiet"]);
+    if let Some(r) = reference.filter(|r| !r.is_empty()) {
+        if r.starts_with('-') {
+            bail!("`{r}` is not a branch or tag");
+        }
+        c.args(["--branch", r]);
+    }
+    let out = c
+        .arg("--")
+        .arg(url)
+        .arg(&dir)
+        .output()
+        .context("cannot run `git`")?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let low = said.to_lowercase();
+        if low.contains("could not read username")
+            || low.contains("authentication failed")
+            || low.contains("not found")
+            || low.contains("403")
+        {
+            bail!("no repository can be read at that address. Check it; if the repository is private, give an access token that may read it.");
+        }
+        let line = said.lines().rfind(|l| !l.trim().is_empty());
+        bail!(
+            "Git could not read it: {}",
+            line.unwrap_or("no reason given")
+        );
+    }
+    let commit = crate::sync::git_out(&dir, &["rev-parse", "HEAD"])?;
+    let units = parse_tree(&dir)?;
+    if units.is_empty() {
+        bail!("there is no code in it that Kodehub can read");
+    }
+    let name = url
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .rsplit('/')
+        .next()
+        .unwrap_or("project");
+    Ok(
+        json!({"repo_url": url, "commit": commit.trim(), "summary": summarize(&units),
+              "layout": crate::layout::propose(&dir, &units, name), "units": units}),
+    )
+}
+
 fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let mut ents: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
     ents.sort_by_key(|e| e.file_name());

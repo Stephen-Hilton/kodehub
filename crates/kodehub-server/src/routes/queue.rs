@@ -475,6 +475,17 @@ pub async fn git_import(
     Extension(who): Extension<Principal>,
     Json(b): Json<GitImport>,
 ) -> ApiResult<Value> {
+    Ok(Json(bring_in(&s, &s.store, &p.id, &who, b).await?))
+}
+
+/// The import itself, into `project` through `store` (scoped to it).
+pub(crate) async fn bring_in(
+    s: &AppState,
+    store: &kodehub_store::Store,
+    project: &str,
+    who: &Principal,
+    b: GitImport,
+) -> Result<Value, ApiError> {
     let url = kodehub_store::gitsync::redact_url(b.repo_url.trim());
     if url.is_empty() {
         return Err(ApiError::bad_request("repo_url is required"));
@@ -490,7 +501,7 @@ pub async fn git_import(
     }
     let earlier = s
         .store
-        .list_work_items(Some(&p.id), None, 2000)
+        .list_work_items(Some(project), None, 2000)
         .await?
         .into_iter()
         .any(|w| {
@@ -512,7 +523,7 @@ pub async fn git_import(
     // the units are staged before the item exists, so the import agent never finds none
     let import = kodehub_store::new_key("imp");
     let meta = json!({"repo_url": url, "commit": b.commit});
-    let staged = s.store.stage_import(&import, &meta, &units).await?;
+    let staged = store.stage_import(&import, &meta, &units).await?;
     // a mapping from the importer is applied by the hub in this request, under the caller's
     // name: only a person may do the import agent's work this way
     let own_mapping = match &b.mapping {
@@ -532,13 +543,12 @@ pub async fn git_import(
         None => false,
     };
     let me = who.id();
-    let w = s
-        .store
+    let w = store
         .enqueue(&NewWorkItem {
-            project: p.id.clone(),
+            project: project.to_string(),
             agent_type: "import".into(),
             kind: "map_import".into(),
-            target: Some(kodehub_store::c4::project_node_of(&p.id)),
+            target: Some(kodehub_store::c4::project_node_of(project)),
             priority: kodehub_store::queue::PRIORITY_NORMAL,
             task: json!({"import": import, "repo_url": url, "commit": b.commit,
                          "summary": b.summary, "units": brief,
@@ -552,15 +562,15 @@ pub async fn git_import(
     let key = w["_key"].as_str().unwrap_or_default().to_string();
     if let (true, Some(mut mapping)) = (own_mapping, b.mapping) {
         mapping["import"] = json!(import);
-        let applied = match s.store.apply_import_mapping(&mapping, &key, &me).await {
+        let applied = match store.apply_import_mapping(&mapping, &key, &me).await {
             Ok(a) => a,
             Err(e) => {
                 // nothing of a refused mapping stays in the queue as work for an agent
-                let _ = s.store.cancel_work_item(&key, &me).await;
+                let _ = store.cancel_work_item(&key, &me).await;
                 return Err(e.into());
             }
         };
-        s.store
+        store
             .complete_work_item(
                 &key,
                 &me,
@@ -575,15 +585,13 @@ pub async fn git_import(
             "node.changed",
             json!({"change": "imported", "work_item": key}),
         );
-        return Ok(Json(
-            json!({"work_item": key, "import": import, "staged": staged,
-                              "state": "done", "applied": applied}),
-        ));
+        return Ok(json!({"work_item": key, "import": import, "staged": staged,
+                              "state": "done", "applied": applied}));
     }
-    Ok(Json(
+    Ok(
         json!({"work_item": w["_key"], "import": import, "staged": staged,
                    "state": w["state"]}),
-    ))
+    )
 }
 
 /// The server-side Git mirror is gone (build spec C-19): the CLI syncs.

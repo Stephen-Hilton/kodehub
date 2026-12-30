@@ -528,3 +528,7 @@ Source: verbal walkthrough of the Kodehub application by the product owner (Step
 - **20.3 What is Kodehub?** — ten slides at three levels of detail, and a glossary. *Done (D-189).*
 - **20.4 Environments** — any names, groups in groups, promotion with chosen checks, a group's order and what
   must succeed, scripts in a container or on your own machine. *Done (D-190).*
+
+## 21. New project from a Git repository
+
+- **21.1** — New project → From a Git repository: address, proposed layout to change, create. *Done (D-191).*

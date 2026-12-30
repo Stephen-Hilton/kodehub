@@ -941,3 +941,11 @@ button.onto-cluster { background: transparent; color: inherit; font: inherit; fo
 .deployment { border-top: 1px solid var(--line); padding: 6px 0; font-size: 12.5px; }
 .deployment-in { padding: 4px 0 2px 16px; display: grid; gap: 4px; }
 .deployment-in .deployment { border: 0; padding: 0; }
+
+/* New project from a Git repository: the layout to look over (D-191) */
+.repo-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-top: 10px; display: grid; gap: 6px; }
+.repo-row { display: grid; grid-template-columns: minmax(120px, 200px) minmax(120px, 1fr) 110px 100px; gap: 8px; align-items: center; padding-left: 18px; }
+.repo-row.head { grid-template-columns: minmax(120px, 218px) minmax(120px, 1fr) auto; padding-left: 0; }
+.repo-row > .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.repo-row.head .row .input { width: 150px; color: var(--text); }
+@media (max-width: 760px) { .repo-row, .repo-row.head { grid-template-columns: 1fr; padding-left: 0; } }

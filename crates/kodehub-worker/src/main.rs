@@ -60,6 +60,11 @@ async fn main() -> anyhow::Result<()> {
             let input: serde_json::Value = kodehub_worker::read_json(&s, &a.input).await?;
             kodehub_worker::deploy(&s, &input).await
         }
+        // read a Git repository for a new project (D-191): the only job that runs Git
+        "repository" => {
+            let input: serde_json::Value = kodehub_worker::read_json(&s, &a.input).await?;
+            kodehub_worker::repository(input).await
+        }
         "transcribe" => {
             let input: serde_json::Value = kodehub_worker::read_json(&s, &a.input).await?;
             kodehub_worker::transcribe(&s, &input).await

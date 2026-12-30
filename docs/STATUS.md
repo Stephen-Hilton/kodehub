@@ -8,7 +8,16 @@ This file says what is built and what shows it. The governing documents are the 
 first, D-076 onwards for the build spec). The v0.1 pilot underneath is described further
 down, as it was written then.
 
-## Latest: layered prompts, "What is Kodehub?", and groups of environments (D-188 to D-190), 2026-12-28
+## Latest: a new project from a Git repository (D-191), 2026-12-29
+
+New project → From a Git repository. Green: format, lint, terms, packaging, layers, no-model, MCP
+drift, web unit tests, the suites it touches (`s9_git`, `s8_git_sync`, `m7_deployments`, `admin_api`;
+worker, runner, core and CLI), and its own browser test. Deployed to the hub: the smoke test and
+all 57 browser tests (`app/cluster`) pass, one of them (it imports a public GitHub repository)
+after the test was corrected. Not run
+for this change: the rest of the server's suite and of `app/e2e`, the gateways' suites, the Kind check.
+
+## Before that: layered prompts, "What is Kodehub?", and groups of environments (D-188 to D-190), 2026-12-28
 
 Green: format, lint, terms, packaging, layers, no-model, MCP drift, web unit tests, the server's
 suite (135), and the browser tests of this change. Deployed to the hub: its smoke test passes, and
@@ -17,7 +26,7 @@ a release out to a group by a script in the cluster. Still failing, at the same 
 24 older tests in `app/e2e`, and one each in `s9_modules`, `a10_ontology` and
 `o6_governance_agents`. Not run: the suites through the two gateways and the Kind cluster check.
 
-## Before that: Configuration in boxes, and the Admin tab (D-187), 2026-12-28
+## Earlier: Configuration in boxes, and the Admin tab (D-187), 2026-12-28
 
 Green: format, lint, terms, packaging, layers, no-model, unit tests, 89 web unit tests, and the
 server's suite (113). In `app/e2e`, the tests of this change pass, and so do those it moved from

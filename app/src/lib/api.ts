@@ -2,6 +2,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { Moment } from "./timeline";
+import type { RepoLayout } from "./repo";
 export type Json = any;
 
 export type Health = "pass" | "fail" | "at_risk" | "uncovered" | "orphan" | "ghost" | "misplaced" | "linked";
@@ -315,6 +316,10 @@ export const api = {
   /** Change the caller's own password; their other sessions end. */
   changePassword: (current: string, next: string) => call<Json>("POST", "/api/me/password", { current, new: next }),
   projects: () => call<Json[]>("GET", "/api/projects"),
+  /** Read a Git repository in a throwaway container: its code is kept for the next call, its layout comes back. */
+  readRepository: (b: { url: string; ref?: string; token?: string }) =>
+    call<{ id: string; url: string; commit: string; pieces: number; layout: RepoLayout }>("POST", "/api/projects/from-repository/read", b),
+  projectFromRepository: (b: Json) => call<{ id: string; name: string; applied: { imported: number; opaque: number } }>("POST", "/api/projects/from-repository", b),
   createProject: (b: Json) => call<Json>("POST", "/api/projects", b),
   openProject: (id: string) => call<Json>("POST", `/api/projects/${id}/open`),
   commonContexts: () => call<{ name: string; description: string }[]>("GET", "/api/projects/contexts"),

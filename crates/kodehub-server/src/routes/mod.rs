@@ -17,6 +17,7 @@ pub mod ops;
 pub mod project_init;
 pub mod proposals;
 pub mod queue;
+pub mod repositories;
 pub mod requirements;
 pub mod runs;
 pub mod settings;
@@ -82,6 +83,12 @@ pub fn api() -> Router<AppState> {
             "/api/projects",
             get(identity::list_projects).post(identity::create_project),
         )
+        // a new project from a Git repository (D-191)
+        .route(
+            "/api/projects/from-repository/read",
+            post(repositories::read),
+        )
+        .route("/api/projects/from-repository", post(repositories::make))
         .route("/api/projects/contexts", get(graph::common_contexts))
         .route(
             "/api/projects/{id}",

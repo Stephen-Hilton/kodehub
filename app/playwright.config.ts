@@ -92,6 +92,8 @@ export default defineConfig({
         KODEHUB_ORCHESTRATION_TOKEN: ORCHESTRATION_TOKEN,
         // the orchestration agent looks every second, so a changed setting takes effect at once
         KODEHUB_OPS_SECS: "1",
+        // the import test reads a repository on this machine
+        KODEHUB_FILE_REPOSITORIES: "1",
         KODEHUB_INTERNAL_URL: `http://127.0.0.1:${SERVER_PORT}`,
         KODEHUB_STORAGE_URL: `http://127.0.0.1:${STORAGE_PORT}`,
         KODEHUB_STORAGE_TOKEN: "e2e-storage",

@@ -168,6 +168,18 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
     let mut components = Vec::new();
     // component id → (its parent, the nodes its tests exercise when the mapping names them)
     let mut exercises: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    // a unit or a file named in full goes where it is named, before any prefix is looked at
+    // (`src/main.js` is also how `src/main.jsx` starts)
+    let mut in_full = BTreeMap::new();
+    for c in m["components"].as_array().into_iter().flatten() {
+        for pat in c["units"].as_array().into_iter().flatten() {
+            if let Some(p) = pat.as_str().filter(|p| !p.is_empty()) {
+                in_full
+                    .entry(p.to_string())
+                    .or_insert_with(|| crate::slug(c["name"].as_str().unwrap_or("imported")));
+            }
+        }
+    }
     for c in m["components"].as_array().cloned().unwrap_or_default() {
         let name = c["name"].as_str().unwrap_or("imported").to_string();
         let mut n = c.clone();
@@ -200,6 +212,12 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
             let pat = pat.as_str().unwrap_or("");
             for u in &units {
                 let uid = u["id"].as_str().unwrap_or("");
+                let named = in_full
+                    .get(uid)
+                    .or_else(|| in_full.get(u["file"].as_str().unwrap_or("")));
+                if named.is_some_and(|n| *n != crate::slug(&name)) {
+                    continue;
+                }
                 if !pat.is_empty()
                     && (uid == pat || uid.starts_with(pat) || u["file"].as_str() == Some(pat))
                 {

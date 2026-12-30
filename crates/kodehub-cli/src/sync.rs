@@ -37,7 +37,7 @@ pub struct SyncOpts {
     pub dir: Option<PathBuf>,
 }
 
-fn git_cmd(dir: &Path) -> std::process::Command {
+pub(crate) fn git_cmd(dir: &Path) -> std::process::Command {
     let mut c = std::process::Command::new("git");
     c.current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")

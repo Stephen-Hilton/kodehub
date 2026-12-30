@@ -4,6 +4,27 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-191 A new project from a Git repository, in the web application
+- **Context:** Bringing in existing code took the CLI, a password typed in a terminal and a layout written
+  by hand. The owner: "this is not the experience I want users to go thru", and agreed that a short-lived
+  container on the hub reads the repository. That changes D-119 (only the CLI reads Git) for this one case.
+- **Decision:**
+  - **New project → From a Git repository:** paste the address, look over the proposed layout, create.
+  - **Reading** is a `repository` job in a container of its own, with the CLI's reader. It clones the
+    newest commit, runs nothing of it, no hook or submodule, and does not follow links. The hub itself
+    still runs no Git (C-19). Only `https`, and never a bare address or a name inside the cluster. An access
+    token for a private repository is used for that one clone and not kept.
+  - **The layout** is made without a model: a folder with a manifest is a container, a source folder or
+    file a component, described by its own first comment; one context for all. The person can rename,
+    describe, move and join before anything is made; the server checks that every file has one place.
+  - **All or nothing:** when the import fails the project is deleted again.
+  - **Hub test runs, builds and agents start off** for an imported project, and the form says so: imported
+    code cannot be built yet (D-153), so every test would fail and each would ask an agent for a fix.
+  - A mapping's file named in full now wins over one that only starts the same (`main.js`, `main.jsx`).
+- **Consequence:** Tested in `repository.spec.ts` and, against GitHub, `cluster/s25-repository.spec.ts`.
+  Documents, images and lock files are not brought in. Not built: the same through MCP, a layout proposed
+  by an agent, and building imported projects.
+
 ## D-190 Environments and groups of environments; promotion edges carry the gates; the customer's scripts deploy
 - **Context:** Environments were one line, and the code chose a gate by an environment's *name*
   (`test`, `qa`, `preprod`, `prod`), so a renamed or new environment got another gate. There was no

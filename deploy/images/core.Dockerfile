@@ -72,8 +72,8 @@ ENV KODEHUB_HOME=/work/kode
 ENTRYPOINT []
 
 # the build role: a C toolchain, Rust, uv and git for building user code (Rust crates, PyO3
-# extensions; git is there for dependencies fetched from Git). The worker has no Git role:
-# Git import and sync are run by the CLI on the customer's side (A4.2, D-116)
+# extensions; git is there for dependencies fetched from Git, and to read a repository once
+# for a new project, D-191). The Git sync is run by the CLI on the customer's side (D-116)
 FROM core-worker AS core-worker-build
 USER root
 RUN apt-get update \

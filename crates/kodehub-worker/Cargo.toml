@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 kodehub-core.workspace = true
+# the reader of a repository, shared with `kodehub import` (D-191)
+kodehub-cli = { path = "../kodehub-cli" }
 kodehub-runner.workspace = true
 kodehub-storage.workspace = true
 anyhow.workspace = true
