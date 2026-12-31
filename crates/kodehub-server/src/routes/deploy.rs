@@ -657,6 +657,43 @@ pub async fn download_release(
         .into_response())
 }
 
+#[derive(Deserialize)]
+pub struct SourceQ {
+    /// Say what it would hold instead: how many files, which differ from what was imported.
+    #[serde(default)]
+    pub check: bool,
+}
+
+/// The repository of an imported project at a release, as a tar archive: the files that were
+/// imported, with every change since written into its place (D-194).
+pub async fn release_source(
+    State(s): State<AppState>,
+    Path(k): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<SourceQ>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let release = (k != "current").then_some(k.as_str());
+    let t = s.store.source_tree(release).await?.ok_or_else(|| {
+        ApiError::not_found("this project was not brought in from a repository with its files")
+    })?;
+    if q.check {
+        let bytes: usize = t.files.iter().map(|f| f.bytes.len()).sum();
+        return Ok(Json(
+            json!({"files": t.files.len(), "bytes": bytes, "changed": t.changed,
+                              "problems": t.problems}),
+        )
+        .into_response());
+    }
+    if !t.problems.is_empty() {
+        return Err(ApiError::conflict(format!(
+            "some changes cannot be written into the repository's files: {}",
+            t.problems.join("; ")
+        )));
+    }
+    let kind = (axum::http::header::CONTENT_TYPE, "application/x-tar");
+    Ok(([kind], t.tar()?).into_response())
+}
+
 /// What the download of a release holds (the archive's manifest), without the bytes.
 pub async fn release_contents(
     State(s): State<AppState>,

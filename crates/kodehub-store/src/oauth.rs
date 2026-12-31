@@ -9,7 +9,7 @@ use kodehub_core::model::now_iso;
 use serde_json::{json, Value};
 use sha2::Digest;
 
-use crate::identity::{random_token, token_key, AuthVia, Permission, Principal, UserKind, TOKENS};
+use crate::identity::{random_token, token_key, Permission, Principal, TOKENS};
 use crate::{Result, Store, StoreError};
 
 pub const CLIENTS: &str = "oauth_clients";
@@ -17,6 +17,9 @@ pub const CODES: &str = "oauth_codes";
 
 const ACCESS_TTL_SECS: i64 = 3600;
 const REFRESH_TTL_DAYS: i64 = 30;
+const LASTING_TTL_DAYS: i64 = 365;
+/// What `kodehub connect` asks for: one token that stays until it is revoked or a year old.
+pub const LASTING_SCOPE: &str = "kodehub:machine";
 
 fn after(secs: i64) -> String {
     (chrono::Utc::now() + chrono::Duration::seconds(secs))
@@ -76,6 +79,7 @@ impl Store {
         redirect_uri: &str,
         challenge: &str,
         method: &str,
+        stays: bool,
     ) -> Result<String> {
         let c = self.oauth_client(client_id).await?;
         if !c["redirect_uris"]
@@ -93,7 +97,7 @@ impl Store {
         self.g_insert(
             CODES,
             &json!({"_key": token_key(&code), "client_id": client_id, "user": human, "redirect_uri": redirect_uri,
-                    "challenge": challenge, "expires_at": after(120), "used": false, "created_at": now_iso()}),
+                    "challenge": challenge, "stays": stays, "expires_at": after(120), "used": false, "created_at": now_iso()}),
         )
         .await?;
         Ok(code)
@@ -105,17 +109,7 @@ impl Store {
             "{} (MCP)",
             client["client_name"].as_str().unwrap_or("assistant")
         );
-        let p = Principal {
-            user: human.to_string(),
-            kind: UserKind::Human,
-            acts_for: None,
-            via: AuthVia::Session,
-            scope: None,
-            is_admin: false,
-            display_name: human.to_string(),
-            token_id: None,
-            session: None,
-        };
+        let p = Principal::person(human);
         match self.create_agent_user(&p, &name, None).await {
             Ok(u) => Ok(u["key"].as_str().unwrap_or_default().to_string()),
             Err(StoreError::Conflict(_)) => Ok(format!("agent-{human}-{}", crate::slug(&name))
@@ -176,7 +170,31 @@ impl Store {
         let human = c["user"].as_str().unwrap_or_default().to_string();
         let client = self.oauth_client(client_id).await?;
         let agent = self.connector_agent(&human, &client).await?;
+        if c["stays"] == true {
+            return self.issue_lasting(&agent, &human, client_id).await;
+        }
         self.issue_pair(&agent, &human, client_id).await
+    }
+
+    /// One token for a machine the person connected (`kodehub connect`): several sessions of
+    /// an assistant use it at once, which a refresh token that rotates does not allow. It is
+    /// listed with the person's tokens and can be revoked there.
+    async fn issue_lasting(&self, agent: &str, human: &str, client_id: &str) -> Result<Value> {
+        let secs = LASTING_TTL_DAYS * 86400;
+        let access = random_token("khp_");
+        self.g_insert(
+            TOKENS,
+            &json!({"_key": token_key(&access), "user": agent, "name": "connected machine",
+                    "scope": {"projects": null, "permission": Permission::Write},
+                    "created_at": now_iso(), "created_by": format!("users/{human}"),
+                    "expires_at": after(secs), "revoked": false, "prefix": &access[..12],
+                    "oauth_client": client_id}),
+        )
+        .await?;
+        Ok(
+            json!({"access_token": access, "token_type": "Bearer", "expires_in": secs,
+                  "scope": LASTING_SCOPE, "user": human}),
+        )
     }
 
     /// `grant_type=refresh_token` (rotating: the old refresh token stops working).

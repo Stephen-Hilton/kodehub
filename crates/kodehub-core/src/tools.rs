@@ -147,6 +147,18 @@ pub fn catalog() -> Vec<ToolDef> {
             method: "POST", path: "/api/sync/changes/{work_item}/decision", read_only: false },
         ToolDef { name: "rollback", description: "Roll an environment back to the release it previously ran.",
             input_schema: obj(json!({"environment": s("environment")}), &["environment"]), method: "POST", path: "/api/environments/{environment}/rollback", read_only: false },
+        ToolDef { name: "list_projects", description: "The projects you may work in: id, name, owner, your permission and what each holds. Give an id as `project` to any other tool.",
+            input_schema: obj(json!({}), &[]), method: "GET", path: "/api/projects", read_only: true },
+        ToolDef { name: "read_repository", description: "Read a Git repository, or a folder on the person's machine, for a new project. Give `url` (https; the hub clones it) or `path` (a folder; only when connected through `kodehub connect`, and the way to bring in a private repository: clone it first). Every file comes in as it is; nothing of it is run. Returns an id and a proposed layout of containers and components, and what was left out. Nothing is made yet: show the person the layout, then call create_project_from_repository.",
+            input_schema: obj(json!({"url": s("such as https://github.com/owner/name"), "ref": s("a branch or tag; default: the repository's own"), "path": s("a folder on this machine, as an absolute path")}), &[]),
+            method: "POST", path: "/api/projects/from-repository/read", read_only: false },
+        ToolDef { name: "create_project_from_repository", description: "Make a new project, owned by the person you act for, from what read_repository read. All or nothing. Returns the project's id: give it as `project` to later calls.",
+            input_schema: obj(json!({"id": s("the id read_repository gave"), "name": s("the project's name"), "description": s("default: the first paragraph of the README"), "org": s("the org that owns it; default: the person"),
+                                     "containers": {"type": "array", "items": {"type": "object"}, "description": "the layout, changed: [{name, description, context, components: [{name, description, files: [path]}]}], with every file of the proposal in exactly one component; default: as proposed"}}), &["id", "name"]),
+            method: "POST", path: "/api/projects/from-repository", read_only: false },
+        ToolDef { name: "write_source", description: "Write an imported project's files, as a release has them, to a folder on the person's machine: the repository that came in, with every accepted change in its place. It builds, tests and runs there with its own tools. Files the release does not have are left alone.",
+            input_schema: obj(json!({"path": s("the folder, as an absolute path; a new or empty one"), "release": s("release key or label; default: the current release"), "overwrite": {"type": "boolean", "description": "write into a folder that holds files; ask the person first"}}), &["path"]),
+            method: "GET", path: "/api/releases/{release}/source?check=true", read_only: true },
         // ---- the workflow tools (build spec C-2): the same eight, with the same signatures, on
         // the gateway's MCP service and on the CLI's local MCP endpoint (C-29)
         ToolDef { name: "intro", description: "Read this first. How work is done in Kodehub: code is a graph of nodes, not files; you take work from a queue, declare what you will change, lock it, check it out as files, and submit. Returns the text and the order to call the tools in.",

@@ -17,6 +17,7 @@ pub mod profiles;
 pub mod script;
 pub mod semver;
 pub mod sig;
+pub mod source;
 pub mod tools;
 
 pub use canonical::{canonical_json, content_hash, normalize_text};

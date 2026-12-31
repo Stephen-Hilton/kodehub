@@ -448,8 +448,9 @@ impl Store {
                 let existing = self
                     .aql(
                         "FOR s IN UNION((FOR x IN @@code RETURN x), (FOR x IN @@tests RETURN x))
-                           FILTER s.language == @l AND s.display_name == @n RETURN s",
-                        json!({"l": lang, "n": name}),
+                           FILTER s.language == @l AND s.display_name == @n.name RETURN s",
+                        // in an object: the path `docs/x.md` is a name, not a node's id
+                        json!({"l": lang, "n": {"name": name}}),
                     )
                     .await?;
                 if let Some(doc) = existing.first() {

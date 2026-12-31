@@ -457,6 +457,9 @@ pub struct GitImport {
     /// The code units the CLI parsed out of the repository on the customer's machine.
     #[serde(default)]
     pub units: Option<Vec<Value>>,
+    /// Every file of the repository as it is, and where each unit is in it (D-194).
+    #[serde(default)]
+    pub files: Vec<Value>,
     /// The C4 mapping, when the person who imports supplies it (`kodehub import --mapping`):
     /// contexts, containers, and components with the units of each. The hub then places
     /// the code at once and no import agent is asked.
@@ -524,6 +527,7 @@ pub(crate) async fn bring_in(
     let import = kodehub_store::new_key("imp");
     let meta = json!({"repo_url": url, "commit": b.commit});
     let staged = store.stage_import(&import, &meta, &units).await?;
+    store.stage_source(&import, &b.files).await?;
     // a mapping from the importer is applied by the hub in this request, under the caller's
     // name: only a person may do the import agent's work this way
     let own_mapping = match &b.mapping {

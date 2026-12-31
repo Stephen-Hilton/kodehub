@@ -15,7 +15,15 @@ use crate::AppState;
 
 #[derive(Deserialize)]
 pub struct Read {
+    #[serde(default)]
     pub url: String,
+    /// A folder the caller's own machine has read (`kodehub import`, or `read_repository` of
+    /// `kodehub mcp`): what `kodehub_cli::import::scan` gives. Then nothing is cloned.
+    #[serde(default)]
+    pub scan: Option<Value>,
+    /// A folder on the caller's machine, which this hub cannot see.
+    #[serde(default)]
+    pub path: Option<String>,
     /// A branch or tag; the repository's own default when left out.
     #[serde(default, rename = "ref")]
     pub reference: Option<String>,
@@ -24,13 +32,14 @@ pub struct Read {
     pub token: Option<String>,
 }
 
-fn human(p: &Principal) -> Result<(), ApiError> {
-    if p.is_human() {
-        return Ok(());
-    }
-    Err(ApiError::forbidden(
-        "a project is made by a person who is signed in",
-    ))
+/// The person whose project it becomes: the caller, or the one an agent acts for.
+fn maker(p: &Principal) -> Result<Principal, ApiError> {
+    p.maker().ok_or_else(|| {
+        ApiError::forbidden(
+            "a project is made by a person who is signed in, or by an agent they connected for \
+             all their projects (`kodehub connect`)",
+        )
+    })
 }
 
 /// The address to clone, from what people paste: `github.com/a/b`, `git@github.com:a/b.git`
@@ -105,11 +114,26 @@ pub async fn read(
     Extension(p): Extension<Principal>,
     Json(b): Json<Read>,
 ) -> ApiResult<Value> {
-    human(&p)?;
-    let url = address(&b.url)?;
+    let p = maker(&p)?;
     let storage = s.store.object_storage();
     let id = uuid::Uuid::new_v4().simple().to_string();
     let base = kept(&p);
+    if let Some(scan) = b.scan {
+        let some = |k: &str| scan[k].as_array().is_some_and(|a| !a.is_empty());
+        if !some("units") || !some("files") || !scan["layout"].is_object() {
+            return Err(ApiError::bad_request(
+                "there is nothing in that folder Kodehub can read",
+            ));
+        }
+        return keep(&storage, &base, &id, scan).await;
+    }
+    if b.path.is_some_and(|x| !x.is_empty()) {
+        return Err(ApiError::bad_request(
+            "this hub cannot see folders on your machine: connect with `kodehub connect`, which \
+             reads them there, or give the address of a repository",
+        ));
+    }
+    let url = address(&b.url)?;
     let (input, output) = (
         format!("{base}/{id}-in.json"),
         format!("{base}/{id}-out.json"),
@@ -158,7 +182,7 @@ pub async fn read(
     for k in [&input, &output] {
         let _ = storage.delete(kodehub_storage::BUCKET, k).await;
     }
-    let mut out: Value = match got.map_err(err)? {
+    let out: Value = match got.map_err(err)? {
         Some(b) => serde_json::from_slice(&b).unwrap_or(Value::Null),
         None => {
             ran?;
@@ -174,6 +198,16 @@ pub async fn read(
                 .unwrap_or("the repository could not be read"),
         ));
     }
+    keep(&storage, &base, &id, out).await
+}
+
+/// Keep what was read until the person has looked at the layout.
+async fn keep(
+    storage: &kodehub_storage::StorageClient,
+    base: &str,
+    id: &str,
+    mut out: Value,
+) -> ApiResult<Value> {
     out["id"] = json!(id);
     storage
         .put(
@@ -182,11 +216,11 @@ pub async fn read(
             serde_json::to_vec(&out).unwrap_or_default(),
         )
         .await
-        .map_err(err)?;
-    let pieces = out["units"].as_array().map_or(0, Vec::len);
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let count = |k: &str| out[k].as_array().map_or(0, Vec::len);
     Ok(Json(
-        json!({"id": id, "url": out["repo_url"], "commit": out["commit"], "pieces": pieces,
-                   "layout": out["layout"]}),
+        json!({"id": id, "url": out["repo_url"], "commit": out["commit"], "pieces": count("units"),
+                   "files": count("files"), "left_out": out["left_out"], "layout": out["layout"]}),
     ))
 }
 
@@ -199,8 +233,10 @@ pub struct Make {
     pub description: String,
     #[serde(default)]
     pub org: Option<String>,
-    /// `[{name, description, context, components: [{name, description, files}]}]`
-    pub containers: Vec<Value>,
+    /// `[{name, description, context, components: [{name, description, files}]}]`; the
+    /// proposed layout when left out.
+    #[serde(default)]
+    pub containers: Option<Vec<Value>>,
 }
 
 /// The mapping an import takes, from the layout the person agreed to. Every file is in one
@@ -276,7 +312,8 @@ pub async fn make(
     Extension(p): Extension<Principal>,
     Json(b): Json<Make>,
 ) -> ApiResult<Value> {
-    human(&p)?;
+    let by_agent = !p.is_human();
+    let p = maker(&p)?;
     let name = b.name.trim().to_string();
     if kodehub_store::slug(&name).is_empty() {
         return Err(ApiError::bad_request("the project needs a name"));
@@ -298,13 +335,25 @@ pub async fn make(
         .iter()
         .filter_map(|u| u["file"].as_str().map(str::to_string))
         .collect();
-    let mapping = mapping(&b.containers, &files, b.description.trim())?;
+    let proposed = &read["layout"];
+    let containers = b.containers.unwrap_or_else(|| {
+        proposed["containers"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    });
+    let about = match b.description.trim() {
+        "" => proposed["description"].as_str().unwrap_or_default().trim(),
+        d => d,
+    }
+    .to_string();
+    let mapping = mapping(&containers, &files, &about)?;
     let made = kodehub_store::hubs::creating_in_hub(
         &s.store,
         "projects",
         None,
         s.store
-            .create_owned_project(&p, &name, b.description.trim(), b.org.as_deref()),
+            .create_owned_project(&p, &name, &about, b.org.as_deref()),
     )
     .await?;
     let id = made["id"].as_str().unwrap_or_default().to_string();
@@ -315,10 +364,11 @@ pub async fn make(
         commit: read["commit"].as_str().map(str::to_string),
         summary: read["summary"].clone(),
         units: Some(units),
+        files: read["files"].as_array().cloned().unwrap_or_default(),
         mapping: Some(mapping),
     };
     let done = kodehub_store::spawn_scoped(async move {
-        let out = fill(&s2, &p2, &id2, import).await;
+        let out = fill(&s2, &p2, &id2, import, !by_agent).await;
         if out.is_err() {
             if let Err(e) = s2.store.delete_project(&id2).await {
                 tracing::error!("project {id2} of a failed import stays: {e}");
@@ -331,11 +381,18 @@ pub async fn make(
     let applied = done?;
     let _ = storage.delete(kodehub_storage::BUCKET, &key).await;
     Ok(Json(
-        json!({"id": id, "name": name, "applied": applied["applied"]}),
+        json!({"id": id, "name": name, "owner": made["owner"], "applied": applied["applied"],
+               "left_out": read["left_out"]}),
     ))
 }
 
-async fn fill(s: &AppState, p: &Principal, id: &str, import: GitImport) -> Result<Value, ApiError> {
+async fn fill(
+    s: &AppState,
+    p: &Principal,
+    id: &str,
+    import: GitImport,
+    open: bool,
+) -> Result<Value, ApiError> {
     super::project_init::initialize(s, p, id, None, None, &[]).await?;
     // Kodehub cannot build imported code yet (D-153): every test of it would fail, and each
     // failure would ask an agent for a fix. Its owner turns these on in Configuration.
@@ -344,7 +401,10 @@ async fn fill(s: &AppState, p: &Principal, id: &str, import: GitImport) -> Resul
         .set_setting(p, &format!("project:{id}"), "hub_runs", Some(off))
         .await?;
     let out = bring_in(s, &s.store.for_project(id), id, p, import).await?;
-    s.store.set_default_project(&p.user, id).await?;
+    // an agent working in the background does not change what the person has open
+    if open {
+        s.store.set_default_project(&p.user, id).await?;
+    }
     Ok(out)
 }
 

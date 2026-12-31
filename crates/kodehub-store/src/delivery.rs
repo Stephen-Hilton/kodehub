@@ -61,7 +61,23 @@ impl Store {
         );
         let mut tb = tar::Builder::new(Vec::new());
         let mut sources = Vec::new();
-        for f in export["files"].as_array().cloned().unwrap_or_default() {
+        // an imported project is its repository; one whose changes cannot all be written into
+        // the repository's files is delivered in Kodehub's own layout
+        let repository = self
+            .source_tree(Some(&rid))
+            .await?
+            .filter(|t| t.problems.is_empty());
+        if let Some(t) = &repository {
+            t.write_tar(&mut tb, &format!("{root}/source/"))?;
+            sources.extend(t.files.iter().map(
+                |f| json!({"path": f.path, "hash": blake3::hash(&f.bytes).to_hex().to_string()}),
+            ));
+        }
+        let laid_out = match &repository {
+            Some(_) => Vec::new(),
+            None => export["files"].as_array().cloned().unwrap_or_default(),
+        };
+        for f in laid_out {
             let (Some(path), Some(content)) = (f["path"].as_str(), f["content"].as_str()) else {
                 continue;
             };

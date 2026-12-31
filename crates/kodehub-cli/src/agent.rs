@@ -124,6 +124,7 @@ pub fn local_options(workdir: Option<PathBuf>) -> McpOptions {
         allow: None,
         work_item: None,
         workdir,
+        local: false,
     }
 }
 

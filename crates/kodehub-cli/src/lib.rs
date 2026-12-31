@@ -5,12 +5,14 @@
 pub mod agent;
 pub mod backup;
 pub mod config;
+pub mod connect;
 pub mod deploy;
 pub mod files;
 pub mod import;
 pub mod layout;
 pub mod mcp;
 pub mod profile;
+pub mod source;
 pub mod sync;
 
 use serde_json::Value;
@@ -85,6 +87,9 @@ impl Client {
         let mut req = self.http.request(method, format!("{}{}", self.base, path));
         if let Some(t) = &self.token {
             req = req.bearer_auth(t);
+        }
+        if let Some(p) = &self.project {
+            req = req.header("x-kodehub-project", p);
         }
         req
     }

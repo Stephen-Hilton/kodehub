@@ -318,7 +318,7 @@ export const api = {
   projects: () => call<Json[]>("GET", "/api/projects"),
   /** Read a Git repository in a throwaway container: its code is kept for the next call, its layout comes back. */
   readRepository: (b: { url: string; ref?: string; token?: string }) =>
-    call<{ id: string; url: string; commit: string; pieces: number; layout: RepoLayout }>("POST", "/api/projects/from-repository/read", b),
+    call<{ id: string; url: string; commit: string; pieces: number; files: number; left_out?: { path: string; why: string }[]; layout: RepoLayout }>("POST", "/api/projects/from-repository/read", b),
   projectFromRepository: (b: Json) => call<{ id: string; name: string; applied: { imported: number; opaque: number } }>("POST", "/api/projects/from-repository", b),
   createProject: (b: Json) => call<Json>("POST", "/api/projects", b),
   openProject: (id: string) => call<Json>("POST", `/api/projects/${id}/open`),

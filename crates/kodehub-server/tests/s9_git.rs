@@ -237,7 +237,7 @@ async fn import_maps_functions_export_round_trips_backups_restore() {
     let staged = t
         .store
         .aql(
-            "FOR u IN @@import_staging COLLECT s = u.state WITH COUNT INTO n RETURN [s, n]",
+            "FOR u IN @@import_staging FILTER u.state != 'source' COLLECT s = u.state WITH COUNT INTO n RETURN [s, n]",
             json!({}),
         )
         .await

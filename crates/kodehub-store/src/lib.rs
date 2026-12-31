@@ -43,6 +43,7 @@ pub mod schedules;
 pub mod schema;
 pub mod seed;
 pub mod settings;
+pub mod source;
 pub mod store;
 pub mod templates;
 pub mod test_types;

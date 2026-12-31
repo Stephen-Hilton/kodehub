@@ -203,10 +203,35 @@ enum Cmd {
         /// its body); nothing is sent to the hub.
         #[arg(long)]
         dry_run: bool,
+        /// Make a new project of it with this name, laid out as Kodehub proposes, instead of
+        /// bringing it into the project that is open.
+        #[arg(long, conflicts_with = "mapping")]
+        new_project: Option<String>,
         /// Sign in as this person (the password is read from KODEHUB_PASSWORD or standard
         /// input). Without it the configured credential is used.
         #[arg(long)]
         user: Option<String>,
+    },
+    /// Connect this machine to a hub: sign in in the browser, and add Kodehub to Claude Code.
+    /// Agents here then act for you, and may bring in repositories as projects of yours.
+    Connect {
+        /// The hub's address, such as http://192.168.1.82:7878 (default: the configured one).
+        hub: Option<String>,
+        /// Only sign in; do not change Claude Code's settings.
+        #[arg(long)]
+        no_claude: bool,
+    },
+    /// Write an imported project's files to a folder: the repository, with every accepted
+    /// change in its place, ready to build and run with its own tools.
+    Source {
+        /// The folder, new or empty.
+        dir: std::path::PathBuf,
+        /// Release key or label (default: the current release).
+        #[arg(long)]
+        release: Option<String>,
+        /// Write into a folder that holds files. Files the release does not have stay.
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Public agent profiles: list | fetch NAME | pin NAME VERSION | unpin NAME
     Profile {
@@ -831,6 +856,26 @@ async fn real_main() -> anyhow::Result<()> {
                 std::process::exit(3);
             }
         }
+        Cmd::Connect { hub, no_claude } => {
+            let hub = hub.unwrap_or_else(|| c.base.clone());
+            kodehub_cli::connect::run(&hub, !no_claude).await?;
+        }
+        Cmd::Source {
+            dir,
+            release,
+            overwrite,
+        } => {
+            let v = kodehub_cli::source::write(&c, release.as_deref(), &dir, overwrite).await?;
+            if cli.json {
+                pretty(&v)
+            } else {
+                println!(
+                    "{} files written to {}",
+                    v["files"],
+                    v["folder"].as_str().unwrap_or("")
+                );
+            }
+        }
         Cmd::Profile { cmd } => {
             let mut cfg = CliConfig::load();
             let (url, token) = match kodehub_cli::agent::local_endpoint() {
@@ -902,6 +947,7 @@ async fn real_main() -> anyhow::Result<()> {
                     allow,
                     work_item,
                     workdir: None,
+                    local: true,
                 },
             )
             .await?;
@@ -1231,6 +1277,7 @@ async fn real_main() -> anyhow::Result<()> {
             reference,
             mapping,
             dry_run,
+            new_project,
             user,
         } => {
             let mut scanned = kodehub_cli::import::scan(&source, reference.as_deref())?;
@@ -1269,6 +1316,32 @@ async fn real_main() -> anyhow::Result<()> {
             let mut c = c;
             if let Some(u) = &user {
                 sign_in(&mut c, u).await?;
+            }
+            if let Some(name) = new_project {
+                let read = json!({"scan": scanned});
+                let at = "/api/projects/from-repository";
+                let r = c.call("POST", &format!("{at}/read"), Some(&read)).await?;
+                let body = json!({"id": r["id"], "name": name});
+                let v = c.call("POST", at, Some(&body)).await?;
+                if cli.json {
+                    pretty(&v)
+                } else {
+                    println!(
+                        "Made the project {} ({}): {} files, {} pieces of code",
+                        name,
+                        v["id"].as_str().unwrap_or(""),
+                        r["files"],
+                        r["pieces"]
+                    );
+                    for l in v["left_out"].as_array().into_iter().flatten() {
+                        println!(
+                            "  left out: {} ({})",
+                            l["path"].as_str().unwrap_or(""),
+                            l["why"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+                return Ok(());
             }
             let v = c.call("POST", "/api/git/import", Some(&scanned)).await?;
             if cli.json {

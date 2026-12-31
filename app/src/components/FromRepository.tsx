@@ -14,7 +14,7 @@ export function FromRepository({ onCancel, onCreated }: { onCancel: () => void; 
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [read, setRead] = useState<{ id: string; url: string; commit: string; pieces: number; layout: RepoLayout } | null>(null);
+  const [read, setRead] = useState<{ id: string; url: string; commit: string; pieces: number; files: number; left_out?: { path: string; why: string }[]; layout: RepoLayout } | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [boxes, setBoxes] = useState<Box[]>([]);
@@ -65,7 +65,7 @@ export function FromRepository({ onCancel, onCreated }: { onCancel: () => void; 
   const tests = read.layout.files.reduce((n, f) => n + f.tests, 0);
   return (
     <form className="card form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (!busy) make(); }} data-testid="repo-review">
-      <div className="faint">{read.url} at <span className="mono">{read.commit.slice(0, 8)}</span> · {read.layout.files.length} files · {read.pieces - tests} pieces of code · {tests} {tests === 1 ? "test" : "tests"}</div>
+      <div className="faint">{read.url} at <span className="mono">{read.commit.slice(0, 8)}</span> · {read.files} files · {read.pieces - tests} pieces of code · {tests} {tests === 1 ? "test" : "tests"}</div>
       <div className="form-grid">
         <label className="form-field"><span className="step-title">Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} name="kh-repo-name" autoComplete="off" data-testid="repo-name" /></label>
         <label className="form-field"><span className="step-title">Description</span><input className="input" value={description} onChange={(e) => setDescription(e.target.value)} name="kh-repo-about" autoComplete="off" data-testid="repo-description" /></label>
@@ -101,7 +101,8 @@ export function FromRepository({ onCancel, onCreated }: { onCancel: () => void; 
           </div>
         ))}
       </div>
-      <p className="faint" data-testid="repo-note">Code comes in, with its tests. Documents, images and lock files stay in the repository. Kodehub cannot build imported code yet, so its own test runs, builds and agents start switched off for this project. You can switch them on in its settings.</p>
+      {!!read.left_out?.length && <div className="warn" data-testid="repo-left-out">Not brought in: {read.left_out.map((l) => `${l.path} (${l.why})`).join("; ")}</div>}
+      <p className="faint" data-testid="repo-note">Every file comes in as it is, and <code>kodehub source &lt;folder&gt;</code> writes them out again with the changes made here, ready to build and run. The hub itself does not build imported projects yet, so its own test runs, builds and agents start switched off for this project. You can switch them on in its settings.</p>
       {error && <div className="field-error" role="alert" data-testid="repo-error">{error}</div>}
       <div className="row"><button type="button" className="btn ghost-btn" onClick={() => { setRead(null); setError(""); }} disabled={!!busy}>Back</button>
         <span className="faint" role="status">{busy ? "Making the project…" : ""}</span><span className="spacer" />

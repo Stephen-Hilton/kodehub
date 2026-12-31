@@ -20,6 +20,9 @@ pub struct McpOptions {
     /// what changed there. The tools' signatures are the same either way (C-29); this is
     /// where the call is routed, behind the scenes.
     pub workdir: Option<std::path::PathBuf>,
+    /// True for `kodehub mcp`, which runs on the person's own machine: a tool that names a
+    /// folder reads or writes it here. The hub's MCP service sees no folder of theirs.
+    pub local: bool,
 }
 
 /// A tool's answer as MCP content. A tool that declares what it returns also carries the
@@ -40,6 +43,30 @@ async fn call_tool(
     name: &str,
     args: &Value,
 ) -> anyhow::Result<Value> {
+    let path = args["path"].as_str().filter(|p| !p.is_empty());
+    match (name, path) {
+        ("read_repository", Some(p)) if opts.local => {
+            let dir = std::path::PathBuf::from(p);
+            if !dir.is_dir() {
+                anyhow::bail!("{p} is not a folder on this machine");
+            }
+            let scan = tokio::task::spawn_blocking(move || {
+                crate::import::scan(&dir.to_string_lossy(), None)
+            })
+            .await??;
+            return client.tool(name, &json!({"scan": scan})).await;
+        }
+        ("write_source", _) if !opts.local => anyhow::bail!(
+            "this connection cannot write to your disk: connect with `kodehub connect`, or run `kodehub source <folder>`"
+        ),
+        ("write_source", p) => {
+            let p = p.ok_or_else(|| anyhow::anyhow!("path is required: the folder to write to"))?;
+            let release = args["release"].as_str().filter(|r| !r.is_empty());
+            let over = args["overwrite"] == true;
+            return crate::source::write(client, release, std::path::Path::new(p), over).await;
+        }
+        _ => {}
+    }
     let Some(dir) = opts.workdir.as_deref() else {
         return client.tool(name, args).await;
     };
@@ -81,6 +108,8 @@ pub fn tool_list(opts: &McpOptions) -> Vec<Value> {
         .filter(|t| opts.allow.as_ref().map(|a| a.contains(t.name)).unwrap_or(true))
         .map(|t| {
             let mut v = json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema});
+            v["inputSchema"]["properties"]["project"] = json!({"type": "string",
+                "description": "the id of the project this call is about (list_projects); default: the one the person has open"});
             // the workflow tools also say what they return (build spec C-29)
             if let Some(out) = kodehub_core::tools::result_schema(t.name) {
                 v["outputSchema"] = out;
@@ -107,7 +136,7 @@ pub async fn handle(client: &Client, opts: &McpOptions, msg: &Value) -> Option<V
                 "protocolVersion": v,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "kodehub", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Kodehub: code lives as code and test nodes with immutable versions, organised in C4 and releases, linked to requirements and tests. Call `intro` first: it explains how work is done (next_work, claim, declare_intent, lock, checkout, submit_change, report_test_results). Use list_requirements, coverage, get_symbol, impact and traverse to read.",
+                "instructions": "Kodehub: code lives as code and test nodes with immutable versions, organised in C4 and releases, linked to requirements and tests. Call `intro` first: it explains how work is done (next_work, claim, declare_intent, lock, checkout, submit_change, report_test_results). Use list_requirements, coverage, get_symbol, impact and traverse to read. To bring in a repository or a local folder as a new project: read_repository, look over the layout with the person, create_project_from_repository. write_source writes a project's files to a folder, where they build and run as usual.",
             }))
         }
         "ping" => Ok(json!({})),
@@ -124,6 +153,14 @@ pub async fn handle(client: &Client, opts: &McpOptions, msg: &Value) -> Option<V
                     json!({"content": [{"type": "text", "text": format!("tool `{name}` is not available in this session")}], "isError": true}),
                 )
             } else {
+                // which project the call is about, for this call only
+                let mut client = client.clone();
+                if let Some(p) = args.as_object_mut().and_then(|o| o.remove("project")) {
+                    if let Some(p) = p.as_str().filter(|p| !p.is_empty()) {
+                        client.project = Some(p.to_string());
+                    }
+                }
+                let client = &client;
                 // A session scoped to a work item can only act on that work item's proposal.
                 if let (Some(wi), Some(o)) = (&opts.work_item, args.as_object_mut()) {
                     let scoped = o.contains_key("work_item")

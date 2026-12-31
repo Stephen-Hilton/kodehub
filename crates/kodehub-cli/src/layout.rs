@@ -19,6 +19,8 @@ const MANIFESTS: &[&str] = &[
 ];
 /// The settings of a package: not a name a source file can have.
 const SETTINGS: &str = "*";
+/// The documents beside a package's code.
+const DOCUMENTS: &str = "?";
 const ENTRY: &[&str] = &["lib", "main", "mod", "index", "app", "__init__", "__main__"];
 
 /// `{name, description, files, containers: [{name, description, context, components:
@@ -59,10 +61,12 @@ pub fn propose(root: &Path, units: &[Value], fallback: &str) -> Value {
                     let wanted = match part.as_str() {
                         "" => name.clone(),
                         SETTINGS => format!("{name} configuration"),
+                        DOCUMENTS => format!("{name} documents"),
                         p => p.to_string(),
                     };
                     let description = match part.as_str() {
                         SETTINGS => "Manifests and build settings.".to_string(),
+                        DOCUMENTS => "The documents that come with it.".to_string(),
                         _ => {
                             // a folder is described by the file that opens it, if one does
                             let opens = |f: &String| {
@@ -142,7 +146,25 @@ fn component_of(rel: &str) -> String {
     let in_source = inside.len() < rel.len();
     let (dir, name) = inside.rsplit_once('/').unwrap_or(("", inside));
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    let settings = matches!(ext, "json" | "toml" | "yaml" | "yml" | "ini" | "cfg");
+    let settings = name.starts_with('.')
+        || matches!(
+            ext,
+            "json" | "toml" | "yaml" | "yml" | "ini" | "cfg" | "lock"
+        );
+    let document = matches!(ext, "md" | "txt" | "rst" | "adoc")
+        || [
+            "license",
+            "licence",
+            "copying",
+            "notice",
+            "authors",
+            "readme",
+            "changelog",
+        ]
+        .contains(&name.to_lowercase().as_str());
+    if document {
+        return if in_source { "" } else { DOCUMENTS }.into();
+    }
     if !in_source && (settings || (dir.is_empty() && (stem == "build" || stem.ends_with("config"))))
     {
         return SETTINGS.into();

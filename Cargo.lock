@@ -1136,6 +1136,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "clap",
@@ -1146,11 +1147,13 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "syn 2.0.119",
  "tar",
  "tempfile",
  "tokio",
  "toml",
+ "uuid",
  "xattr",
 ]
 

@@ -164,6 +164,9 @@ const REMOTE_AGENT_WRITES: &[&str] = &[
     // reports what it pushed, and hands in what it found in Git as a work item. None of
     // these changes code
     "/api/sync",
+    // bringing in a repository as a new project of the person it acts for, when that person
+    // approved the agent for all their projects; the route checks it (D-195)
+    "/api/projects/from-repository",
 ];
 
 /// Calls only a session wrapped by the Kodehub CLI may make (build spec C-28): claiming work
@@ -680,6 +683,9 @@ mod tests {
         assert!(remote_agent_may_write("/api/requirements/r1/edge_cases"));
         assert!(!remote_agent_may_write("/api/work-items/x/proposal/accept"));
         assert!(!remote_agent_may_write("/api/requirementsx"));
+        assert!(remote_agent_may_write("/api/projects/from-repository/read"));
+        assert!(!remote_agent_may_write("/api/projects"));
+        assert!(!remote_agent_may_write("/api/projects/x/shares"));
         assert!(remote_agent_may_write("/api/documents"));
         assert!(!remote_agent_may_write("/api/environments/prod/promote"));
         assert!(!remote_agent_may_write("/api/deployments"));

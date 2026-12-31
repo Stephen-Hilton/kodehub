@@ -86,7 +86,7 @@ pub fn api() -> Router<AppState> {
         // a new project from a Git repository (D-191)
         .route(
             "/api/projects/from-repository/read",
-            post(repositories::read),
+            post(repositories::read).layer(axum::extract::DefaultBodyLimit::max(BIG_BODY)),
         )
         .route("/api/projects/from-repository", post(repositories::make))
         .route("/api/projects/contexts", get(graph::common_contexts))
@@ -465,6 +465,7 @@ pub fn api() -> Router<AppState> {
             get(deploy::release_contents),
         )
         .route("/api/deployers/{key}", put(deploy::put_deployer))
+        .route("/api/releases/{key}/source", get(deploy::release_source))
         .route("/api/releases/{key}/freeze", post(deploy::freeze_release))
         .route("/api/releases/{key}/approve", post(deploy::approve_release))
         .route("/api/releases/{key}/current", post(deploy::make_current))

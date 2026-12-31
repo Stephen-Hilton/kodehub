@@ -2060,7 +2060,7 @@ async fn kodehub_sync_and_import_are_commands_of_the_cli() {
     let staged = t
         .store
         .aql(
-            "FOR u IN @@import_staging SORT u.name RETURN u.name",
+            "FOR u IN @@import_staging FILTER u.state != 'source' SORT u.name RETURN u.name",
             json!({}),
         )
         .await

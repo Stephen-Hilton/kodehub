@@ -112,6 +112,11 @@ fn esc(s: &str) -> String {
 }
 
 fn consent_page(client: &str, q: &AuthorizeQ, error: Option<&str>) -> Html<String> {
+    let stays = if q.scope.as_deref() == Some(kodehub_store::oauth::LASTING_SCOPE) {
+        " This computer stays connected for a year, or until you revoke it."
+    } else {
+        ""
+    };
     let hidden: String = [
         ("response_type", q.response_type.as_str()),
         ("client_id", q.client_id.as_str()),
@@ -119,6 +124,7 @@ fn consent_page(client: &str, q: &AuthorizeQ, error: Option<&str>) -> Html<Strin
         ("state", q.state.as_deref().unwrap_or("")),
         ("code_challenge", q.code_challenge.as_str()),
         ("code_challenge_method", q.code_challenge_method.as_str()),
+        ("scope", q.scope.as_deref().unwrap_or("")),
     ]
     .iter()
     .map(|(k, v)| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", esc(v)))
@@ -132,7 +138,7 @@ input[type=text],input[type=password]{{background:#0e131d;border:1px solid rgba(
 button{{background:#8b9bff;color:#0b0f1a;border:0;border-radius:7px;padding:10px;font-weight:650;cursor:pointer}}.muted{{color:#8e97ab;font-size:13px}}.err{{color:#f87171}}</style></head>
 <body><form method="post" action="/oauth/authorize">{hidden}
 <b style="font-size:18px">Connect {client} to Kodehub</b>
-<p class="muted">{client} will act as its own agent user on your behalf: it can do what you can in your projects, its actions are audited as an agent's, and you can revoke it at any time in Settings.</p>
+<p class="muted">{client} will act as its own agent user on your behalf: it can read your projects, add work and requirements, and bring in repositories as new projects of yours. Its actions are recorded as an agent's, and you can revoke it at any time under Configuration.{stays}</p>
 {err}<input type="text" name="username" placeholder="Username" autocomplete="username" required>
 <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
 <button name="approve" value="yes">Sign in and allow</button></form></body></html>"#,
@@ -192,7 +198,7 @@ pub async fn authorize_submit(
         state: f.get("state").cloned().filter(|x| !x.is_empty()),
         code_challenge: get("code_challenge"),
         code_challenge_method: get("code_challenge_method"),
-        scope: None,
+        scope: f.get("scope").cloned().filter(|x| !x.is_empty()),
     };
     let client = match s.store.oauth_client(&q.client_id).await {
         Ok(c) => c,
@@ -228,6 +234,7 @@ pub async fn authorize_submit(
             &q.redirect_uri,
             &q.code_challenge,
             &q.code_challenge_method,
+            q.scope.as_deref() == Some(kodehub_store::oauth::LASTING_SCOPE),
         )
         .await
     {
@@ -335,6 +342,7 @@ pub fn mcp_options() -> kodehub_cli::mcp::McpOptions {
         allow: None,
         work_item: None,
         workdir: None,
+        local: false,
     }
 }
 

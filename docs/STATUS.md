@@ -8,7 +8,17 @@ This file says what is built and what shows it. The governing documents are the 
 first, D-076 onwards for the build spec). The v0.1 pilot underneath is described further
 down, as it was written then.
 
-## Latest: a Star layout, and an audit log without empty requests (D-192, D-193), 2026-12-30
+## Latest: an import that gives the repository back, and your own agent can do it (D-194, D-195), 2026-12-30
+
+Etchy, read from GitHub by the deployed hub and written out by `write_source`, has the same Git tree
+hash as GitHub's. From those files alone its 20 tests pass, its `.app` and `.dmg` build on a Mac, and
+the app opens its window. `kodehub connect` was tried against the deployed hub.
+Green: format, lint, terms, packaging, layers, no-model, MCP drift, 105 web unit tests, and 83 of the
+workspace's Rust test binaries. Three fail as before (`s9_modules`, `a10_ontology`,
+`o6_governance_agents`). Not run: `s7_containers`, `s8_agent_containers`, the live-model tests, `app/e2e`.
+Not built: the hub building or testing an imported project itself (D-153, D-194).
+
+## Before that: a Star layout, and an audit log without empty requests (D-192, D-193), 2026-12-30
 
 Green: format, lint, terms, packaging, layers, no-model, MCP drift, 105 web unit tests, `s7_worker`,
 `s9_orchestration_agent`, `s2_http_auth`, `s5_gateway`, `s10_system`, `gaps_api`, `a10_ontology_api`,
@@ -16,7 +26,7 @@ the store's `s2_identity`, and both crates' unit tests. Deployed to khk8s: the s
 browser tests (`app/cluster`) pass. 572,476 empty worker requests were deleted there with their edges.
 Not run: the rest of the server's and store's suites, and `app/e2e`.
 
-## Before that: a new project from a Git repository (D-191), 2026-12-29
+## Earlier: a new project from a Git repository (D-191), 2026-12-29
 
 New project → From a Git repository. Green: format, lint, terms, packaging, layers, no-model, MCP
 drift, web unit tests, the suites it touches (`s9_git`, `s8_git_sync`, `m7_deployments`, `admin_api`;

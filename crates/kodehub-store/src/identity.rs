@@ -116,6 +116,42 @@ pub struct Principal {
 }
 
 impl Principal {
+    /// A person by name, without anything only an administrator may do. For what the hub does
+    /// in a person's name after they approved it.
+    pub(crate) fn person(user: &str) -> Principal {
+        Principal {
+            user: user.to_string(),
+            kind: UserKind::Human,
+            acts_for: None,
+            via: AuthVia::Session,
+            scope: None,
+            is_admin: false,
+            display_name: user.to_string(),
+            token_id: None,
+            session: None,
+        }
+    }
+
+    /// Whose project it becomes when this caller makes one: a signed-in person, or the person
+    /// a remote agent acts for, when its token may write in every project of theirs (D-195).
+    /// Never a session that works on one task, a token for named projects, or an org's agent.
+    pub fn maker(&self) -> Option<Principal> {
+        if self.is_human() {
+            return Some(self.clone());
+        }
+        let everywhere = self
+            .scope
+            .as_ref()
+            .is_some_and(|s| s.projects.is_none() && s.permission >= Permission::Write);
+        if !self.is_remote_agent() || self.session.is_some() || !everywhere {
+            return None;
+        }
+        match Owner::from_id(self.acts_for.as_deref()?)? {
+            Owner::User(u) => Some(Principal::person(&u)),
+            Owner::Org(_) => None,
+        }
+    }
+
     /// The caller's id: `users/<key>` for a human, `remote_agents/<key>` for an external agent,
     /// `internal/<role>` for an orchestrator-run agent (not a document).
     pub fn id(&self) -> String {

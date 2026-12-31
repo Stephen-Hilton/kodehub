@@ -53,7 +53,8 @@ impl Store {
 
     pub async fn import_staging(&self, import: &str) -> Result<Vec<Value>> {
         self.aql(
-            "FOR u IN @@import_staging FILTER u.import == @i SORT u.file, u.name RETURN u",
+            "FOR u IN @@import_staging FILTER u.import == @i AND u.state != 'source'
+               SORT u.file, u.name RETURN u",
             json!({"i": import}),
         )
         .await
@@ -378,6 +379,7 @@ pub async fn apply_mapping(s: &Store, m: &Value, work_item: &str, by: &str) -> R
         }
         s.db.insert_many_ignore("tested_with", &edges, None).await?;
     }
+    s.place_source(import, crate::key_of(&key), &units).await?;
     s.aql(
         "FOR u IN @@import_staging FILTER u.import == @i AND u.state == 'staged'
            UPDATE u WITH {state: 'imported'} IN @@import_staging",

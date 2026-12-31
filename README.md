@@ -274,16 +274,22 @@ through the CLI (`KODEHUB_LIVE_AGENT_COMMAND`, default `clauded 2`); it is not p
 
 ## Use Kodehub from Claude Code
 
-Remote MCP (OAuth — the assistant becomes its own agent user acting for you):
+Once per machine:
+
+```sh
+cargo install --path crates/kodehub-cli     # the `kodehub` command
+kodehub connect http://127.0.0.1:17878      # your hub: sign in in the browser
+```
+
+Claude Code then has the Kodehub tools in every folder (start a new session), and acts as an agent
+of yours. Ask it to "bring ~/dev/thing into Kodehub", or name a GitHub address; `kodehub import
+<folder> --new-project <name>` does the same by hand, and `kodehub source <folder>` writes a
+project's files out again, ready to build and run (D-194, D-195).
+
+Without the command, over the network only (it cannot reach your folders); then type `/mcp`:
 
 ```sh
 claude mcp add --transport http kodehub http://127.0.0.1:17878/mcp
-```
-
-Local (stdio) with a token from Settings → External agents:
-
-```sh
-KODEHUB_TOKEN=khp_… claude mcp add kodehub -- $(pwd)/target/debug/kodehub mcp
 ```
 
 The embedded terminal offers to do this for you as soon as you run `claude` inside it.

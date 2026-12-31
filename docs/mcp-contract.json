@@ -5,6 +5,10 @@
         "id": {
           "description": "collection/key",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -16,7 +20,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -27,6 +36,10 @@
       "properties": {
         "id": {
           "description": "collection/key",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         }
       },
@@ -42,6 +55,10 @@
       "properties": {
         "id": {
           "description": "collection/key",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "property": {
@@ -66,6 +83,10 @@
         "id": {
           "description": "users/<name>, remote_agents/<name>, orgs/<key> or projects/<id>",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -80,6 +101,10 @@
       "properties": {
         "id": {
           "description": "users/<name>, remote_agents/<name>, orgs/<key> or projects/<id>",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "property": {
@@ -104,6 +129,10 @@
         "node": {
           "description": "containers/<key> or components/<key>",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -126,6 +155,10 @@
         "node": {
           "description": "containers/<key> or components/<key>",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -140,6 +173,10 @@
       "properties": {
         "kind": {
           "description": "optional: only hubs of this kind",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         }
       },
@@ -165,6 +202,10 @@
         },
         "parent": {
           "description": "the parent hub's key, such as users or users.sales",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         }
       },
@@ -194,6 +235,10 @@
         "name": {
           "description": "optional",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -208,6 +253,10 @@
       "properties": {
         "hub": {
           "description": "the hub's key",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         }
       },
@@ -228,6 +277,10 @@
         "member": {
           "description": "the node's id, such as users/bob",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -244,6 +297,10 @@
         "defaults": {
           "description": "property name to default value, such as {\"time_zone\": \"UTC\"}",
           "type": "object"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -266,6 +323,10 @@
         },
         "limit": {
           "type": "integer"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -291,6 +352,10 @@
           },
           "type": "array"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "start": {
           "description": "node id",
           "type": "string"
@@ -309,6 +374,10 @@
         "key": {
           "description": "code or test key, e.g. verify_credentials",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -320,7 +389,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -347,6 +421,10 @@
           "description": "human or agent id",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "rationale": {
           "description": "why",
           "type": "string"
@@ -370,6 +448,10 @@
       "properties": {
         "open": {
           "type": "boolean"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [],
@@ -382,6 +464,10 @@
       "properties": {
         "intent": {
           "description": "what should change and why",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "requirements": {
@@ -405,6 +491,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "work_item": {
           "description": "work item key",
           "type": "string"
@@ -441,6 +531,10 @@
         },
         "language": {
           "description": "rust|python",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "signature": {
@@ -482,6 +576,10 @@
           "description": "node id",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "to": {
           "description": "node id",
           "type": "string"
@@ -507,6 +605,10 @@
         "findings": {
           "type": "array"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "summary": {
           "description": "summary",
           "type": "string"
@@ -527,6 +629,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "work_item": {
           "description": "work item key",
           "type": "string"
@@ -542,6 +648,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "reason": {
           "description": "why",
           "type": "string"
@@ -561,6 +671,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "requirement": {
           "description": "optional requirement key",
           "type": "string"
@@ -573,7 +687,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -582,6 +701,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "symbol": {
           "description": "code key",
           "type": "string"
@@ -596,7 +719,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -607,6 +735,10 @@
       "properties": {
         "force": {
           "type": "boolean"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         },
         "scope": {
           "type": "object"
@@ -627,6 +759,10 @@
           "description": "environment name; default: the open release as it is now",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "symbol": {
           "description": "code key",
           "type": "string"
@@ -641,7 +777,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -650,6 +791,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "release": {
           "description": "release key or label",
           "type": "string"
@@ -665,6 +810,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "release": {
           "description": "release key or label",
           "type": "string"
@@ -705,6 +854,10 @@
           "description": "optional, such as beta.1",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "version": {
           "description": "the whole label as text instead of the separate numbers: 1.2.3, 1.2.3-beta.1+win, or 1.2.3a (read as pre-release a)",
           "type": "string"
@@ -718,6 +871,10 @@
   {
     "inputSchema": {
       "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "reason": {
           "description": "why",
           "type": "string"
@@ -739,6 +896,10 @@
       "properties": {
         "environment": {
           "description": "environment or group name",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "reason": {
@@ -764,6 +925,10 @@
         "environment": {
           "description": "optional environment",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [],
@@ -773,7 +938,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -784,6 +954,10 @@
       "properties": {
         "environment": {
           "description": "environment or group name",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "script": {
@@ -815,6 +989,10 @@
           "description": "deployment key",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "values": {
           "type": "object"
         }
@@ -832,6 +1010,10 @@
       "properties": {
         "node": {
           "description": "collection/key, or `project`",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "release": {
@@ -857,6 +1039,10 @@
           "description": "collection/key, or `project`",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "reason": {
           "description": "optional: why, from the work item's change log",
           "type": "string"
@@ -879,6 +1065,10 @@
       "properties": {
         "data": {
           "description": "the image bytes, base64",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         }
       },
@@ -907,6 +1097,10 @@
           },
           "type": "array"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "reason": {
           "description": "why (required for adapt and reject)",
           "type": "string"
@@ -930,6 +1124,10 @@
         "environment": {
           "description": "environment",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -941,7 +1139,116 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_projects"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "description": "a folder on this machine, as an absolute path",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
+        "ref": {
+          "description": "a branch or tag; default: the repository's own",
+          "type": "string"
+        },
+        "url": {
+          "description": "such as https://github.com/owner/name",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "read_repository"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "containers": {
+          "description": "the layout, changed: [{name, description, context, components: [{name, description, files: [path]}]}], with every file of the proposal in exactly one component; default: as proposed",
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "default: the first paragraph of the README",
+          "type": "string"
+        },
+        "id": {
+          "description": "the id read_repository gave",
+          "type": "string"
+        },
+        "name": {
+          "description": "the project's name",
+          "type": "string"
+        },
+        "org": {
+          "description": "the org that owns it; default: the person",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "create_project_from_repository"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "overwrite": {
+          "description": "write into a folder that holds files; ask the person first",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "the folder, as an absolute path; a new or empty one",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
+        "release": {
+          "description": "release key or label; default: the current release",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "write_source"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -981,6 +1288,10 @@
         "agent_type": {
           "description": "optional: only items for this agent type, such as coding",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [],
@@ -1013,6 +1324,10 @@
         "heartbeat": {
           "description": "renew the lease of a work item you already hold",
           "type": "boolean"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         },
         "work_item": {
           "description": "work item key; default: the next claimable one",
@@ -1060,6 +1375,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         },
         "work_item": {
           "description": "work item key",
@@ -1123,6 +1442,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         },
         "work_item": {
           "description": "the work item the locks are for",
@@ -1191,6 +1514,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         },
         "root": {
           "description": "optional: the Merkle root of `have`; when it matches, nothing is compared further",
@@ -1312,6 +1639,10 @@
           },
           "type": "array"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "work_item": {
           "description": "work item key",
           "type": "string"
@@ -1390,6 +1721,10 @@
           "description": "optional: where they ran, such as linux or macos",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "results": {
           "items": {
             "properties": {
@@ -1448,7 +1783,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -1469,6 +1809,10 @@
           "description": "optional: the outcome you would like (a_absorbs_b, b_absorbs_a, independent_then_merge, a_then_b, b_then_a; A is the holder, B is you)",
           "type": "string"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "work_item": {
           "description": "your work item; default: the one you have claimed",
           "type": "string"
@@ -1483,7 +1827,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -1494,6 +1843,10 @@
       "properties": {
         "negotiation": {
           "description": "negotiation key",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         }
       },
@@ -1518,6 +1871,10 @@
         "outcome": {
           "description": "or one of: a_absorbs_b, b_absorbs_a, independent_then_merge, a_then_b, b_then_a",
           "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
         }
       },
       "required": [
@@ -1536,6 +1893,10 @@
         },
         "node": {
           "description": "node id (collection/key)",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "reason": {
@@ -1572,6 +1933,10 @@
         "priority": {
           "type": "integer"
         },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        },
         "target": {
           "description": "node id the work is about",
           "type": "string"
@@ -1590,7 +1955,12 @@
   },
   {
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     },
@@ -1601,6 +1971,10 @@
       "properties": {
         "name": {
           "description": "profile name",
+          "type": "string"
+        },
+        "project": {
+          "description": "the id of the project this call is about (list_projects); default: the one the person has open",
           "type": "string"
         },
         "version": {

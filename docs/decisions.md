@@ -4,6 +4,47 @@ Record build-time decisions here: context, decision, consequence. Newest first.
 
 ---
 
+## D-195 A person's own agent brings in repositories, and one command connects it
+- **Context:** The hub had an MCP server, but nothing said how to connect Claude Code except a line deep in
+  Configuration, no tool imported anything, and only a signed-in person could make a project. The owner:
+  "I should be able to ask my agent to import a project from a GitHub repo or any code I have locally …
+  using my account."
+- **Decision:**
+  - **`kodehub connect <hub>`** opens the hub's own sign-in page in the browser (the OAuth flow of D-052, PKCE),
+    keeps one token in `cli.toml` (0600) and adds `kodehub mcp` to Claude Code for every folder. The token is an
+    agent's that acts for the person, lasts a year, is listed and can be revoked. It is one lasting token, not
+    a rotating pair, because several sessions use it at once.
+  - **Tools:** `list_projects`, `read_repository` (a `url`, or a `path` on the person's machine),
+    `create_project_from_repository`, `write_source`. A path is read and written by `kodehub mcp`, which runs
+    on that machine; the hub's own MCP service has the same tools (C-29) and says why it cannot. Every tool
+    takes an optional `project`.
+  - **Whose project:** the person's. This loosens D-061 for one thing: a remote agent acting for a person, with a
+    token for all their projects, may make a project from a repository. Not a session working on a task, a
+    token for named projects, or an org's agent. The audit log names the agent.
+- **Consequence:** Tested in `source_import.rs`. A remote agent still cannot accept code, deploy or change
+  settings. `kodehub import <folder> --new-project <name>` does the same without an agent.
+
+## D-194 An imported project gives back the repository, byte for byte
+- **Context:** An import kept functions and types and dropped the rest: `use` lines, constants, file comments,
+  documents, lock files, images. The owner: "the ingest is a failure until KodeHub can ingest the repo and
+  emulate the same output, a.k.a. a working application". D-153 named the fix.
+- **Decision:**
+  - **Every file is kept as it is**, with its Git mode, as a record of the import (text in the graph's database,
+    anything else in the object store), and with **the place of every node** in it: attributes, signature, body.
+  - **A release's files** are those records with that release's versions written into their places
+    (`kodehub_core::source`). An unchanged node is the original text; a changed one replaces its own signature
+    or body; a new one goes to the end of its module's file; a file node is its whole file. A change with no
+    place is an error that names it, never a file quietly wrong.
+  - **Every text is a node**: documents, licences, lock files and dotfiles too. Images and other binary files,
+    empty files, links and texts over 512 KB are kept with the project but are no nodes.
+  - `GET /api/releases/{key}/source`, `kodehub source <folder>` and the release download give the files.
+  - Left out, and said so: submodules, Git LFS content, and an untracked `.env`. 100 MB together at most.
+- **Consequence:** Tested by writing every one of this repository's 3,600 units back into its place and reading
+  them again, and by comparing Git tree hashes. That found signatures broken by a comment inside them, and
+  Python signatures lost; both are fixed. Projects imported before this have no files and must be imported
+  again. Not built: the hub building and testing an imported project itself (its containers are Linux, and
+  each project needs its own tools), and a Git sync that writes this layout instead of Kodehub's.
+
 ## D-193 The audit log says what happened, not that nothing did
 - **Context:** The worker asks for work every two seconds and each request was an audit entry with its
   `has_member` edge: 572,038 of the 574,350 entries on khk8s after two weeks. The owner: log only when

@@ -945,11 +945,13 @@ function AgentUsers({ project, onChange, required, editable, onRequired }: { pro
   const workers = agents.filter((a) => a.worker);
   return (
     <>
-      <div className="pop-head"><CfgTitle kind="mcp" type="Agents" name="External agents (MCP)" /><Help testid="help-mcp"><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements and start tests; they never change code or deploy.</span></Help></div>
+      <div className="pop-head"><CfgTitle kind="mcp" type="Agents" name="External agents (MCP)" /><Help testid="help-mcp"><span className="help-p">An assistant such as Claude Code on your laptop acts as its own remote agent, linked to you — never as you. Remote agents may add work items, edit requirements, start tests and bring in a repository as a new project of yours; they never change code or deploy.</span></Help></div>
       <div className="pop-body" data-testid="agent-users">
-        <p className="faint" style={{ marginTop: 0 }}>Agents you run yourself. Each connects to this hub over MCP, acts for you, and uses its own model login: nothing under Credentials is given to it. In Claude Code:</p>
-        <pre className="code-block" data-testid="mcp-connect">claude mcp add --transport http kodehub {(apiBase() || window.location.origin)}/mcp</pre>
-        <p className="faint">then type <code>/mcp</code> there and sign in. An assistant that cannot open a browser uses a token instead: add it below and give it one.</p>
+        <p className="faint" style={{ marginTop: 0 }}>Agents you run yourself. Each connects to this hub over MCP, acts for you, and uses its own model login: nothing under Credentials is given to it. For Claude Code, run this once in a terminal:</p>
+        <pre className="code-block" data-testid="mcp-connect">kodehub connect {apiBase() || window.location.origin}</pre>
+        <p className="faint">It opens this hub in your browser to sign in, and gives Claude Code the Kodehub tools, for folders on your machine too. Without the <code>kodehub</code> command, use this and then type <code>/mcp</code> in Claude Code; it does not reach folders on your machine:</p>
+        <pre className="code-block" data-testid="mcp-connect-http">claude mcp add --transport http kodehub {(apiBase() || window.location.origin)}/mcp</pre>
+        <p className="faint">An assistant that cannot open a browser uses a token instead: add it below and give it one.</p>
         {agents.map((a) => {
           const stop = suspended.find((x) => x.agent === idOf(a));
           return (
